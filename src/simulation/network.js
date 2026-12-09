@@ -184,7 +184,41 @@ function finalizeGeometry() {
     e.ey = B.y - e.uy * dB + e.ux * e.laneOff;
   }
 
+  buildLanePeers();
   connectors.clear();
+}
+
+/**
+ * 同车道并线：两条有向路段并入同一个停止线、行驶方向一致、车道中心线重合时
+ * （典型情况是高架匝道正好落在地面道路的车道正上方），它们在平面上就是同一条车道。
+ * 仿真必须按一条车道排队、共用净距，否则两条路段各自排一辆车，画面上就是两台车叠在一起。
+ * shift = 本路段长度 − 对端长度，把对端路段的 s 换算成本路段的 s：
+ * s_this = s_other + shift（两条车道的终点是同一个停止线）。
+ * 只并“进同一条停止线”的合流侧：出路口后重新分岔的两条路段各自排队，
+ * 若也强行并线会把路口出口堵死（出口排队 = 路口进不去 = 全网点堵）。
+ */
+function buildLanePeers() {
+  for (const e of edges) {
+    e.peers = [];
+    e.startPeers = [];
+  }
+  for (let i = 0; i < edges.length; i++) {
+    for (let j = i + 1; j < edges.length; j++) {
+      const a = edges[i];
+      const b = edges[j];
+      if (a.ux * b.ux + a.uy * b.uy < 0.9995) continue;   // 不是同向
+      // 合流：终点（停止线）重合 —— 一条车道，排队和净距都要共用
+      if (Math.hypot(a.ex - b.ex, a.ey - b.ey) <= 0.6) {
+        a.peers.push({ edgeId: b.id, shift: a.length - b.length });
+        b.peers.push({ edgeId: a.id, shift: b.length - a.length });
+      }
+      // 分岔：起点（停止线）重合 —— 出路口后共用一小段，只用来避免同时放车
+      if (Math.hypot(a.ax - b.ax, a.ay - b.ay) <= 0.6) {
+        a.startPeers.push({ edgeId: b.id, shift: 0 });
+        b.startPeers.push({ edgeId: a.id, shift: 0 });
+      }
+    }
+  }
 }
 
   for (const road of definition.roads) {

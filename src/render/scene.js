@@ -1,5 +1,6 @@
 import {
-  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, METRO_CAPACITY
+  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, METRO_CAPACITY,
+  CAR_BODY_W_PX, M_PER_PX
 } from '../simulation/constants.js';
 import { clamp, lerp } from '../simulation/utils.js';
 import {
@@ -784,43 +785,67 @@ function drawTrains() {
   }
 }
 
-function drawCars() {
-  const k = uiScale();
-  for (const car of cars) {
-    const p = carPoint(net, car);
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(p.angle);
-    ctx.scale(k, k);
+// 高架上的车（快速路 / 匝道）：平面上会压在地面道路上方，所以单独一遍、带投影，
+// 读起来是“在桥面上”，而不是和地面的车撞在一起。
+function isElevatedCar(car) {
+  const roadClass = car.cross
+    ? edges[car.cross.toEdgeId].roadClass
+    : edges[car.edge].roadClass;
+  return roadClass === 'expressway' || roadClass === 'ramp';
+}
 
-    if (isNight()) {
-      ctx.fillStyle = 'rgba(255,236,180,.10)';
-      ctx.beginPath();
-      ctx.moveTo(6, 0);
-      ctx.lineTo(36, -12);
-      ctx.lineTo(36, 12);
-      ctx.closePath();
-      ctx.fill();
-    }
+function paintCar(car, elevated) {
+  const p = carPoint(net, car);
+  const lenPx = car.length / M_PER_PX;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(p.angle);
 
-    const selected = selectedPerson && selectedPerson.carId === car.id;
-    if (selected) {
-      ctx.shadowColor = '#fbbf24';
-      ctx.shadowBlur = 14;
-    }
-
-    ctx.fillStyle = car.color;
-    roundRect(-4.5, -2.5, 9, 5, 2);
+  if (isNight()) {
+    ctx.fillStyle = 'rgba(255,236,180,.10)';
+    ctx.beginPath();
+    ctx.moveTo(lenPx / 2, 0);
+    ctx.lineTo(lenPx / 2 + 24, -9);
+    ctx.lineTo(lenPx / 2 + 24, 9);
+    ctx.closePath();
     ctx.fill();
+  }
 
-    ctx.strokeStyle = 'rgba(0,0,0,.35)';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
+  if (elevated) {
+    // 和桥面同方向的投影，把车“抬”到地面上方
+    ctx.fillStyle = 'rgba(0,0,0,.34)';
+    roundRect(-lenPx / 2 + 2.5, -CAR_BODY_W_PX / 2 + 2.5, lenPx, CAR_BODY_W_PX, 2);
+    ctx.fill();
+  }
 
-    ctx.fillStyle = 'rgba(255,255,255,.8)';
-    ctx.fillRect(3, -1.5, 1.5, 1.2);
+  const selected = selectedPerson && selectedPerson.carId === car.id;
+  if (selected) {
+    ctx.shadowColor = '#fbbf24';
+    ctx.shadowBlur = 14;
+  }
 
-    ctx.restore();
+  ctx.fillStyle = car.color;
+  roundRect(-lenPx / 2, -CAR_BODY_W_PX / 2, lenPx, CAR_BODY_W_PX, 2);
+  ctx.fill();
+
+  ctx.strokeStyle = elevated ? 'rgba(186,230,253,.75)' : 'rgba(0,0,0,.35)';
+  ctx.lineWidth = elevated ? 1 : 0.8;
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(255,255,255,.8)';
+  ctx.fillRect(lenPx / 2 - 1.5, -1.2, 1.5, 1.2);
+
+  ctx.restore();
+}
+
+function drawCars() {
+  // 车身尺寸直接取仿真里的同一组常量，画多大就算多大：
+  // 不用 uiScale() 放大，否则缩小时车身会比跟驰净距还长，队列就又叠在一起了。
+  for (const car of cars) {
+    if (!isElevatedCar(car)) paintCar(car, false);
+  }
+  for (const car of cars) {
+    if (isElevatedCar(car)) paintCar(car, true);
   }
 }
 

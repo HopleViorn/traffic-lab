@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test"
+    "test": "node --test",
+    "audit": "node tools/overlap-audit.js"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

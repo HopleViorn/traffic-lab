@@ -10,6 +10,12 @@ import { createRouter } from './routing.js';
 import { createPeople, createTrains } from './scenario.js';
 import { createMetroPlanner, METRO_TRANSFER_TIME } from './metro.js';
 
+// 车身之间绝对不能低于的净距（米）。IDM 稳态会停在 IDM_S0，这里只是硬兜底，
+// 保证任何情况下（合流、路口、跨帧）两辆车的车身都不会插进对方。
+const MIN_GAP = 0.6;
+// 合流进一条车道时至少要留出的净距：不能一进路口就贴着前车车尾。
+const JOIN_GAP = IDM_S0;
+
 // 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
 export function createSimulation({ network: net = createNetwork(), random = Math.random } = {}) {
   const { nodes, edges, edgeMap, metro } = net;
@@ -282,14 +288,18 @@ function createCar(person) {
   const firstEdge = edgeMap.get(key(route.nodes[0], route.nodes[1]));
   if (!firstEdge) return false;
 
-  // 起点排满时先不生成，等下一帧再试
-  if (carsOnEdge(firstEdge.id).some(c => c.s - c.length < ENTRY_CLEARANCE + 8)) return false;
+  // 起点排满时先不生成，等下一帧再试。
+  // 另外：路口里正有车要拐进这条车道（含并线车道）时也不能凭空出现，
+  // 否则会直接压到过路车上。
+  if (cars.some(c => c.cross && laneOf(c.cross.toEdgeId, firstEdge))) return false;
+  if (laneBlocked(firstEdge, CAR_LENGTH + JOIN_GAP)) return false;
 
   const car = {
     id: nextCarId++,
     personId: person.id,
     edge: firstEdge.id,
-    s: 0,
+    // 车头落在 stop line 之后一个车长的位置：整台车都在路段上，不会插进路口
+    s: CAR_LENGTH,
     v: Math.min(6, firstEdge.speed),
     route: route.nodes.slice(1),   // route[0] = 当前路段的终点
     destination: person.destination,
@@ -310,6 +320,64 @@ function createCar(person) {
   cars.push(car);
   person.carId = car.id;
   return true;
+}
+
+// 同车道前车：返回“最靠后的前车车尾”和它的速度。
+// 两车 s 恰好相等时用 id 决出先后，否则双方都会把对方当成自己身后而不减速。
+// edge.peers 里的路段与本路段是同一条车道（例如匝道末端压在地面车道上），
+// 它们的车要按 shift 换算到本路段的 s 一起比较。
+function laneEach(edge, visit) {
+  for (const o of carsOnEdge(edge.id)) visit(o, o.s);
+  for (const p of edge.peers) {
+    for (const o of carsOnEdge(p.edgeId)) visit(o, o.s + p.shift);
+  }
+}
+
+// otherId 是否用着 edge 这条车道（本身、并线车道，或从同一停止线分岔出去的路段）
+function laneOf(otherId, edge) {
+  if (otherId === edge.id) return true;
+  return edge.peers.some(p => p.edgeId === otherId)
+    || edge.startPeers.some(p => p.edgeId === otherId);
+}
+
+function leadOf(edge, car) {
+  let rear = Infinity;
+  let v = 0;
+  laneEach(edge, (o, s) => {
+    if (o === car) return;
+    const ahead = s > car.s || (s === car.s && o.id > car.id);
+    if (!ahead) return;
+    const r = s - o.length;
+    if (r < rear) { rear = r; v = o.v; }
+  });
+  return { rear, v };
+}
+
+// 本车道（含并线车道）上，本车车头最多能停到哪：最近的前车车尾再退一个合流净距。
+// 车头已经在本车车身范围之后的（整台车都在后面）不算障碍，免得远处的车把路口堵死。
+function joinRoom(edge, car) {
+  let room = Infinity;
+  const floor = -car.length / 2;
+  laneEach(edge, (o, s) => {
+    if (o === car || s < floor) return;
+    const r = s - o.length - JOIN_GAP;
+    if (r < room) room = r;
+  });
+  return room;
+}
+
+// 车道上 stop line 之后 clearance 米内是否已经有车。除了并线车道（合流），
+// 还要看从同一个停止线分岔出去的另一条路段：出路口那几十米抢的是同一个位置。
+function laneBlocked(edge, clearance) {
+  let blocked = false;
+  const visit = (o, s) => {
+    if (s > 0 && s - o.length < clearance) blocked = true;
+  };
+  laneEach(edge, visit);
+  for (const p of edge.startPeers) {
+    for (const o of carsOnEdge(p.edgeId)) visit(o, o.s + p.shift);
+  }
+  return blocked;
 }
 
 function updateCar(car, dt) {
@@ -361,20 +429,15 @@ function updateCar(car, dt) {
       && !stopSignHold
       && isGreen(edge.to, edge.axis)
       && nodeBusy[edge.to] === null
-      && !carsOnEdge(nextEdge.id).some(c => c.s - c.length < ENTRY_CLEARANCE);
+      && !laneBlocked(nextEdge, ENTRY_CLEARANCE);
   }
 
-  // 同车道前车：前保险杠到前车车尾
-  let leadRear = Infinity;
-  let leadV = 0;
-  for (const o of carsOnEdge(edge.id)) {
-    if (o === car || o.s <= car.s) continue;
-    const rear = o.s - o.length;
-    if (rear < leadRear) { leadRear = rear; leadV = o.v; }
-  }
-
-  let gap = leadRear - car.s;
-  let sLimit = leadRear - 0.5;
+  // 同车道前车：前保险杠到前车车尾（并线车道一起算）
+  const lead = leadOf(edge, car);
+  let gap = lead.rear - car.s;
+  let leadV = lead.v;
+  // 硬兜底：位置上限永远不超过前车车尾 - MIN_GAP，任何一帧都不可能压上去
+  let sLimit = lead.rear - MIN_GAP;
 
   if (isFinalEdge || !canGo) {
     // 停止线当作一个静止障碍物
@@ -437,13 +500,9 @@ function updateCross(car, dt) {
   const conn = c.conn;
   const toEdge = edges[c.toEdgeId];
 
-  // 出口能停到哪里（toEdge 的 s 坐标，前保险杠上限）
-  let leadRear = Infinity;
-  for (const o of carsOnEdge(toEdge.id)) {
-    const rear = o.s - o.length;
-    if (rear < leadRear) leadRear = rear;
-  }
-  const exitRoom = Math.max(0, leadRear - 0.4);
+  // 出口车道能停到哪里（toEdge 的 s 坐标，前保险杠上限）：
+  // 前车车尾再退一个合流净距，所以一进路口就不会贴上前车
+  const exitRoom = Math.max(0, joinRoom(toEdge, car));
 
   let v0 = Math.min(conn.vCap, toEdge.speed);
   const remain = conn.len - c.d;
@@ -465,8 +524,9 @@ function updateCross(car, dt) {
   // 出口被别处的车堵死时兜底，避免长期占着路口
   if (car.stuckTime > 30) { arriveCar(car); return; }
 
-  // 等车身中心（而不是前保险杠）越过连接线终点再接上出口车道，位置和朝向都连续
-  if (c.d >= conn.len + car.length / 2 - 1e-6 && exitRoom > 0.5) finishCross(car);
+  // 等车身中心（而不是前保险杠）越过连接线终点再接上出口车道，位置和朝向都连续。
+  // d 已被 exitRoom 夹住，所以接上去的 s 一定落在前车车尾之后。
+  if (c.d >= conn.len + car.length / 2 - 1e-6) finishCross(car);
 }
 
 function finishCross(car) {
@@ -477,14 +537,10 @@ function finishCross(car) {
   const i = fromCars.indexOf(car);
   if (i >= 0) fromCars.splice(i, 1);
 
-  let leadRear = Infinity;
-  for (const o of carsOnEdge(toEdge.id)) {
-    const rear = o.s - o.length;
-    if (rear < leadRear) leadRear = rear;
-  }
-
+  // d 已经被出口净距夹住，这里只需再兜一次底，保证 s 不越过前车车尾
   const leftover = Math.max(0, c.d - c.conn.len);
-  car.s = Math.min(leftover, Math.max(0, leadRear - 0.4));
+  const room = joinRoom(toEdge, car);
+  car.s = Math.max(0, Math.min(leftover, room));
   car.edge = toEdge.id;
   car.cross = null;
   car.yieldNode = null;
@@ -604,11 +660,12 @@ function update(dt) {
   updatePeople(dt);
   updateTrains(dt);
 
-  // 从前往后更新，后车用到的前车位置是本帧最新的
+  // 从前往后更新（过路口的车最先），后车用到的前车位置是本帧最新的
   for (const edgeCars of carsByEdge) {
     if (edgeCars.length > 1) edgeCars.sort((a, b) => b.s - a.s);
   }
-  for (const car of [...cars]) updateCar(car, dt);
+  const order = [...cars].sort((a, b) => (b.cross ? 1 : 0) - (a.cross ? 1 : 0) || b.s - a.s || b.id - a.id);
+  for (const car of order) updateCar(car, dt);
 }
 
   function selectPerson(p) {
