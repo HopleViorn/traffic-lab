@@ -137,6 +137,7 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const connectors = new Map();
   const connectorSweeps = new WeakMap();
   const connectorClearances = new WeakMap();
+  const connectorFollowingLimits = new WeakMap();
   const homeColumns = definition.homeColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const workColumns = definition.workColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const bounds = nodes.reduce((bounds, n) => ({
@@ -535,6 +536,39 @@ function connectorSweep(conn) {
   return sweep;
 }
 
+// 前车在某段时，后车最多到第一个可能与该段车身扫掠范围相交的位置。
+// 取前车当前及后续各段的最严限制，使限位只会随前车前进而向前移动。
+function connectorFollowingLimit(conn, frontD) {
+  if (conn.straight || frontD === Infinity) return Infinity;
+  let limits = connectorFollowingLimits.get(conn);
+  if (!limits) {
+    const halfBody = CAR_BODY_PX * M_PER_PX / 2;
+    const from = edges[conn.fromId];
+    const to = edges[conn.toId];
+    const approach = -2 * halfBody;
+    const sweep = [];
+    const addLaneSweep = (edge, lane, offset, begin, end) => {
+      for (let d = begin; d < end;) {
+        const next = Math.min(d + 0.5 * M_PER_PX, end);
+        const a = lanePointAt(edge, offset + d - halfBody, lane);
+        const b = lanePointAt(edge, offset + next - halfBody, lane);
+        sweep.push({ ...sweptBox(a, b, edge.ux, edge.uy), end: next });
+        d = next;
+      }
+    };
+    addLaneSweep(from, conn.fromLane, from.length, approach, halfBody);
+    sweep.push(...connectorSweep(conn).slice(1, -1));
+    addLaneSweep(to, conn.toLane, -conn.len, conn.len + halfBody, conn.len + 4 * halfBody);
+    limits = sweep.map((front, i) => {
+      const first = sweep.findIndex((back, j) => j <= i && sweptBoxesOverlap(front, back));
+      return { end: front.end, limit: (first === 0 ? approach : sweep[first - 1].end) - 1e-6 };
+    });
+    for (let i = limits.length - 2; i >= 0; i--) limits[i].limit = Math.min(limits[i].limit, limits[i + 1].limit);
+    connectorFollowingLimits.set(conn, limits);
+  }
+  return limits.find(box => frontD < box.end)?.limit ?? Infinity;
+}
+
 // a 实际驶过最后一段可能与 b 重叠的区域后，b 才能进入；不预测 a 的速度或到达时间。
 function connectorClearance(a, b) {
   if (edges[a.fromId].to !== edges[b.fromId].to) return -Infinity;
@@ -569,6 +603,6 @@ function connectorsConflict(a, b) {
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     river: definition.river ?? [], parkingSeconds: definition.parkingSeconds ?? 0,
     nodeId, key, pointOf, stationPoint, nearestStation,
-    lanePointAt, getConnector, connPoint, connectorsConflict, connectorClearance
+    lanePointAt, getConnector, connPoint, connectorsConflict, connectorClearance, connectorFollowingLimit
   };
 }

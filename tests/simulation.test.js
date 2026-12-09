@@ -773,9 +773,12 @@ function runCrossing(sim, people) {
         for (let b = a + 1; b < list.length; b++) {
           const first = list[a].cross;
           const second = list[b].cross;
-          if (first.conn === second.conn && first.conn.straight) {
-            assert.ok(Math.abs(first.d - second.d) >= CAR_LENGTH + IDM_S0 - 1e-6,
-              '同一直线连接线上的车辆必须留出跟驰净距');
+          if (first.conn === second.conn) {
+            const frontD = Math.max(first.d, second.d);
+            const backD = Math.min(first.d, second.d);
+            assert.ok(backD <= frontD - CAR_LENGTH - IDM_S0 + 1e-6
+              && backD <= sim.net.connectorFollowingLimit(first.conn, frontD) + 1e-6,
+            '同一连接线上的车辆必须留出跟驰净距');
           } else {
             assert.ok(first.d > sim.net.connectorClearance(first.conn, second.conn)
               || second.d > sim.net.connectorClearance(second.conn, first.conn),
@@ -846,11 +849,51 @@ for (const lanes of [1, 2]) {
   });
 }
 
-test('读档恢复同一直线连接线上的车队，并拒绝车距不足的存档', () => {
+for (const [turn, destination, lanes, firstGreenCount] of [
+  ['左转', 1, 1, 5], ['右转', 2, 1, 5], ['左转', 1, 2, 5], ['右转', 2, 2, 3]
+]) {
+  test(`绿灯转弯车队：${lanes} 车道路口的${turn}车连续通过`, () => {
+    const definition = makeCrossroads(true);
+    definition.nodes[3].x = -300;
+    for (const road of definition.roads) road.lanes = lanes;
+    const sim = makeSim(1, definition);
+    const people = stageCrossing(sim, Array.from({ length: 5 }, () => [3, destination]));
+    const approach = sim.net.edgeMap.get(sim.net.key(3, 0));
+    while (sim.cars.length < people.length && sim.time < GREEN) sim.step(0.1);
+    assert.equal(sim.cars.length, people.length);
+    const queue = sim.cars.map((car, i) => {
+      assert.equal(car.edge, approach.id);
+      car.lane = turn === '左转' ? 0 : lanes - 1;
+      car.laneChange = null;
+      car.nextLaneChangeAt = sim.time + 100;
+      car.s = approach.length - 4.1 - i * (CAR_LENGTH + IDM_S0);
+      car.v = 0;
+      return car.id;
+    });
+    while (sim.signalPhase(0) !== 2 && sim.time < GREEN + ALL_RED + 1) {
+      sim.step(0.1);
+      assert.ok(sim.cars.every(car => !car.cross && car.s < approach.length));
+    }
+    assert.equal(sim.signalPhase(0), 2);
+    const greenAt = sim.time;
+    const { entered, sameJunctionFrames } = runCrossing(sim, people);
+    assert.deepEqual([...entered.keys()], queue);
+    const offsets = [...entered.values()].map(t => t - greenAt);
+    assert.ok(sameJunctionFrames > 0, '后车不应等前车驶离整个路口');
+    const firstGreen = offsets.filter(t => t < GREEN);
+    assert.ok(firstGreen.length >= firstGreenCount,
+      `首轮绿灯至少应放行 ${firstGreenCount} 辆${turn}车：${offsets.map(t => t.toFixed(1))}`);
+    for (let i = 1; i < firstGreen.length; i++) {
+      assert.ok(firstGreen[i] - firstGreen[i - 1] < 7, '同一绿灯内不应长时间空放');
+    }
+  });
+}
+
+test('读档恢复同一弯道上的车队，并拒绝车距不足的存档', () => {
   const definition = makeCrossroads(true);
   for (const road of definition.roads) road.lanes = 1;
   const sim = makeSim(1, definition);
-  stageCrossing(sim, [[3, 4], [3, 4]]);
+  stageCrossing(sim, [[3, 2], [3, 2]]);
   for (const person of sim.people) {
     person.morningDepart = Math.min(person.morningDepart, 200);
     person.eveningBase = 300;

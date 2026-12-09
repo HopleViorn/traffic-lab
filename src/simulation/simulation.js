@@ -1,5 +1,5 @@
 import {
-  POPULATION, DAY_LENGTH, ENTRY_CLEARANCE, CAR_LENGTH, MAX_CAR_LEG_TIME,
+  POPULATION, DAY_LENGTH, CAR_LENGTH, MAX_CAR_LEG_TIME,
   GREEN, ALL_RED, STOP_SIGN_WAIT, IDM_A, IDM_B, IDM_T, IDM_S0,
   METRO_CAPACITY, METRO_SPEED, METRO_DWELL, WALK_SPEED,
   M_PER_PX, MAX_SPEED, LANE_CHANGE_SECONDS
@@ -419,6 +419,12 @@ function exitLeader(edge, lane, car, floor = -car.length / 2) {
   return lead;
 }
 
+function openExit(edge, lane, car) {
+  const lead = exitLeader(edge, lane, car, -CAR_LENGTH - JOIN_GAP);
+  // 移动车辆留跟驰净距；下游已停住时必须容得下一整辆车。
+  return lead.rear >= (lead.v > 0.25 ? JOIN_GAP : car.length + JOIN_GAP) ? lead : null;
+}
+
 function laneBlocked(edge, lane, clearance) {
   let blocked = false;
   laneEach(edge, lane, (o, s) => {
@@ -438,8 +444,8 @@ function preferredLane(edge, next) {
 function chooseExitLane(edge, next, afterNext, car) {
   const preferred = preferredLane(next, afterNext)
     ?? (edge.roadClass === 'ramp' ? next.lanes - 1 : Math.min(car.lane, next.lanes - 1));
-  if (!laneBlocked(next, preferred, ENTRY_CLEARANCE)) return preferred;
-  const available = next.laneCenters.findIndex((_, i) => i !== preferred && !laneBlocked(next, i, ENTRY_CLEARANCE));
+  if (openExit(next, preferred, car)) return preferred;
+  const available = next.laneCenters.findIndex((_, i) => i !== preferred && openExit(next, i, car));
   return available < 0 ? preferred : available;
 }
 
@@ -539,12 +545,8 @@ function updateCar(car, dt) {
   let exit = null;
   let canGo = isFinalEdge;
   if (conn && !stopSignHold && isGreen(edge.to, edge.axis) && !car.laneChange) {
-    exit = exitLeader(nextEdge, car.nextLane, car, conn.straight ? -CAR_LENGTH - JOIN_GAP : undefined);
-    // 跟着驶离的车进入时只需跟驰净距；出口已停住时要留出整辆车的空间。
-    const exitOpen = conn.straight
-      ? exit.rear >= (exit.v > 0.25 ? JOIN_GAP : car.length + JOIN_GAP)
-      : !laneBlocked(nextEdge, car.nextLane, ENTRY_CLEARANCE);
-    canGo = exitOpen && canReserveCross(edge.to, conn);
+    exit = openExit(nextEdge, car.nextLane, car);
+    canGo = exit !== null && canReserveCross(edge.to, conn);
   }
 
   const { lead } = laneNeighbours(edge, car.lane, car);
@@ -565,7 +567,7 @@ function updateCar(car, dt) {
     const ahead = connectorLeader(conn, edge.to, exit);
     const rear = edge.length + ahead.rear;
     acc = Math.min(acc, idmAcceleration(car.v, v0, rear - car.s, ahead.v));
-    sLimit = Math.min(sLimit, rear - (conn.straight ? JOIN_GAP : MIN_GAP));
+    sLimit = Math.min(sLimit, rear - JOIN_GAP, edge.length + ahead.limit);
   }
   if (isFinalEdge || !canGo) {
     sLimit = Math.min(sLimit, edge.length - (isFinalEdge ? ARRIVAL_BUFFER : STOP_LINE_BUFFER));
@@ -597,22 +599,22 @@ function updateCar(car, dt) {
 
 function canReserveCross(nodeId, conn) {
   for (const { cross } of junctionReservations[nodeId].values()) {
-    // 同一直线的车辆由入口和连接线上的跟驰约束间距，不必等整条路径清空。
-    if (conn.straight && cross.conn === conn) continue;
+    // 同一路径用跟驰和车身净空限位，不必等整条连接线清空。
+    if (cross.conn === conn) continue;
     if (cross.d <= net.connectorClearance(cross.conn, conn)) return false;
   }
   return true;
 }
 
 function connectorLeader(conn, nodeId, exit, d = -Infinity) {
-  const lead = { rear: conn.len + exit.rear, v: exit.v };
-  if (conn.straight) {
-    for (const car of junctionReservations[nodeId].values()) {
-      const { cross } = car;
-      if (cross.conn !== conn || cross.d <= d) continue;
-      const rear = cross.d - car.length;
-      if (rear < lead.rear) { lead.rear = rear; lead.v = car.v; }
-    }
+  const exitRear = conn.len + exit.rear;
+  const lead = { rear: exitRear, v: exit.v, limit: net.connectorFollowingLimit(conn, exitRear + CAR_LENGTH) };
+  for (const car of junctionReservations[nodeId].values()) {
+    const { cross } = car;
+    if (cross.conn !== conn || cross.d <= d) continue;
+    const rear = cross.d - car.length;
+    if (rear < lead.rear) { lead.rear = rear; lead.v = car.v; }
+    lead.limit = Math.min(lead.limit, net.connectorFollowingLimit(conn, cross.d));
   }
   return lead;
 }
@@ -647,12 +649,12 @@ function updateCross(car, dt) {
   const lead = connectorLeader(conn, c.nodeId, exit, c.d);
   const v0 = Math.min(conn.vCap, toEdge.speed);
   const followingAcc = idmAcceleration(car.v, v0, lead.rear - c.d, lead.v);
-  // 直线前后车继续用同一套 IDM；弯道保留原有的限速跟踪。
   const acc = conn.straight ? followingAcc
     : (v0 - car.v) * 3.5 + followingAcc - idmAcceleration(car.v, v0, Infinity, 0);
   car.v = Math.max(0, car.v + clamp(acc, -7, 3) * dt);
 
-  const traverse = Math.min(car.v * dt, Math.max(0, lead.rear - JOIN_GAP - c.d));
+  const limit = Math.min(lead.rear - JOIN_GAP, lead.limit);
+  const traverse = Math.min(car.v * dt, Math.max(0, limit - c.d));
   c.d += traverse;
   if (traverse < car.v * dt) car.v = traverse / dt;
   car.s = c.sBase + c.d;
@@ -961,11 +963,14 @@ function update(dt) {
         cross.toLane = toLane;
         cross.conn = car.nextConn;
         requireState(d < cross.conn.len + car.length);
-        // 读档不依赖车辆排列顺序：任一车已驶过冲突区即可，同一直线则检查净距。
+        // 读档不依赖车辆排列顺序：同路径检查净距，不同路径检查冲突区。
         for (const other of junctionReservations[nodeId].values()) {
           const ahead = other.cross;
-          if (cross.conn === ahead.conn && cross.conn.straight) {
-            requireState(Math.abs(d - ahead.d) >= car.length + JOIN_GAP - 1e-6);
+          if (cross.conn === ahead.conn) {
+            const frontD = Math.max(d, ahead.d);
+            const backD = Math.min(d, ahead.d);
+            requireState(backD <= Math.min(frontD - car.length - JOIN_GAP,
+              net.connectorFollowingLimit(cross.conn, frontD)) + 1e-6);
           } else {
             requireState(d > net.connectorClearance(cross.conn, ahead.conn)
               || ahead.d > net.connectorClearance(ahead.conn, cross.conn));
