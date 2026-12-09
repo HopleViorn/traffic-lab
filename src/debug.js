@@ -5,11 +5,33 @@ import { clockText, daylightAmount } from './ui/format.js';
 export function installDebugApi({ sim, scene, hud }) {
   const $ = (id) => document.getElementById(id);
 
+  // 驾驶统计：旧仿真没有 drivingStats 时用 carLegs 兜底，字段始终齐全。
+  function drivingStats() {
+    const s = sim.drivingStats;
+    if (s) {
+      return {
+        arrived: s.arrived ?? 0,
+        timedOut: s.timedOut ?? 0,
+        stuckOnRoad: s.stuckOnRoad ?? 0,
+        stuckInJunction: s.stuckInJunction ?? 0,
+        laneChanges: s.laneChanges ?? 0
+      };
+    }
+    return {
+      arrived: sim.counts.carLegs ?? 0,
+      timedOut: 0,
+      stuckOnRoad: 0,
+      stuckInJunction: 0,
+      laneChanges: 0
+    };
+  }
+
   window.__PERSON_LAB__ = {
     getState: () => {
       const view = scene.getView();
       const size = scene.getSize();
       const counts = sim.counts;
+      const stats = drivingStats();
       return {
         simTime: sim.time,
         dayIndex: sim.dayIndex,
@@ -27,10 +49,10 @@ export function installDebugApi({ sim, scene, hud }) {
         eveningDeparted: counts.eveningDeparted,
         morningDone: counts.morningDone,
         eveningDone: counts.eveningDone,
-        carLegs: counts.carLegs,
-        ...sim.drivingOutcomes,
+        carLegs: counts.carLegs ?? stats.arrived + stats.timedOut + stats.stuckOnRoad + stats.stuckInJunction,
         metroLegs: counts.metroLegs,
         walkLegs: counts.walkLegs,
+        drivingStats: stats,
         cars: sim.cars.length,
         trains: sim.trains.map(t => ({
           id: t.id, pos: t.pos, load: t.load.length, state: t.state, lineId: t.lineId, dir: t.dir,
@@ -70,17 +92,27 @@ export function installDebugApi({ sim, scene, hud }) {
     },
     getCars: () => sim.cars.map(c => {
       const p = scene.carPos(c);
+      const edge = sim.net.edges[c.edge];
+      const cross = c.cross;
       return {
         id: c.id,
         personId: c.personId,
         edge: c.edge,
-        roadClass: sim.net.edges[c.edge].roadClass,
-        edgeLength: sim.net.edges[c.edge].length,
+        roadClass: edge.roadClass,
+        edgeLength: edge.length,
         s: c.s,
         v: c.v,
-        crossing: !!c.cross,
-        crossingNode: c.cross ? c.cross.nodeId : null,
+        lane: c.lane ?? 0,
+        lanes: edge.lanes ?? 1,
+        laneChange: c.laneChange
+          ? { from: c.laneChange.from, to: c.laneChange.to, progress: c.laneChange.progress }
+          : null,
         nextEdge: c.nextEdgeId,
+        nextLane: c.nextLane ?? null,
+        crossing: !!cross,
+        crossingNode: cross ? cross.nodeId : null,
+        crossingFromLane: cross ? cross.fromLane ?? null : null,
+        crossingToLane: cross ? cross.toLane ?? null : null,
         x: p.x,
         y: p.y,
         angle: p.angle
@@ -155,12 +187,15 @@ export function installDebugApi({ sim, scene, hud }) {
       ...(n.oblique ? { radius: n.radius, approaches: sim.net.outgoing.get(n.id).map(e => e.id) } : {})
     })),
     getConnectors: () => [...sim.net.connectors.values()].map(c => ({
-      from: c.fromId, to: c.toId, len: c.len, vCap: c.vCap, pts: c.pts
+      from: c.fromId, to: c.toId, fromLane: c.fromLane ?? 0, toLane: c.toLane ?? 0,
+      len: c.len, vCap: c.vCap, pts: c.pts
     })),
     getEdges: () => sim.net.edges.map(e => ({
       id: e.id, roadId: e.roadId, from: e.from, to: e.to, roadClass: e.roadClass,
       speed: e.speed,
       length: e.length, inDist: e.inDist, outDist: e.outDist,
+      lanes: e.lanes ?? 1,
+      laneOffsets: (e.laneCenters || []).map(c => c.offset),
       ax: e.ax, ay: e.ay, ex: e.ex, ey: e.ey
     })),
     // 逐帧跟踪车辆位移，专门用来抓“路口瞬移”

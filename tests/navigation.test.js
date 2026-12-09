@@ -216,13 +216,16 @@ test('车辆临近分叉时实际采用拥堵绕行，途中估时包含当前�
   loaded.step(0.1);
   assert.deepEqual(car.route, [1, 4, 2]);
   assert.ok(loaded.estimateDriveRemaining(car) < before - 20);
-  assert.ok(car.planTime >= loaded.time + 8);
+  const nextPlanTime = car.planTime;
+  assert.ok(nextPlanTime >= loaded.time + 8);
 
   while (!car.cross && loaded.time < 30) loaded.step(0.1);
   assert.equal(car.cross?.toEdgeId, edgeOf(net, 1, 4).id);
+  const crossingPlanTime = car.planTime;
   const crossingETA = loaded.estimateDriveRemaining(car);
   assert.ok(Number.isFinite(crossingETA) && crossingETA > 0);
   while (car.cross && loaded.time < 40) loaded.step(0.1);
   assert.equal(car.edge, edgeOf(net, 1, 4).id);
+  assert.equal(car.planTime, crossingPlanTime, '换边不得清除改道冷却时间');
   assert.ok(loaded.estimateDriveRemaining(car) < crossingETA);
 });

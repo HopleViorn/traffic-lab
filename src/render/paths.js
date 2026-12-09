@@ -27,10 +27,13 @@ export function createPathLayer(sim) {
     }
   }
 
-  function pushLaneFrom(pts, edge, sMeters) {
-    const p = net.lanePointAt(edge, Math.max(0, sMeters));
+  // 路段上从 sMeters 到停止线：两端都落在指定车道的中心线上，
+  // 导航线才会跟着车真正走的那条车道，而不是永远贴内侧。
+  function pushLaneFrom(pts, edge, sMeters, lane = 0) {
+    const p = net.lanePointAt(edge, Math.max(0, sMeters), lane);
     push(pts, { x: p.x, y: p.y });
-    push(pts, { x: edge.ex, y: edge.ey });
+    const end = net.lanePointAt(edge, edge.length, lane);
+    push(pts, { x: end.x, y: end.y });
   }
 
   function pushConnector(pts, conn, fromMeters = 0) {
@@ -62,6 +65,12 @@ export function createPathLayer(sim) {
     }
   }
 
+  // 车道号夹到路段实际车道数内：老路段只有一条车道时永远落在 lane 0。
+  function clampLane(edge, lane) {
+    const count = Math.max(1, edge.lanes || 1);
+    return Math.max(0, Math.min(count - 1, lane | 0));
+  }
+
   function driveLeg(car) {
     const pts = [];
     const body = carPoint(net, car);
@@ -69,13 +78,17 @@ export function createPathLayer(sim) {
 
     let edge = edges[car.edge];
     let route = car.route;
+    // 换道中的车剩下那段路走的是目标车道，导航线跟着它走
+    let lane = clampLane(edge, car.laneChange ? car.laneChange.to : (car.lane ?? 0));
     let meters = 0;
 
     if (car.cross) {
       const c = car.cross;
       const bodyD = c.d - car.length / 2;
       if (bodyD < 0) {
-        push(pts, { x: edge.ex, y: edge.ey });
+        // 车身中心还在进入段上：先沿进入车道走到停止线，再走整条连接线
+        const stop = net.lanePointAt(edge, edge.length, c.fromLane ?? lane);
+        push(pts, { x: stop.x, y: stop.y });
         pushConnector(pts, c.conn, 0);
         meters += c.conn.len;
       } else {
@@ -85,30 +98,41 @@ export function createPathLayer(sim) {
       }
       const s0 = Math.max(0, bodyD - c.conn.len);
       edge = edges[c.toEdgeId];
+      lane = clampLane(edge, c.toLane ?? 0);
       route = route.slice(1);
-      pushLaneFrom(pts, edge, s0);
+      pushLaneFrom(pts, edge, s0, lane);
       const remain = Math.max(0, edge.length - s0);
       meters += remain;
     } else {
       const s0 = Math.max(0, car.s - car.length / 2);
-      pushLaneFrom(pts, edge, s0);
+      pushLaneFrom(pts, edge, s0, lane);
       const remain = Math.max(0, edge.length - s0);
       meters += remain;
     }
 
     // route[0] 始终等于当前路段的终点，所以下一段就是 route[0] → route[1]
     let guard = 0;
+    let first = true;
     while (route.length >= 2 && edge.to !== car.destination && guard++ < 64) {
       const next = edgeMap.get(key(route[0], route[1]));
       if (!next) break;
-      const conn = net.getConnector(edge.id, next.id);
+      // 第一跳优先用仿真已经选好的出口车道 / 连接线；换道中时 nextConn 还按源车道算，
+      // 换道完成后才会重算，所以这里按目标车道自己取一条。
+      const planned = first && !car.cross && !car.laneChange
+        && car.nextEdgeId === next.id && Number.isInteger(car.nextLane);
+      const nextLane = planned ? clampLane(next, car.nextLane) : clampLane(next, lane);
+      const conn = planned && car.nextConn
+        && car.nextConn.fromId === edge.id && car.nextConn.toId === next.id
+        ? car.nextConn
+        : net.getConnector(edge.id, next.id, lane, nextLane);
       pushConnector(pts, conn, 0);
       meters += conn.len;
-      push(pts, { x: next.ax, y: next.ay });
-      push(pts, { x: next.ex, y: next.ey });
+      pushLaneFrom(pts, next, 0, nextLane);
       meters += next.length;
       edge = next;
+      lane = nextLane;
       route = route.slice(1);
+      first = false;
     }
 
     const seconds = sim.estimateDriveRemaining(car);

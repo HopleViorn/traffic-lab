@@ -36,6 +36,7 @@ export const CAR_BODY_W_PX = 5;       // 车身宽度（像素）
 export const CAR_LENGTH = CAR_BODY_PX * M_PER_PX;   // 车身长度（米），s 以“前保险杠”为基准
 export const ENTRY_CLEARANCE = 10;    // 出口 stop line 之后至少留这么长，前车车尾过线才进路口
 export const MAX_CAR_LEG_TIME = 220;
+export const LANE_CHANGE_SECONDS = 1.8;
 
 // 道路横断面（像素）。laneOff = 车道中心相对道路中线的偏移，右侧通行。
 export const ROAD_SPEC = {

@@ -22,8 +22,11 @@ export function drawRoadTraffic(ctx, net, traffic, scale, elevated) {
     ctx.strokeStyle = TRAFFIC_COLORS[level];
     ctx.beginPath();
     for (const edge of group) {
-      ctx.moveTo(edge.ax, edge.ay);
-      ctx.lineTo(edge.ex, edge.ey);
+      const lanes = edge.laneCenters;
+      const first = lanes[0];
+      const last = lanes[lanes.length - 1];
+      ctx.moveTo((first.ax + last.ax) / 2, (first.ay + last.ay) / 2);
+      ctx.lineTo((first.ex + last.ex) / 2, (first.ey + last.ey) / 2);
     }
     ctx.stroke();
   }

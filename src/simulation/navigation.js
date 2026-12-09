@@ -77,9 +77,10 @@ export function createNavigation(net) {
     return freeTime(edge, s) + Math.max(snapshot.delays[edge.id], snapshot.queues[edge.id]);
   }
 
-  function connectorTime(from, to, progress = 0, tail = 0) {
-    const conn = net.getConnector(from.id, to.id);
-    return Math.max(0, conn.len + tail - progress) / Math.max(1, Math.min(conn.vCap, to.speed));
+  // conn 是车辆实际要走的那条连线（按车道取）；规划阶段没有车道信息时才退回默认连线。
+  function connectorTime(from, to, progress = 0, tail = 0, conn = null) {
+    const link = conn ?? net.getConnector(from.id, to.id);
+    return Math.max(0, link.len + tail - progress) / Math.max(1, Math.min(link.vCap, to.speed));
   }
 
   function transitionTime(from, to) {
@@ -128,9 +129,11 @@ export function createNavigation(net) {
     let seconds = 0;
     if (crossing) {
       const next = edges[crossing.toEdgeId];
-      const tail = crossing.length / 2;
-      seconds += connectorTime(edge, next, crossing.progress, tail);
-      const conn = net.getConnector(edge.id, next.id);
+      const conn = crossing.conn ?? net.getConnector(edge.id, next.id, crossing.fromLane, crossing.toLane);
+      // 主线在车尾越过连接线终点时才换边，换边那一刻车头已经在出口车道上 s = 车长 处；
+      // 用这条真实连线与同样的尾部长度，过口前后估时是连续的。
+      const tail = crossing.length;
+      seconds += connectorTime(edge, next, crossing.progress, tail, conn);
       s = Math.max(tail, crossing.progress - conn.len);
       edge = next;
       route = route.slice(1);
