@@ -8,6 +8,7 @@ import { createInspector } from './ui/inspector.js';
 import { createHud } from './ui/hud.js';
 import { installControls } from './ui/controls.js';
 import { installEditorControls } from './ui/editor-controls.js';
+import { installNavigationControls } from './ui/navigation-controls.js';
 import { installDebugApi } from './debug.js';
 
 const SAVE_KEY = 'traffic-lab:save';
@@ -24,6 +25,7 @@ window.addEventListener('error', (e) => {
 let definition = createDefaultNetworkDefinition();
 let sim = createSimulation({ network: createNetwork(definition) });
 const scene = createScene(canvas, sim);
+const navigation = installNavigationControls({ canvas, scene, getSimulation: () => sim });
 let hud;
 let editState = null;
 
@@ -36,6 +38,7 @@ function bindSimulation() {
   };
   sim.onDayChange = () => hud.update(true);
   sim.onReset = () => {
+    navigation.resetSelection();
     scene.resize();
     hud.update(true);
   };
@@ -48,6 +51,7 @@ function replaceSimulation(nextDefinition, next) {
   definition = nextDefinition;
   sim = next;
   scene.setSimulation(next);
+  navigation.resetSelection();
   bindSimulation();
 }
 
@@ -102,6 +106,7 @@ const editor = installEditorControls({
   scene,
   getDefinition: () => definition,
   onEnter() {
+    navigation.setEditing(true);
     editState = { paused: sim.paused, follow: scene.getFollow() };
     sim.paused = true;
     scene.setFollow(null);
@@ -120,6 +125,7 @@ const editor = installEditorControls({
     sim.paused = editState.paused;
     if (!applied) scene.setFollow(editState.follow);
     editState = null;
+    navigation.setEditing(false);
     if (applied) controls.autoSave();
     // HUD 先同步选中面板的显隐，移动端全图适配才能得到最终高度。
     hud.update(true);
@@ -129,7 +135,7 @@ const editor = installEditorControls({
     controls.syncSimulation();
   }
 });
-const controls = installControls({ getSimulation: () => sim, scene, editor, saveGame, loadGame });
+const controls = installControls({ getSimulation: () => sim, scene, editor, navigation, saveGame, loadGame });
 // 调试 API 安装一次，按调用时的实例取状态；编辑中禁止手动推进和选人。
 const debugSim = new Proxy({}, {
   get(_target, key) {
@@ -162,6 +168,7 @@ function frame(now) {
     for (let i = 0; i < steps; i++) sim.step(simDt / steps);
   }
   scene.updateView(raw);
+  navigation.update();
   scene.draw();
   hud.update();
   controls.sync();

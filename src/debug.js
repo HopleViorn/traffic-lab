@@ -28,6 +28,7 @@ export function installDebugApi({ sim, scene, hud }) {
         morningDone: counts.morningDone,
         eveningDone: counts.eveningDone,
         carLegs: counts.carLegs,
+        ...sim.drivingOutcomes,
         metroLegs: counts.metroLegs,
         walkLegs: counts.walkLegs,
         cars: sim.cars.length,
@@ -57,6 +58,10 @@ export function installDebugApi({ sim, scene, hud }) {
           walk: p.walk ? { segs: p.walk.segs.length, total: p.walk.total, dist: p.walk.dist } : null
         }))
       };
+    },
+    planDrive: (origin, destination) => {
+      const plan = sim.planDrive(origin, destination);
+      return plan && { nodes: plan.nodes, edgeIds: plan.edges.map(e => e.id), seconds: plan.seconds };
     },
     selectPerson: (id) => {
       const p = sim.findPerson(id);

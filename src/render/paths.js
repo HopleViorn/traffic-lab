@@ -70,7 +70,6 @@ export function createPathLayer(sim) {
     let edge = edges[car.edge];
     let route = car.route;
     let meters = 0;
-    let seconds = 0;
 
     if (car.cross) {
       const c = car.cross;
@@ -79,12 +78,10 @@ export function createPathLayer(sim) {
         push(pts, { x: edge.ex, y: edge.ey });
         pushConnector(pts, c.conn, 0);
         meters += c.conn.len;
-        seconds += c.conn.len / Math.max(1, c.conn.vCap);
       } else {
         pushConnector(pts, c.conn, bodyD);
         const rest = Math.max(0, c.conn.len - bodyD);
         meters += rest;
-        seconds += rest / Math.max(1, c.conn.vCap);
       }
       const s0 = Math.max(0, bodyD - c.conn.len);
       edge = edges[c.toEdgeId];
@@ -92,13 +89,11 @@ export function createPathLayer(sim) {
       pushLaneFrom(pts, edge, s0);
       const remain = Math.max(0, edge.length - s0);
       meters += remain;
-      seconds += remain / edge.speed;
     } else {
       const s0 = Math.max(0, car.s - car.length / 2);
       pushLaneFrom(pts, edge, s0);
       const remain = Math.max(0, edge.length - s0);
       meters += remain;
-      seconds += remain / edge.speed;
     }
 
     // route[0] 始终等于当前路段的终点，所以下一段就是 route[0] → route[1]
@@ -109,15 +104,14 @@ export function createPathLayer(sim) {
       const conn = net.getConnector(edge.id, next.id);
       pushConnector(pts, conn, 0);
       meters += conn.len;
-      seconds += conn.len / Math.max(1, conn.vCap);
       push(pts, { x: next.ax, y: next.ay });
       push(pts, { x: next.ex, y: next.ey });
       meters += next.length;
-      seconds += next.length / next.speed;
       edge = next;
       route = route.slice(1);
     }
 
+    const seconds = sim.estimateDriveRemaining(car);
     return { kind: 'drive', pts, meters, seconds };
   }
 

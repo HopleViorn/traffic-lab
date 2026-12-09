@@ -58,15 +58,15 @@ function edgeCost(edge, mode, incoming) {
   return cost;
 }
 
-function aStar(startEdges, dest, mode, startEdgeIsCurrent) {
+function aStar(startEdges, dest, cost, startEdgeIsCurrent, lowerBound) {
   const open = [];
   const g = new Map();
   const came = new Map();
 
   for (const e of startEdges) {
-    const c = startEdgeIsCurrent ? 0 : edgeCost(e, mode, null);
+    const c = startEdgeIsCurrent ? 0 : cost(e, null);
     g.set(e.id, c);
-    open.push({ id: e.id, f: c + heuristic(e.to, dest) });
+    open.push({ id: e.id, f: c + lowerBound(e.to, dest) });
   }
 
   const closed = new Set();
@@ -96,21 +96,28 @@ function aStar(startEdges, dest, mode, startEdgeIsCurrent) {
       const db = angleOf(nxt);
       let diff = Math.abs((db - da + Math.PI * 3) % (Math.PI * 2) - Math.PI);
       if (diff > 2.62) continue;
-      const tentative = g.get(cur.id) + edgeCost(nxt, mode, e);
+      const tentative = g.get(cur.id) + cost(nxt, e);
       if (tentative < (g.get(nxt.id) ?? Infinity)) {
         g.set(nxt.id, tentative);
         came.set(nxt.id, cur.id);
-        open.push({ id: nxt.id, f: tentative + heuristic(nxt.to, dest) });
+        open.push({ id: nxt.id, f: tentative + lowerBound(nxt.to, dest) });
       }
     }
   }
   return null;
 }
 
+function search(starts, dest, mode, startEdgeIsCurrent) {
+  // 实测成本基于停止线之间的路段长度，节点直线距离不一定是下界。
+  const custom = typeof mode === 'function';
+  const cost = custom ? mode : (edge, incoming) => edgeCost(edge, mode, incoming);
+  return aStar(starts, dest, cost, startEdgeIsCurrent, custom ? () => 0 : heuristic);
+}
+
 function findRoute(origin, dest, mode) {
   if (origin === dest) return null;
   const starts = outgoing.get(origin) || [];
-  const result = aStar(starts, dest, mode, false);
+  const result = search(starts, dest, mode, false);
   if (!result) return null;
   const { list, seconds } = result;
   const nodesPath = [origin, ...list.map(e => e.to)];
@@ -121,7 +128,7 @@ function findRoute(origin, dest, mode) {
 
 function findRouteFromEdge(startEdge, dest, mode) {
   if (startEdge.to === dest) return { nodes: [dest], edges: [], freeFlow: 0, seconds: 0 };
-  const result = aStar([startEdge], dest, mode, true);
+  const result = search([startEdge], dest, mode, true);
   if (!result) return null;
   const { list, seconds } = result;
   const nodesPath = list.map(e => e.to);

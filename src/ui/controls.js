@@ -1,6 +1,6 @@
 import { installGestures } from './gestures.js';
 
-export function installControls({ getSimulation, scene, editor, saveGame, loadGame }) {
+export function installControls({ getSimulation, scene, editor, navigation, saveGame, loadGame }) {
   const canvas = document.getElementById('canvas');
   const $ = (id) => document.getElementById(id);
 
@@ -9,12 +9,13 @@ export function installControls({ getSimulation, scene, editor, saveGame, loadGa
     canvas,
     scene,
     onDragStart: editor.onDragStart,
-    allowDoubleTap: () => !editor.isActive(),
+    allowDoubleTap: () => !editor.isActive() && !navigation.isPicking(),
     onTap: (sx, sy, ev) => {
       if (editor.isActive()) {
         editor.onTap(sx, sy, ev);
         return;
       }
+      if (navigation.handleMapTap(sx, sy, ev)) return;
       const w = scene.screenToWorld(sx, sy);
       const radius = ev.pointerType === 'touch' ? 26 : 18;
       getSimulation().selectPerson(scene.pick(w.x, w.y, radius));

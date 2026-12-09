@@ -63,6 +63,39 @@
             </div>
           </div>
 
+          <div class="field nav-field" id="navField">
+            <button id="navToggle" class="btn" type="button" aria-pressed="false" aria-controls="navPanel">导航图层</button>
+            <div id="navPanel" class="nav-panel" hidden>
+              <div class="row" role="group" aria-label="在地图上点选起终点">
+                <button id="navPickOrigin" class="btn" type="button" aria-pressed="false">设起点</button>
+                <button id="navPickDestination" class="btn" type="button" aria-pressed="false">设终点</button>
+              </div>
+              <div class="nav-selects">
+                <label for="navOriginSelect">起点</label>
+                <select id="navOriginSelect"></select>
+                <label for="navDestinationSelect">终点</label>
+                <select id="navDestinationSelect"></select>
+              </div>
+              <div class="row">
+                <button id="navSwap" class="btn" type="button" title="交换起点和终点" aria-label="交换起点和终点">交换</button>
+                <button id="navClear" class="btn" type="button">清除</button>
+              </div>
+              <p id="navStatus" class="nav-note" role="status" aria-live="polite"></p>
+              <p id="navCandidate" class="nav-note nav-candidate"></p>
+              <div class="nav-kv"><span>模拟时钟</span><b id="navClock">—</b></div>
+              <div class="nav-kv" title="预计到达时刻与行程时间均按仿真秒计"><span>预计到达</span><b id="navEta">—</b></div>
+              <div class="nav-kv" title="行程时间按仿真秒计，含信号等待"><span>行程</span><b id="navTrip">—</b></div>
+              <div class="nav-kv" title="推荐路线各路段拥堵延迟之和，按仿真秒计"><span>拥堵附加</span><b id="navDelay">—</b></div>
+              <div class="nav-legend" aria-label="导航图例">
+                <span><i style="background:#34d399"></i>畅通</span>
+                <span><i style="background:#facc15"></i>缓行</span>
+                <span><i style="background:#fb7185"></i>拥堵</span>
+                <span><i class="nav-route" style="background:#38bdf8"></i>推荐路线</span>
+              </div>
+              <p class="nav-note">道路颜色按预计附加时间占自由流时间的比例：&lt;25% 畅通，25–&lt;75% 缓行，≥75% 拥堵。</p>
+            </div>
+          </div>
+
           <div class="field save-field">
             <label id="saveLabel">存档（当前浏览器）</label>
             <div class="row" role="group" aria-labelledby="saveLabel">

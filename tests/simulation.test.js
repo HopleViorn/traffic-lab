@@ -259,6 +259,59 @@ test('存档保留不再重试的通勤者，并拒绝无效引用', () => {
   assert.deepEqual(sim.createSnapshot(), snapshot);
 });
 
+test('驾车 ETA 随在途进度更新，真实到达产生样本，超时不产生样本', () => {
+  const definition = makeCorridor({ metro: false });
+  const sim = makeSim(1, definition);
+  const [driver, timedOut] = isolateDepartures(sim, 2);
+  timedOut.morningDepart = 100;
+  const expected = sim.planDrive(driver.home, driver.work);
+  assert.ok(expected.seconds > 0);
+  sim.step(0.1);
+  const car = sim.cars[0];
+  const layer = createPathLayer(sim);
+  const initial = sim.estimateDriveRemaining(car);
+  assert.ok(initial > 0 && initial < expected.seconds);
+  assert.equal(layer.build(driver)[0].seconds, initial);
+  for (let i = 0; i < 20; i++) sim.step(0.1);
+  assert.ok(sim.estimateDriveRemaining(car) < initial);
+  while (driver.state === 'driving' && sim.time < 60) sim.step(0.1);
+  assert.equal(driver.state, 'at_work');
+  assert.deepEqual(sim.drivingOutcomes, { carArrivals: 1, carTimeouts: 0 });
+  const beforeTimeout = sim.createSnapshot().navigation.recent;
+  assert.ok(beforeTimeout[expected.edges[0].id]?.delay > 0);
+
+  timedOut.morningDepart = sim.time;
+  sim.step(0.1);
+  assert.equal(timedOut.state, 'driving');
+  sim.cars[0].stuckTime = 121;
+  sim.step(0.1);
+  assert.deepEqual(sim.drivingOutcomes, { carArrivals: 1, carTimeouts: 1 });
+  assert.deepEqual(sim.createSnapshot().navigation.recent, beforeTimeout);
+  assert.equal(sim.counts.carLegs, 2);
+});
+
+test('旧存档无导航历史时从空样本继续，拒绝无效的导航历史', () => {
+  const sim = makeSim(2024);
+  while (!sim.cars.some(c => c.cross) && sim.time < 180) sim.step(0.1);
+  assert.ok(sim.cars.some(c => c.cross));
+  const snapshot = sim.createSnapshot();
+  const invalid = structuredClone(snapshot);
+  invalid.navigation.traffic.queues[0] = -1;
+  assert.throws(() => createSimulation({ snapshot: invalid }), /导航状态无效/);
+
+  delete snapshot.navigation;
+  delete snapshot.drivingOutcomes;
+  for (const car of snapshot.cars) {
+    delete car.edgeEnteredAt;
+    delete car.edgeEntryS;
+  }
+  const restored = createSimulation({ snapshot });
+  assert.ok(restored.createSnapshot().navigation.recent.every(s => s === null));
+  assert.ok(restored.cars.every(c => Number.isFinite(restored.estimateDriveRemaining(c))));
+  restored.step(0.1);
+  assert.deepEqual(restored.drivingOutcomes, { carArrivals: 0, carTimeouts: 0 });
+});
+
 test('运行一天：地铁不超载，所有人完成往返，位置有效', () => {
   const sim = makeSim(7);
   const steps = Math.floor((DAY_LENGTH - 1) / 0.1);

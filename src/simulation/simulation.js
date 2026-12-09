@@ -7,6 +7,7 @@ import {
 import { clamp, lerp, mulberry32 } from './utils.js';
 import { createNetwork } from './network.js';
 import { createRouter } from './routing.js';
+import { createNavigation } from './navigation.js';
 import { createPeople, createTrains } from './scenario.js';
 import { createMetroPlanner, METRO_TRANSFER_TIME } from './metro.js';
 
@@ -27,6 +28,7 @@ export function createSimulation({
   const carsByEdge = edges.map(() => []);
   const carsOnEdge = (id) => carsByEdge[id];
   const router = createRouter(net, random, carsOnEdge);
+  const navigation = createNavigation(net);
   const metroPlanner = createMetroPlanner(net);
   const signals = nodes.map(n => ({ phase: 0, timer: n.signalOffset ?? 0 }));
 
@@ -47,6 +49,8 @@ export function createSimulation({
   let morningDone = 0;
   let eveningDone = 0;
   let carLegs = 0;
+  let carArrivals = 0;
+  let carTimeouts = 0;
   let metroLegs = 0;
   let walkLegs = 0;
   let nextCarId = 1;
@@ -101,6 +105,9 @@ function isGreen(nodeIndex, axis) {
     morningDone = 0;
     eveningDone = 0;
     carLegs = 0;
+    carArrivals = 0;
+    carTimeouts = 0;
+    navigation.reset(simTime);
     metroLegs = 0;
     walkLegs = 0;
     nextCarId = 1;
@@ -125,6 +132,9 @@ function isGreen(nodeIndex, axis) {
     morningDone = 0;
     eveningDone = 0;
     carLegs = 0;
+    carArrivals = 0;
+    carTimeouts = 0;
+    navigation.reset(simTime);
     metroLegs = 0;
     walkLegs = 0;
     nextCarId = 1;
@@ -191,12 +201,12 @@ function depart(person, leg) {
   const origin = leg === 'morning' ? person.home : person.work;
   const destination = leg === 'morning' ? person.work : person.home;
   const samePlace = origin === destination;
-  const route = samePlace ? null : router.findRoute(origin, destination, 'congestion');
+  const carOption = samePlace ? null : router.findRoute(origin, destination, 'congestion');
   const rail = samePlace ? null : metroPlanner.plan(origin, destination, { requireRide: true });
-  const drive = route && (!rail || route.seconds <= rail.seconds);
+  const drive = carOption && (!rail || carOption.seconds <= rail.seconds);
   const plan = drive || samePlace ? null : rail ?? metroPlanner.plan(origin, destination);
 
-  if (drive && !createCar(person, route, destination, leg)) {
+  if (drive && !createCar(person, navigation.plan(origin, destination) ?? carOption, destination, leg)) {
     person.nextDepartureTry = simTime + 0.4 + random() * 0.6;
     return;
   }
@@ -310,7 +320,9 @@ function createCar(person, route, destination, leg) {
     destination,
     leg,
     spawnTime: simTime,
-    planTime: 0,
+    edgeEnteredAt: simTime,
+    edgeEntryS: CAR_LENGTH,
+    planTime: simTime + 1 + (person.id % 8) * 0.35,
     stuckTime: 0,
     length: CAR_LENGTH,
     color: '#fbbf24',
@@ -388,20 +400,17 @@ function laneBlocked(edge, clearance) {
 function updateCar(car, dt) {
   if (car.cross) { updateCross(car, dt); return; }
 
-  if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) { arriveCar(car); return; }
-  if (car.stuckTime > 120) { arriveCar(car); return; }
+  if (simTime - car.spawnTime > MAX_CAR_LEG_TIME || car.stuckTime > 120) { arriveCar(car, false); return; }
 
   const edge = edges[car.edge];
   const toStop = edge.length - car.s;
   const isFinalEdge = edge.to === car.destination;
 
-  // 快到路口时重新规划一次：连接线、过弯限速和最终走向保持一致
-  if (toStop < 70 && !isFinalEdge && simTime - car.planTime > 1.0) {
-    const r = router.findRouteFromEdge(edge, car.destination, 'congestion');
-    if (r && r.nodes.length >= 1) {
-      car.route = r.nodes;
-      car.planTime = simTime;
-    }
+  // 只在可改变转向时评估；用稳定的车号错开查询，并为真正的改道保留冷却时间。
+  if (toStop < 70 && !isFinalEdge && simTime >= car.planTime) {
+    const next = navigation.suggestReroute({ edgeId: car.edge, route: car.route, destination: car.destination });
+    if (next) car.route = next.nodes;
+    car.planTime = simTime + (next ? 8 : 3) + (car.id % 8) * 0.35;
   }
 
   let nextEdge = null;
@@ -445,8 +454,8 @@ function updateCar(car, dt) {
   let sLimit = lead.rear - MIN_GAP;
 
   if (isFinalEdge || !canGo) {
-    // 停止线当作一个静止障碍物
-    const dStop = edge.length - car.s;
+    // 普通路口在停止线前保留 IDM 静止间距；目的地则应能驶到计程终点。
+    const dStop = edge.length - car.s + (isFinalEdge ? IDM_S0 : 0);
     if (dStop <= gap) { gap = dStop; leadV = 0; }
     sLimit = Math.min(sLimit, edge.length - 0.2);
   }
@@ -486,7 +495,13 @@ function updateCar(car, dt) {
   if (canGo && car.s >= edge.length - 0.2) startCross(car, edge, nextEdge);
 }
 
+function recordCarEdge(car, endsAtJunction) {
+  if (car.edgeEnteredAt === null) return;
+  navigation.recordTraversal(car.edge, simTime - car.edgeEnteredAt, car.edgeEntryS, simTime, endsAtJunction);
+}
+
 function startCross(car, edge, nextEdge) {
+  recordCarEdge(car, true);
   const conn = car.nextConn || net.getConnector(edge.id, nextEdge.id);
   nodeBusy[edge.to] = car.id;
   car.cross = {
@@ -527,7 +542,7 @@ function updateCross(car, dt) {
   car.stuckTime = car.v < 0.25 ? car.stuckTime + dt : 0;
 
   // 出口被别处的车堵死时兜底，避免长期占着路口
-  if (car.stuckTime > 30) { arriveCar(car); return; }
+  if (car.stuckTime > 30) { arriveCar(car, false); return; }
 
   // 等车身中心（而不是前保险杠）越过连接线终点再接上出口车道，位置和朝向都连续。
   // d 已被 exitRoom 夹住，所以接上去的 s 一定落在前车车尾之后。
@@ -553,13 +568,20 @@ function finishCross(car) {
   car.v = Math.min(car.v, toEdge.speed);
   carsOnEdge(toEdge.id).push(car);
   if (car.route.length > 1) car.route.shift();
-  car.planTime = 0;
+  car.edgeEnteredAt = simTime;
+  car.edgeEntryS = car.s;
   car.stuckTime = 0;
 
   if (nodeBusy[c.nodeId] === car.id) nodeBusy[c.nodeId] = null;
 }
 
-function arriveCar(car) {
+function arriveCar(car, reached = true) {
+  if (reached) {
+    carArrivals++;
+    recordCarEdge(car, false);
+  } else {
+    carTimeouts++;
+  }
   if (car.cross) {
     if (nodeBusy[car.cross.nodeId] === car.id) nodeBusy[car.cross.nodeId] = null;
     car.cross = null;
@@ -650,6 +672,25 @@ function boardTrain(train, line) {
   }
 }
 
+function publishNavigationTraffic() {
+  const queues = [];
+  for (const car of cars) {
+    if (car.v >= 2 || (!car.cross && car.stuckTime === 0 && car.s < CAR_LENGTH * 2)) continue;
+    const edgeId = car.cross?.toEdgeId ?? car.edge;
+    const queue = queues[edgeId] ??= { edgeId, count: 0, oldestWait: 0 };
+    queue.count++;
+    queue.oldestWait = Math.max(queue.oldestWait, car.stuckTime);
+  }
+  navigation.publish(simTime, queues.filter(Boolean));
+}
+
+function estimateDriveRemaining(car) {
+  return navigation.estimateRemaining({
+    edgeId: car.edge, s: car.s, route: car.route, destination: car.destination,
+    crossing: car.cross && { toEdgeId: car.cross.toEdgeId, progress: car.cross.d, length: car.length }
+  });
+}
+
 // ---------- 主循环 ----------
 function update(dt) {
   simTime += dt;
@@ -671,6 +712,7 @@ function update(dt) {
   }
   const order = [...cars].sort((a, b) => (b.cross ? 1 : 0) - (a.cross ? 1 : 0) || b.s - a.s || b.id - a.id);
   for (const car of order) updateCar(car, dt);
+  if (simTime - navigation.time >= 1) publishNavigationTraffic();
 }
 
   function selectPerson(p) {
@@ -684,6 +726,8 @@ function update(dt) {
     return structuredClone({
       simTime, dayStart, dayIndex, paused, speedMultiplier, nextCarId,
       counts: { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs, walkLegs },
+      drivingOutcomes: { carArrivals, carTimeouts },
+      navigation: navigation.createSnapshot(),
       randomState: random.getState(), selectedPersonId: selectedPerson?.id ?? null,
       signals, trains,
       people: people.map(({ metroPlan, nextDepartureTry, ...p }) => ({
@@ -753,6 +797,13 @@ function update(dt) {
         && validIndex(car.destination, nodes) && car.route.every(id => validIndex(id, nodes))
         && (car.nextEdgeId === null || validIndex(car.nextEdgeId, edges))
         && finite(car.s, car.v, car.spawnTime, car.planTime, car.stuckTime, car.length, car.yieldTimer) && car.length > 0);
+      if (car.edgeEnteredAt === undefined && data.navigation === undefined) {
+        car.edgeEnteredAt = null;
+        car.edgeEntryS = 0;
+        car.planTime = data.simTime + (car.id % 8) * 0.35;
+      }
+      requireState(finite(car.edgeEntryS) && car.edgeEntryS >= 0 && (car.edgeEnteredAt === null
+        || (finite(car.edgeEnteredAt) && car.edgeEnteredAt >= data.dayStart && car.edgeEnteredAt <= data.simTime)));
       carById.set(car.id, car);
       car.nextConn = null;
       if (car.cross !== null) {
@@ -808,6 +859,14 @@ function update(dt) {
 
     ({ simTime, dayStart, dayIndex, paused, speedMultiplier, nextCarId, people, cars, trains } = data);
     ({ morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs, walkLegs } = data.counts);
+    if (data.drivingOutcomes !== undefined) {
+      const outcomes = data.drivingOutcomes;
+      requireState(uint(outcomes?.carArrivals) && uint(outcomes?.carTimeouts)
+        && outcomes.carArrivals + outcomes.carTimeouts <= carLegs);
+      ({ carArrivals, carTimeouts } = outcomes);
+    }
+    if (data.navigation !== undefined) navigation.restoreSnapshot(data.navigation, simTime);
+    else publishNavigationTraffic();
     for (const [i, signal] of data.signals.entries()) Object.assign(signals[i], signal);
     selectedPerson = personById(data.selectedPersonId);
     random.setState(data.randomState);
@@ -818,6 +877,10 @@ function update(dt) {
   return {
     net,
     router,
+    planDrive: navigation.plan,
+    get roadTraffic() { return navigation.roadTraffic(); },
+    estimateDriveRemaining,
+    get drivingOutcomes() { return { carArrivals, carTimeouts }; },
     metroPlanner,
     reset,
     createSnapshot,

@@ -464,3 +464,46 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #inspector{max-height:44vh}
   #mobileHint{display:none}
 }
+
+/* ---------- 导航图层 ---------- */
+.nav-field{margin:12px 0 0}
+.nav-panel[hidden]{display:none}
+.nav-panel:not([hidden]){display:grid;gap:8px;margin-top:8px}
+.nav-panel .row{margin:0}
+.nav-selects{
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:center;
+}
+.nav-selects label{margin:0;font-size:11px;color:var(--muted);white-space:nowrap}
+.nav-selects select{
+  min-width:0;width:100%;height:32px;padding:4px 6px;
+  border:1px solid var(--line-strong);border-radius:8px;
+  background:#131f34;color:var(--text);font:inherit;font-size:12px;color-scheme:dark;
+}
+.nav-selects select:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.nav-note{font-size:11px;line-height:1.5;margin:0;color:var(--muted);overflow-wrap:anywhere}
+#navStatus{color:#bae6fd}
+/* 候选提示固定占一行，指针移动时面板高度不抖 */
+.nav-candidate{min-height:1.5em;color:var(--text)}
+.nav-kv{
+  display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;
+  padding:4px 0;border-bottom:1px dotted rgba(148,163,184,.16);
+}
+.nav-kv span{color:var(--muted);white-space:nowrap}
+.nav-kv b{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500;
+  text-align:right;font-variant-numeric:tabular-nums;
+}
+.nav-legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10px;color:var(--muted)}
+.nav-legend i{
+  display:inline-block;width:8px;height:8px;border-radius:2px;
+  margin-right:5px;vertical-align:middle;
+}
+.nav-legend .nav-route{width:12px;height:3px}
+
+@media (max-width:820px){
+  /* 导航整块独占一行，仍然留在底部控制台里，不盖地图 */
+  #navField{flex:1 1 100%}
+  .nav-panel{max-height:34vh;overflow:auto;overscroll-behavior:contain}
+  .nav-panel .btn{min-height:36px}
+  .nav-selects select{height:36px;font-size:16px}
+}

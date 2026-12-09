@@ -11,6 +11,7 @@ import {
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
 import { drawEditorOverlay } from './editor-overlay.js';
+import { drawRoadTraffic, drawNavigationRoute } from './navigation-overlay.js';
 import { carPoint, trainPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
 
 const LEG_COLOR = { drive: '#fbbf24', walk: '#7dd3fc', metro: '#38bdf8' };
@@ -52,6 +53,7 @@ export function createScene(canvas, sim) {
   let zones = zoneBounds(net);
   let pathLayer = createPathLayer(sim);
   let editorPreview = null;
+  let navigationOverlay = null;
 
   function worldBounds() {
     const b = editorPreview?.bounds || net.bounds;
@@ -1283,7 +1285,9 @@ function draw() {
   }
   drawZones();
   drawRoads();
+  drawRoadTraffic(ctx, net, navigationOverlay?.traffic, view.scale, false);
   drawExpressway();
+  drawRoadTraffic(ctx, net, navigationOverlay?.traffic, view.scale, true);
   drawIntersections();
   drawWalkways();
   drawCrosswalks();
@@ -1307,6 +1311,7 @@ function draw() {
 
   drawCars();
   drawSelectedRing();
+  drawNavigationRoute(ctx, net, navigationOverlay, view.scale);
 
   ctx.restore();
 
@@ -1662,6 +1667,7 @@ function resize() {
   return {
     setSimulation,
     setEditorPreview,
+    setNavigationOverlay: (model) => { navigationOverlay = model; },
     resize,
     resizeIfNeeded,
     draw,
