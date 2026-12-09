@@ -35,21 +35,19 @@ function update() {
   const home = nodes[p.home];
   const work = nodes[p.work];
   const idle = p.state === 'home' || p.state === 'at_work';
-  const from = p.state === 'home' ? p.home : p.work;
-  const to = p.state === 'home' ? p.work : p.home;
-  const plan = p.mode === 'car' ? null : idle ? sim.metroPlanner.plan(from, to) : p.metroPlan;
-  const walkingOnly = plan?.rides.length === 0;
+  const mode = idle ? null : p.mode;
+  const plan = mode === 'metro' ? p.metroPlan : null;
   const ride = plan?.rides[p.metroRideIndex];
   const lineName = id => metro.lineById.get(id)?.name || `线路 #${id}`;
   const stationName = id => metro.stationById.get(id)?.name || `站点 #${id}`;
   const walkProgress = () => p.walk?.total > 0 ? Math.round(p.walk.dist / p.walk.total * 100) : 100;
 
   $('personTitle').textContent = 'P' + p.id;
-  $('personBadge').textContent = p.mode === 'car' ? '驾车 · 1人/车'
-    : walkingOnly ? '全程步行' : `地铁 · ${METRO_CAPACITY}人/列`;
+  $('personBadge').textContent = mode === 'car' ? '驾车 · 1人/车'
+    : mode === 'metro' ? `地铁 · ${METRO_CAPACITY}人/列` : mode === 'walk' ? '全程步行' : '出发时选择';
   $('personOD').textContent = `${nodeLabel(home)} → ${nodeLabel(work)}`;
-  $('personMode').textContent = p.mode === 'car' ? '驾车（占用 1 辆车）'
-    : walkingOnly ? '沿道路步行' : '地铁（占用 1 个座位）';
+  $('personMode').textContent = mode === 'car' ? '驾车（占用 1 辆车）'
+    : mode === 'metro' ? '地铁（占用 1 个座位）' : mode === 'walk' ? '沿道路步行' : '出发时比较驾车与地铁';
 
   let timeText;
   if (p.state === 'home') {
@@ -67,7 +65,7 @@ function update() {
   const route = scene.getSelectedRoute();
   const transfers = route?.transfers ? ` · 换乘 ${route.transfers} 次` : '';
   $('personRoute').textContent = route && route.meters > 1
-    ? `${idle ? '计划 ' : '剩余 '}${fmtDistance(route.meters)} · 约 ${Math.round(route.seconds)} s${transfers}`
+    ? `剩余 ${fmtDistance(route.meters)} · 约 ${Math.round(route.seconds)} s${transfers}`
     : '—';
 
   let detail = '—';
@@ -111,9 +109,9 @@ function update() {
   }
 
   if (plan?.rides?.length && p.state !== 'done' && p.state !== 'walking_to_dest') {
-    const remaining = plan.rides.slice(idle ? 0 : p.metroRideIndex);
+    const remaining = plan.rides.slice(p.metroRideIndex);
     const itinerary = remaining.map(r => `${lineName(r.lineId)}：${stationName(r.from)} → ${stationName(r.to)}`);
-    if (idle || itinerary.length > 1) detail += ` ${itinerary.join('；换乘 ')}。`;
+    if (itinerary.length > 1) detail += ` ${itinerary.join('；换乘 ')}。`;
   }
   $('personDetailText').textContent = detail;
 

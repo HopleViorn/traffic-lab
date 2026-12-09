@@ -1,25 +1,13 @@
-import { POPULATION, CAR_SHARE } from './constants.js';
+import { POPULATION } from './constants.js';
 
 function randNode(columns, random) {
   const column = columns[Math.floor(random() * columns.length)];
   return column[Math.floor(random() * column.length)];
 }
 
-function shuffle(arr, random) {
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
 export function createPeople(net, random = Math.random, dayStart = 0) {
   const { nodes, homeColumns, workColumns } = net;
   const people = [];
-  const modes = [];
-  const carCount = Math.round(POPULATION * CAR_SHARE);
-  for (let i = 0; i < POPULATION; i++) modes.push(i < carCount ? 'car' : 'metro');
-  shuffle(modes, random);
 
   for (let i = 0; i < POPULATION; i++) {
     const home = randNode(homeColumns, random);
@@ -30,7 +18,7 @@ export function createPeople(net, random = Math.random, dayStart = 0) {
       id: i + 1,
       home,
       work,
-      mode: modes[i],
+      mode: null,
       phase: 'morning',
       leg: 'morning',
       origin: home,
@@ -55,7 +43,7 @@ export function createPeople(net, random = Math.random, dayStart = 0) {
       eveningArrived: null,
       waitStart: null,
       waited: 0,
-      nextCarTry: 0
+      nextDepartureTry: 0
     });
   }
   return people;

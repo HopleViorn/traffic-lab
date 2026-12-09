@@ -933,7 +933,7 @@ function drawPeople() {
     }
 
     const moving = p.state === 'walking_to_station' || p.state === 'walking_to_dest';
-    ctx.fillStyle = p.mode === 'car' ? '#fbbf24' : '#38bdf8';
+    ctx.fillStyle = moving ? (p.mode === 'metro' ? LEG_COLOR.metro : LEG_COLOR.walk) : '#94a3b8';
     ctx.beginPath();
     ctx.arc(x, y, (moving ? 2.8 : 2.2) * k, 0, Math.PI * 2);
     ctx.fill();
@@ -1181,12 +1181,11 @@ function drawSelectedOverlay() {
   const compact = W < 480;
   const parts = ['P' + p.id];
   if (!compact) {
-    const walkOnly = p.state === 'walking_to_dest' && !p.metroPlan?.rides.length;
-    parts.push(p.mode === 'car' ? '驾车' : walkOnly ? '步行' : '地铁');
+    const mode = p.state === 'home' || p.state === 'at_work' ? null : p.mode;
+    parts.push(mode === 'car' ? '驾车' : mode === 'metro' ? '地铁' : mode === 'walk' ? '步行' : '出发时选择');
   }
   if (selectedRoute && selectedRoute.meters > 1) {
-    const idle = p.state === 'home' || p.state === 'at_work';
-    parts.push(`${idle ? '计划 ' : '剩 '}${fmtDistance(selectedRoute.meters)} · 约 ${Math.round(selectedRoute.seconds)}s`);
+    parts.push(`剩 ${fmtDistance(selectedRoute.meters)} · 约 ${Math.round(selectedRoute.seconds)}s`);
   }
 
   ctx.font = `600 ${compact ? 10 : 11}px system-ui, "Noto Sans SC", sans-serif`;

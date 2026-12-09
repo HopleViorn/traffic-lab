@@ -1,22 +1,148 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { POPULATION, METRO_CAPACITY, DAY_LENGTH } from '../src/simulation/constants.js';
+import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME } from '../src/simulation/constants.js';
+import { buildEditedNetwork } from '../src/simulation/network-editor.js';
+import { createRouter } from '../src/simulation/routing.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
+import { createPathLayer } from '../src/render/paths.js';
 
-function makeSim(seed = 1) {
-  const sim = createSimulation({ random: mulberry32(seed) });
+function makeSim(seed = 1, definition) {
+  const network = definition && buildEditedNetwork(definition);
+  const sim = createSimulation({ network, random: mulberry32(seed) });
   sim.reset();
   return sim;
 }
 
-test('人口固定 100 人，驾车 / 地铁各 50 人', () => {
+function makeCorridor({ metro = true } = {}) {
+  return {
+    nodes: [{ id: 0, x: 0, y: 0 }, { id: 1, x: 500, y: 0 }],
+    roads: [{ id: 0, from: 0, to: 1, roadClass: 'local', speed: 100 / 3.6, walkable: true }],
+    stations: metro ? [{ id: 0, nodeId: 0, name: '西站' }, { id: 1, nodeId: 1, name: '东站' }] : [],
+    lines: metro ? [{ id: 0, stationIds: [0, 1], trainCount: 4, name: '东西线', color: '#38bdf8' }] : [],
+    homeColumns: [[0]], workColumns: [[1]]
+  };
+}
+
+function isolateDepartures(sim, count) {
+  for (const [index, person] of sim.people.entries()) {
+    person.morningDepart = index < count ? 0.1 : Infinity;
+    person.eveningBase = Infinity;
+  }
+  return sim.people.slice(0, count);
+}
+
+test('人口固定 100 人，出发前不分配交通方式', () => {
   const sim = makeSim();
   assert.equal(sim.people.length, POPULATION);
-  assert.equal(sim.people.filter(p => p.mode === 'car').length, POPULATION / 2);
-  assert.equal(sim.people.filter(p => p.mode === 'metro').length, POPULATION / 2);
+  assert.ok(sim.people.every(p => p.mode === null));
   assert.equal(sim.trains.length, 4);
+});
+
+test('同一通勤者早晨见到道路拥堵改乘地铁，傍晚道路畅通再驾车', () => {
+  const sim = makeSim(1, makeCorridor());
+  const [driver, commuter] = isolateDepartures(sim, 2);
+  commuter.eveningBase = 150;
+  const { home, work } = commuter;
+  const layer = createPathLayer(sim);
+  const metro = sim.metroPlanner.plan(home, work);
+  const free = sim.router.findRoute(home, work, 'congestion');
+  const loadedRouter = createRouter(sim.net, mulberry32(1), id => id === free.edges[0].id ? [{ v: 6 }] : []);
+  const loaded = loadedRouter.findRoute(home, work, 'congestion');
+  assert.deepEqual(loaded.nodes, free.nodes);
+  assert.equal(loaded.freeFlow, free.freeFlow);
+  assert.ok(free.seconds < metro.seconds && metro.seconds < loaded.seconds);
+  assert.deepEqual(layer.build(commuter), []);
+
+  sim.step(0.1);
+  assert.equal(driver.mode, 'car');
+  assert.equal(commuter.leg, 'morning');
+  assert.equal(commuter.mode, 'metro');
+  assert.ok(layer.build(commuter).some(leg => leg.kind === 'metro'));
+  while (commuter.state !== 'at_work' && sim.time < 149) {
+    assert.equal(commuter.mode, 'metro');
+    sim.step(0.1);
+  }
+  assert.equal(commuter.state, 'at_work');
+  assert.equal(commuter.mode, 'metro');
+  assert.deepEqual(layer.build(commuter), []);
+
+  while (commuter.state === 'at_work' && sim.time < 151) sim.step(0.1);
+  assert.equal(commuter.state, 'driving');
+  assert.equal(commuter.leg, 'evening');
+  assert.equal(commuter.mode, 'car');
+  assert.deepEqual(layer.build(commuter).map(leg => leg.kind), ['drive']);
+  const deadline = commuter.departTime + MAX_CAR_LEG_TIME + 1;
+  while (commuter.state !== 'done' && sim.time < deadline) sim.step(0.1);
+  assert.equal(commuter.state, 'done');
+  assert.equal(commuter.mode, 'car');
+});
+
+test('默认规划给出更短的直接步行时，仍在可用的驾车与地铁间比较', () => {
+  const definition = makeCorridor();
+  definition.nodes[1].x = 100;
+  definition.roads[0].speed = 10 / 3.6;
+  const sim = makeSim(1, definition);
+  const [commuter] = isolateDepartures(sim, 1);
+  const { home, work } = commuter;
+  const direct = sim.metroPlanner.plan(home, work);
+  const rail = sim.metroPlanner.plan(home, work, { requireRide: true });
+  const car = sim.router.findRoute(home, work, 'congestion');
+  assert.deepEqual(direct.rides, []);
+  assert.equal(rail.rides.length, 1);
+  assert.ok(direct.seconds < rail.seconds && rail.seconds < car.seconds);
+
+  sim.step(0.1);
+  assert.equal(commuter.mode, 'metro');
+  assert.equal(commuter.state, 'walking_to_station');
+});
+
+test('无地铁时优先驾车，入口占用导致等待时不提前冻结交通方式', () => {
+  const sim = makeSim(1, makeCorridor({ metro: false }));
+  const [driver, waiting] = isolateDepartures(sim, 2);
+  const layer = createPathLayer(sim);
+  assert.deepEqual(sim.metroPlanner.plan(waiting.home, waiting.work).rides, []);
+
+  sim.step(0.1);
+  assert.equal(driver.state, 'driving');
+  assert.equal(waiting.state, 'home');
+  assert.equal(waiting.mode, null);
+  assert.equal(waiting.departTime, null);
+  assert.equal(sim.counts.morningDeparted, 1);
+  assert.deepEqual(layer.build(waiting), []);
+
+  while (waiting.state === 'home' && sim.time < 20) sim.step(0.1);
+  assert.equal(waiting.state, 'driving');
+  assert.equal(waiting.mode, 'car');
+  assert.equal(sim.counts.morningDeparted, 2);
+  assert.deepEqual(layer.build(waiting).map(leg => leg.kind), ['drive']);
+});
+
+test('不能驾车和乘地铁时直接步行，往返单独计入步行趟数', () => {
+  const definition = makeCorridor({ metro: false });
+  definition.nodes[1] = { id: 1, x: 0, y: 25 };
+  definition.nodes.push({ id: 2, x: 100, y: 0 });
+  definition.roads[0].to = 2;
+  definition.roads.push({ ...definition.roads[0], id: 1, from: 2, to: 1 });
+  // 两段路形成禁止驾车转向的锐角，但人行道相通。
+  const sim = makeSim(1, definition);
+  const [walker] = isolateDepartures(sim, 1);
+  walker.eveningBase = 100;
+  assert.equal(sim.router.findRoute(walker.home, walker.work, 'free'), null);
+  assert.equal(sim.router.findRoute(walker.work, walker.home, 'free'), null);
+  assert.deepEqual(sim.metroPlanner.plan(walker.home, walker.work).rides, []);
+
+  sim.step(0.1);
+  assert.equal(walker.state, 'walking_to_dest');
+  assert.equal(walker.mode, 'walk');
+  assert.deepEqual(createPathLayer(sim).build(walker).map(leg => leg.kind), ['walk']);
+  while (walker.state !== 'done' && sim.time < 200) sim.step(0.1);
+  assert.equal(walker.state, 'done');
+  assert.equal(walker.mode, 'walk');
+  assert.equal(sim.counts.walkLegs, 2);
+  assert.equal(sim.counts.carLegs, 0);
+  assert.equal(sim.counts.metroLegs, 0);
 });
 
 test('路网几何：5×6 方格 + 3 个快速路互通', () => {
@@ -54,7 +180,7 @@ test('同一种子产生完全相同的仿真结果', () => {
   const digest = (sim) => JSON.stringify({
     time: sim.time,
     counts: sim.counts,
-    people: sim.people.map(p => [p.id, p.state, Math.round(p.x * 1e6), Math.round(p.y * 1e6)]),
+    people: sim.people.map(p => [p.id, p.state, p.mode, Math.round(p.x * 1e6), Math.round(p.y * 1e6)]),
     trains: sim.trains.map(t => [t.id, Math.round(t.pos * 1e6), t.load.length])
   });
 
@@ -81,9 +207,10 @@ test('运行一天：地铁不超载，所有人完成往返，位置有效', ()
   assert.equal(sim.dayIndex, 1);
   assert.equal(sim.counts.morningDone, POPULATION);
   assert.equal(sim.counts.eveningDone, POPULATION);
-  // 每人一天两趟（早 + 晚），所以各 100 个 leg
-  assert.equal(sim.counts.carLegs, POPULATION);
-  assert.equal(sim.counts.metroLegs, POPULATION);
+  const { carLegs, metroLegs, walkLegs } = sim.counts;
+  assert.equal(carLegs + metroLegs + walkLegs, 2 * POPULATION);
+  assert.ok(carLegs > 0 && metroLegs > 0);
+  assert.equal(walkLegs, 0, '默认路网有驾车或地铁可用，无需步行兜底');
 
   for (const p of sim.people) {
     assert.equal(p.state, 'done');
@@ -99,5 +226,5 @@ test('跨日：600 秒后进入第 2 天并重置人口状态', () => {
   assert.equal(sim.dayIndex, 2);
   assert.equal(sim.counts.morningDone, 0);
   assert.equal(sim.counts.eveningDone, 0);
-  assert.equal(sim.people.every(p => p.state === 'home'), true);
+  assert.equal(sim.people.every(p => p.state === 'home' && p.mode === null), true);
 });

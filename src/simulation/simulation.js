@@ -1,6 +1,6 @@
 import {
   POPULATION, DAY_LENGTH, ENTRY_CLEARANCE, CAR_LENGTH, MAX_CAR_LEG_TIME,
-  GREEN, ALL_RED, IDM_A, IDM_B, IDM_T, IDM_S0,
+  GREEN, ALL_RED, STOP_SIGN_WAIT, IDM_A, IDM_B, IDM_T, IDM_S0,
   METRO_CAPACITY, METRO_SPEED, METRO_DWELL, WALK_SPEED,
   M_PER_PX, MAX_SPEED
 } from './constants.js';
@@ -38,6 +38,7 @@ export function createSimulation({ network: net = createNetwork(), random = Math
   let eveningDone = 0;
   let carLegs = 0;
   let metroLegs = 0;
+  let walkLegs = 0;
   let nextCarId = 1;
 
   let onSelectionChange = null;
@@ -91,6 +92,7 @@ function isGreen(nodeIndex, axis) {
     eveningDone = 0;
     carLegs = 0;
     metroLegs = 0;
+    walkLegs = 0;
     nextCarId = 1;
     for (const edgeCars of carsByEdge) edgeCars.length = 0;
     nodeBusy = new Array(nodes.length).fill(null);
@@ -114,6 +116,7 @@ function isGreen(nodeIndex, axis) {
     eveningDone = 0;
     carLegs = 0;
     metroLegs = 0;
+    walkLegs = 0;
     nextCarId = 1;
     initPeople();
     initTrains();
@@ -180,41 +183,49 @@ function updateWalk(person, dt) {
 }
 
 function depart(person, leg) {
-  person.leg = leg;
-  person.origin = leg === 'morning' ? person.home : person.work;
-  person.destination = leg === 'morning' ? person.work : person.home;
-  person.arrivedTime = null;
-  person.waited = 0;
-  const samePlace = person.origin === person.destination;
-  if (!samePlace && person.mode === 'car' && !createCar(person)) {
-    person.departTime = null;
-    person.nextCarTry = simTime + 0.4 + random() * 0.6;
+  const origin = leg === 'morning' ? person.home : person.work;
+  const destination = leg === 'morning' ? person.work : person.home;
+  const samePlace = origin === destination;
+  const route = samePlace ? null : router.findRoute(origin, destination, 'congestion');
+  const rail = samePlace ? null : metroPlanner.plan(origin, destination, { requireRide: true });
+  const drive = route && (!rail || route.seconds <= rail.seconds);
+  const plan = drive || samePlace ? null : rail ?? metroPlanner.plan(origin, destination);
+
+  if (drive && !createCar(person, route, destination, leg)) {
+    person.nextDepartureTry = simTime + 0.4 + random() * 0.6;
     return;
   }
-  const plan = person.mode === 'metro' && !samePlace ? metroPlanner.plan(person.origin, person.destination) : null;
-  if (!samePlace && person.mode === 'metro' && !plan) {
-    person.nextCarTry = Infinity;
+  if (!samePlace && !drive && !plan) {
+    person.nextDepartureTry = Infinity;
     return;
   }
 
+  person.leg = leg;
+  person.origin = origin;
+  person.destination = destination;
+  person.mode = drive ? 'car' : plan?.rides.length ? 'metro' : 'walk';
+  person.metroPlan = plan;
+  person.metroRideIndex = 0;
+  person.originStation = plan?.rides[0]?.from ?? null;
+  person.destStation = plan?.rides[0]?.to ?? null;
+  person.walk = null;
+  person.arrivedTime = null;
+  person.waitStart = null;
+  person.waited = 0;
+  person.metroReadyAt = 0;
+  person.nextDepartureTry = 0;
   person.departTime = simTime;
   if (leg === 'morning') morningDeparted++;
   else eveningDeparted++;
 
   if (samePlace) {
     finishLeg(person);
-  } else if (person.mode === 'car') {
+  } else if (drive) {
     person.state = 'driving';
+  } else if (person.mode === 'metro') {
+    startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_station', { toStation: person.originStation });
   } else {
-    person.metroPlan = plan;
-    person.metroRideIndex = 0;
-    person.originStation = plan.rides[0]?.from ?? null;
-    person.destStation = plan.rides[0]?.to ?? null;
-    if (plan.rides.length) {
-      startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_station', { toStation: person.originStation });
-    } else {
-      startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_dest');
-    }
+    startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_dest');
   }
 }
 
@@ -245,16 +256,17 @@ function finishLeg(person) {
 
   person.arrivedTime = simTime;
   if (person.mode === 'car') carLegs++;
-  else metroLegs++;
+  else if (person.mode === 'metro') metroLegs++;
+  else walkLegs++;
 }
 
 function updatePeople(dt) {
   for (const p of people) {
-    if (p.state === 'home' && simTime >= p.morningDepart && simTime >= p.nextCarTry) {
+    if (p.state === 'home' && simTime >= p.morningDepart && simTime >= p.nextDepartureTry) {
       depart(p, 'morning');
     }
 
-    if (p.state === 'at_work' && simTime >= p.returnAt && simTime >= p.nextCarTry) {
+    if (p.state === 'at_work' && simTime >= p.returnAt && simTime >= p.nextDepartureTry) {
       depart(p, 'evening');
     }
 
@@ -275,12 +287,8 @@ function updatePeople(dt) {
   }
 }
 
-function createCar(person) {
-  const route = router.findRoute(person.origin, person.destination, 'congestion');
-  if (!route || route.nodes.length < 2) return false;
-
-  const firstEdge = edgeMap.get(key(route.nodes[0], route.nodes[1]));
-  if (!firstEdge) return false;
+function createCar(person, route, destination, leg) {
+  const firstEdge = route.edges[0];
 
   // 起点排满时先不生成，等下一帧再试
   if (carsOnEdge(firstEdge.id).some(c => c.s - c.length < ENTRY_CLEARANCE + 8)) return false;
@@ -292,8 +300,8 @@ function createCar(person) {
     s: 0,
     v: Math.min(6, firstEdge.speed),
     route: route.nodes.slice(1),   // route[0] = 当前路段的终点
-    destination: person.destination,
-    leg: person.leg,
+    destination,
+    leg,
     spawnTime: simTime,
     planTime: 0,
     stuckTime: 0,
@@ -343,7 +351,7 @@ function updateCar(car, dt) {
   if (!isFinalEdge && !nodes[edge.to].signalized && !nodes[edge.to].express) {
     if (car.yieldNode !== edge.to && edge.length - car.s < 45) {
       car.yieldNode = edge.to;
-      car.yieldTimer = 1.2;
+      car.yieldTimer = STOP_SIGN_WAIT;
     }
     if (car.yieldNode === edge.to && car.yieldTimer > 0) {
       // 车停稳在停止线附近才开始计时（IDM 稳态会停在 1.6m 左右，不能按精确距离判断）
@@ -639,7 +647,7 @@ function update(dt) {
     set speed(v) { speedMultiplier = v; },
     get selectedPerson() { return selectedPerson; },
     get counts() {
-      return { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs };
+      return { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs, walkLegs };
     },
     set onSelectionChange(fn) { onSelectionChange = fn; },
     set onDayChange(fn) { onDayChange = fn; },
