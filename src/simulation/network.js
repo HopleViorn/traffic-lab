@@ -1,0 +1,385 @@
+import {
+  COLS, ROWS, GRID_COUNT, SPACING, MARGIN, M_PER_PX,
+  LOCAL_SPEED, ARTERIAL_SPEED, EXPRESS_SPEED, RAMP_SPEED, MAX_SPEED,
+  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R,
+  EXPRESS_NODES, EXPRESS_RAMPS, STATION_COLS, LINE_ROW, GREEN
+} from './constants.js';
+import { clamp, lerp } from './utils.js';
+
+// 路网是静态几何：建一次，reset 时只重置信号和交通参与者。
+export function createNetwork() {
+  const nodes = [];
+  const edges = [];
+  const edgeMap = new Map();
+  const outgoing = new Map();
+  const incomingEdges = new Map();
+  const connectors = new Map();
+
+  let stationNodes = [];
+  let stationPositions = [];
+  let lineLength = 0;
+  let lineY = 0;
+
+  const nodeId = (gx, gy) => gy * COLS + gx;
+  const key = (a, b) => a + '>' + b;
+
+function blendHex(list) {
+  if (!list.length) return ROAD_SPEC.local.fill;
+  let r = 0, g = 0, b = 0;
+  for (const c of list) {
+    r += parseInt(c.slice(1, 3), 16);
+    g += parseInt(c.slice(3, 5), 16);
+    b += parseInt(c.slice(5, 7), 16);
+  }
+  const n = list.length;
+  const h = (v) => Math.round(v / n).toString(16).padStart(2, '0');
+  return '#' + h(r) + h(g) + h(b);
+}
+
+function gridRoadOptions(a, b) {
+  const horizontal = a.gy === b.gy;
+  const arterial = horizontal
+    ? [0, 3, 5].includes(a.gy)
+    : [0, 2, 4].includes(a.gx);
+  return {
+    roadClass: arterial ? 'arterial' : 'local',
+    speed: arterial ? ARTERIAL_SPEED : LOCAL_SPEED,
+    lanes: arterial ? 2 : 1,
+    walkable: true
+  };
+}
+
+function addRoad(a, b, options = {}) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenPx = Math.hypot(dx, dy);
+  const ux = dx / lenPx;
+  const uy = dy / lenPx;
+  const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
+  const roadClass = options.roadClass || 'local';
+  const spec = ROAD_SPEC[roadClass];
+  const speed = options.speed || LOCAL_SPEED;
+  const lanes = options.lanes || spec.lanes;
+  const walkable = options.walkable !== false;
+
+  const props = {
+    length: lenPx * M_PER_PX,   // finalizeGeometry 会用箱体边界重算
+    lenPx,
+    ux, uy,
+    speed, axis, roadClass, lanes, walkable,
+    halfWidth: spec.width / 2,
+    laneOff: spec.laneOff,
+    spec
+  };
+  const e1 = { id: edges.length, from: a.id, to: b.id, ...props, cars: [] };
+  const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, ux: -ux, uy: -uy, cars: [] };
+
+  edges.push(e1, e2);
+  edgeMap.set(key(a.id, b.id), e1);
+  edgeMap.set(key(b.id, a.id), e2);
+  outgoing.get(a.id).push(e1);
+  outgoing.get(b.id).push(e2);
+  incomingEdges.get(b.id).push(e1);
+  incomingEdges.get(a.id).push(e2);
+}
+
+// 从路口中心沿着 (ux,uy) 走到路口铺装边缘的距离（像素）
+function boxExitDistance(node, ux, uy) {
+  const ax = Math.abs(ux);
+  const ay = Math.abs(uy);
+  if (ax < 1e-4) return node.by;
+  if (ay < 1e-4) return node.bx;
+  return Math.min(node.bx / ax, node.by / ay);
+}
+
+// 停止线到路口中心的距离：铺装边缘 + 斑马线 + 间隙
+function stopDistance(node, ux, uy) {
+  if (node.express) return PLAZA_R + 1.5;
+  const m = node.signalized ? CROSSWALK_W + STOP_GAP : 2.0;
+  return boxExitDistance(node, ux, uy) + CURB_PAD + m;
+}
+
+/**
+ * 所有道路建好后统一计算：
+ *  - 每个路口的铺装尺寸 bx/by（横向/纵向道路半宽）
+ *  - 每条有向路段的车道起终点、停止线位置、可行驶长度
+ * 这样 s=0 是入口停止线，s=length 是出口停止线，路口内部完全交给连接线。
+ */
+function finalizeGeometry() {
+  for (const n of nodes) {
+    n.bx = 0;
+    n.by = 0;
+    n.arms = {};
+  }
+
+  for (const n of nodes) {
+    if (n.express) { n.bx = PLAZA_R; n.by = PLAZA_R; }
+  }
+
+  for (const e of edges) {
+    const n = nodes[e.from];
+    if (n.express) continue;
+    const ax = Math.abs(e.ux);
+    const ay = Math.abs(e.uy);
+    if (ax > ay + 1e-6) n.by = Math.max(n.by, e.halfWidth);
+    else if (ay > ax + 1e-6) n.bx = Math.max(n.bx, e.halfWidth);
+  }
+
+  for (const n of nodes) {
+    if (n.express) continue;
+    for (const e of outgoing.get(n.id)) {
+      const ax = Math.abs(e.ux);
+      const ay = Math.abs(e.uy);
+      if (Math.abs(ax - ay) < 0.02) continue;      // 斜向匝道不参与正交铺装
+      const dir = ax > ay ? (e.ux > 0 ? 'E' : 'W') : (e.uy > 0 ? 'S' : 'N');
+      if (!n.arms[dir]) n.arms[dir] = e;
+    }
+    const cols = new Set();
+    for (const d of ['N', 'E', 'S', 'W']) {
+      if (n.arms[d]) cols.add(ROAD_SPEC[n.arms[d].roadClass].fill);
+    }
+    n.fill = blendHex([...cols]);
+  }
+
+  for (const e of edges) {
+    const A = nodes[e.from];
+    const B = nodes[e.to];
+    const dA = stopDistance(A, e.ux, e.uy);
+    const dB = stopDistance(B, e.ux, e.uy);
+    e.inDist = dA;
+    e.outDist = dB;
+    e.length = Math.max(8, e.lenPx - dA - dB) * M_PER_PX;
+    // 右侧通行：右法线 = (-uy, ux)
+    e.ax = A.x + e.ux * dA - e.uy * e.laneOff;
+    e.ay = A.y + e.uy * dA + e.ux * e.laneOff;
+    e.ex = B.x - e.ux * dB - e.uy * e.laneOff;
+    e.ey = B.y - e.uy * dB + e.ux * e.laneOff;
+  }
+
+  connectors.clear();
+}
+
+function buildWorld() {
+  for (let gy = 0; gy < ROWS; gy++) {
+    for (let gx = 0; gx < COLS; gx++) {
+      const id = nodeId(gx, gy);
+      const arterialH = [0, 3, 5].includes(gy);
+      const arterialV = [0, 2, 4].includes(gx);
+      nodes.push({
+        id, gx, gy,
+        x: MARGIN + gx * SPACING,
+        y: MARGIN + gy * SPACING,
+        express: false,
+        signalized: arterialH || arterialV,
+        phase: 0,
+        timer: ((gx * 1.7 + gy * 2.3) % GREEN)
+      });
+      outgoing.set(id, []);
+      incomingEdges.set(id, []);
+    }
+  }
+
+  for (let i = 0; i < EXPRESS_NODES.length; i++) {
+    const p = EXPRESS_NODES[i];
+    const id = GRID_COUNT + i;
+    nodes.push({
+      id, gx: null, gy: null,
+      x: p.x, y: p.y,
+      express: true,
+      signalized: false,
+      phase: 0,
+      timer: 0
+    });
+    outgoing.set(id, []);
+    incomingEdges.set(id, []);
+  }
+
+  for (const n of nodes) {
+    if (n.express) continue;
+    if (n.gx < COLS - 1) {
+      const b = nodes[nodeId(n.gx + 1, n.gy)];
+      addRoad(n, b, gridRoadOptions(n, b));
+    }
+    if (n.gy < ROWS - 1) {
+      const b = nodes[nodeId(n.gx, n.gy + 1)];
+      addRoad(n, b, gridRoadOptions(n, b));
+    }
+  }
+
+  const expressPairs = [[0, 1], [1, 2]];
+  for (const [a, b] of expressPairs) {
+    addRoad(nodes[GRID_COUNT + a], nodes[GRID_COUNT + b], {
+      roadClass: 'expressway',
+      speed: EXPRESS_SPEED,
+      lanes: 2,
+      walkable: false
+    });
+  }
+
+  for (const [ringIndex, gx, gy] of EXPRESS_RAMPS) {
+    addRoad(nodes[GRID_COUNT + ringIndex], nodes[nodeId(gx, gy)], {
+      roadClass: 'ramp',
+      speed: RAMP_SPEED,
+      lanes: 1,
+      walkable: false
+    });
+  }
+
+  stationNodes = STATION_COLS.map(c => nodeId(c, LINE_ROW));
+  stationPositions = STATION_COLS.map(c => c * SPACING * M_PER_PX);
+  lineLength = stationPositions[stationPositions.length - 1];
+  lineY = nodes[stationNodes[0]].y + 40;
+
+  finalizeGeometry();
+}
+
+  buildWorld();
+
+function pointOf(nodeIndex) {
+  return { x: nodes[nodeIndex].x, y: nodes[nodeIndex].y };
+}
+
+function stationPoint(index) {
+  return pointOf(stationNodes[index]);
+}
+
+function nearestStation(nodeIndex) {
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < stationNodes.length; i++) {
+    const d = Math.hypot(
+      nodes[nodeIndex].x - nodes[stationNodes[i]].x,
+      nodes[nodeIndex].y - nodes[stationNodes[i]].y
+    );
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+function lanePointAt(edge, sMeters) {
+  const px = sMeters / M_PER_PX;
+  return {
+    x: edge.ax + edge.ux * px,
+    y: edge.ay + edge.uy * px,
+    angle: Math.atan2(edge.uy, edge.ux)
+  };
+}
+
+function bezier3(p0, c1, c2, p1, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p1.x,
+    y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p1.y
+  };
+}
+
+/**
+ * 生成 fromEdge 出口停止线 → toEdge 入口停止线的连接线。
+ * 两端分别落在两条车道的中心线上、切线分别与两条路段平行，
+ * 因此车身的位置和朝向在两端都是连续的；直行时就是一条直线。
+ */
+function makeConnector(fromEdge, toEdge) {
+  const p0 = { x: fromEdge.ex, y: fromEdge.ey };
+  const p1 = { x: toEdge.ax, y: toEdge.ay };
+  const crs = fromEdge.ux * toEdge.uy - fromEdge.uy * toEdge.ux;
+  const dot = fromEdge.ux * toEdge.ux + fromEdge.uy * toEdge.uy;
+  const chord = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+
+  let c1, c2;
+  if (Math.abs(crs) < 0.02 && dot > 0) {
+    // 同向（直行）：控制点沿切线，横向偏移用 S 形缓过来
+    const d = Math.max(2, chord * 0.5);
+    c1 = { x: p0.x + fromEdge.ux * d, y: p0.y + fromEdge.uy * d };
+    c2 = { x: p1.x - toEdge.ux * d, y: p1.y - toEdge.uy * d };
+  } else {
+    // 转弯：控制点放在两条切线的交点上，曲线会自然外摆，半径接近真实转弯轨迹
+    let t = chord * 0.5;
+    const rx = toEdge.ux;
+    const ry = toEdge.uy;
+    const den = fromEdge.ux * (-ry) - fromEdge.uy * (-rx);
+    if (Math.abs(den) > 1e-6) {
+      t = ((p1.x - p0.x) * (-ry) - (p1.y - p0.y) * (-rx)) / den;
+    }
+    const T = { x: p0.x + fromEdge.ux * t, y: p0.y + fromEdge.uy * t };
+    const armIn = Math.max(1.5, Math.hypot(T.x - p0.x, T.y - p0.y));
+    const armOut = Math.max(1.5, Math.hypot(T.x - p1.x, T.y - p1.y));
+    c1 = { x: p0.x + fromEdge.ux * armIn * 0.62, y: p0.y + fromEdge.uy * armIn * 0.62 };
+    c2 = { x: p1.x - toEdge.ux * armOut * 0.62, y: p1.y - toEdge.uy * armOut * 0.62 };
+  }
+
+  const N = 40;
+  const pts = [];
+  for (let i = 0; i <= N; i++) pts.push(bezier3(p0, c1, c2, p1, i / N));
+
+  const cum = [0];
+  for (let i = 1; i <= N; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  const totalPx = cum[N];
+
+  // 用三点外接圆估计半径，取 25 分位作为“这个转弯有多急”，换算成过弯限速
+  const radii = [];
+  for (let i = 1; i < N; i++) {
+    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+    const area2 = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+    if (area2 < 1e-9) { radii.push(1e4); continue; }
+    const ab = Math.hypot(b.x - a.x, b.y - a.y);
+    const bc = Math.hypot(c.x - b.x, c.y - b.y);
+    const ca = Math.hypot(a.x - c.x, a.y - c.y);
+    radii.push((ab * bc * ca) / (2 * area2));
+  }
+  radii.sort((a, b) => a - b);
+  const rPx = radii.length ? radii[Math.floor(radii.length * 0.25)] : 1e4;
+  const vCap = clamp(Math.sqrt(2.0 * rPx * M_PER_PX), 4.2, MAX_SPEED);
+
+  return {
+    fromId: fromEdge.id,
+    toId: toEdge.id,
+    pts,
+    cum,
+    totalPx,
+    len: totalPx * M_PER_PX,
+    vCap
+  };
+}
+
+function getConnector(fromEdgeId, toEdgeId) {
+  const k = fromEdgeId + '>' + toEdgeId;
+  let c = connectors.get(k);
+  if (!c) {
+    c = makeConnector(edges[fromEdgeId], edges[toEdgeId]);
+    connectors.set(k, c);
+  }
+  return c;
+}
+
+function connPoint(conn, dMeters) {
+  const d = clamp(dMeters, 0, conn.len) / M_PER_PX;
+  const cum = conn.cum;
+  let lo = 0;
+  let hi = cum.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= d) lo = mid; else hi = mid;
+  }
+  const seg = cum[hi] - cum[lo];
+  const t = seg > 1e-9 ? clamp((d - cum[lo]) / seg, 0, 1) : 0;
+  const a = conn.pts[lo];
+  const b = conn.pts[hi];
+  return {
+    x: lerp(a.x, b.x, t),
+    y: lerp(a.y, b.y, t),
+    angle: Math.atan2(b.y - a.y, b.x - a.x)
+  };
+}
+
+  return {
+    nodes, edges, edgeMap, outgoing, incomingEdges, connectors,
+    stationNodes, stationPositions, lineLength, lineY,
+    nodeId, key, pointOf, stationPoint, nearestStation,
+    lanePointAt, getConnector, connPoint
+  };
+}

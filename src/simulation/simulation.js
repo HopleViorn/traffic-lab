@@ -1,0 +1,643 @@
+import {
+  POPULATION, DAY_LENGTH, ENTRY_CLEARANCE, CAR_LENGTH, MAX_CAR_LEG_TIME,
+  GREEN, ALL_RED, GRID_COUNT, IDM_A, IDM_B, IDM_T, IDM_S0,
+  METRO_CAPACITY, METRO_SPEED, METRO_DWELL, WALK_SPEED,
+  M_PER_PX, MAX_SPEED
+} from './constants.js';
+import { clamp, lerp } from './utils.js';
+import { createNetwork } from './network.js';
+import { createRouter } from './routing.js';
+import { createPeople, createTrains } from './scenario.js';
+
+// 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
+export function createSimulation({ random = Math.random } = {}) {
+  const net = createNetwork();
+  const router = createRouter(net, random);
+  const { nodes, edges, edgeMap, stationNodes, stationPositions, lineLength } = net;
+  const key = net.key;
+
+  let people = [];
+  let cars = [];
+  let nodeBusy = new Array(nodes.length).fill(null);
+  let trains = [];
+  let stationQueues = [[], [], []];
+  let selectedPerson = null;
+
+  let simTime = 0;
+  let paused = false;
+  let speedMultiplier = 1;
+  let dayIndex = 1;
+  let dayStart = 0;
+  let morningDeparted = 0;
+  let eveningDeparted = 0;
+  let morningDone = 0;
+  let eveningDone = 0;
+  let carLegs = 0;
+  let metroLegs = 0;
+  let nextCarId = 1;
+
+  let onSelectionChange = null;
+  let onDayChange = null;
+  let onReset = null;
+
+  function initPeople() {
+    people = createPeople(net, random, dayStart);
+  }
+
+  function initTrains() {
+    trains = createTrains(net);
+    stationQueues = [[], [], []];
+  }
+
+  function resetSignals() {
+    for (const n of nodes) {
+      n.phase = 0;
+      n.timer = ((n.gx * 1.7 + n.gy * 2.3) % GREEN);
+    }
+  }
+
+// ---------- 信号 ----------
+function updateSignals(dt) {
+  for (const n of nodes) {
+    if (!n.signalized) continue;
+    n.timer += dt;
+    const dur = (n.phase % 2 === 0) ? GREEN : ALL_RED;
+    if (n.timer >= dur) {
+      n.timer = 0;
+      n.phase = (n.phase + 1) % 4;
+    }
+  }
+}
+
+function isGreen(nodeIndex, axis) {
+  if (nodeIndex >= GRID_COUNT) return true;
+  const n = nodes[nodeIndex];
+  if (!n.signalized) return true;
+  if (axis === 'h') return n.phase === 2;
+  return n.phase === 0;
+}
+
+  function reset() {
+    cars = [];
+    selectedPerson = null;
+    simTime = 0;
+    paused = false;
+    dayIndex = 1;
+    dayStart = 0;
+    morningDeparted = 0;
+    eveningDeparted = 0;
+    morningDone = 0;
+    eveningDone = 0;
+    carLegs = 0;
+    metroLegs = 0;
+    nextCarId = 1;
+    for (const e of edges) e.cars = [];
+    nodeBusy = new Array(nodes.length).fill(null);
+    initPeople();
+    initTrains();
+    resetSignals();
+    if (onSelectionChange) onSelectionChange(selectedPerson);
+    if (onReset) onReset();
+  }
+
+  function startNewDay() {
+    dayIndex++;
+    dayStart = simTime;
+    cars = [];
+    for (const e of edges) e.cars = [];
+    nodeBusy = new Array(nodes.length).fill(null);
+    selectedPerson = null;
+    morningDeparted = 0;
+    eveningDeparted = 0;
+    morningDone = 0;
+    eveningDone = 0;
+    carLegs = 0;
+    metroLegs = 0;
+    nextCarId = 1;
+    initPeople();
+    initTrains();
+    resetSignals();
+    if (onSelectionChange) onSelectionChange(selectedPerson);
+    if (onDayChange) onDayChange();
+  }
+
+function startWalk(person, fromNode, toNode, state) {
+  const nodePath = router.findWalkPath(fromNode, toNode);
+  const pts = router.offsetWalkPath(nodePath);
+  const segs = [];
+  let total = 0;
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y) * M_PER_PX;
+    segs.push(d);
+    total += d;
+  }
+
+  person.walk = { pts, segs, total, dist: 0 };
+  person.state = state;
+  person.x = pts[0].x;
+  person.y = pts[0].y;
+}
+
+function updateWalk(person, dt) {
+  const w = person.walk;
+  if (!w || w.pts.length === 0) return true;
+
+  if (w.total === 0) {
+    const last = w.pts[w.pts.length - 1];
+    person.x = last.x;
+    person.y = last.y;
+    return true;
+  }
+
+  w.dist += WALK_SPEED * dt;
+  if (w.dist >= w.total) {
+    const last = w.pts[w.pts.length - 1];
+    person.x = last.x;
+    person.y = last.y;
+    return true;
+  }
+
+  let d = w.dist;
+  for (let i = 0; i < w.segs.length; i++) {
+    if (d <= w.segs[i]) {
+      const t = w.segs[i] ? d / w.segs[i] : 0;
+      person.x = lerp(w.pts[i].x, w.pts[i + 1].x, t);
+      person.y = lerp(w.pts[i].y, w.pts[i + 1].y, t);
+      return false;
+    }
+    d -= w.segs[i];
+  }
+
+  return false;
+}
+
+function depart(person, leg) {
+  person.leg = leg;
+  person.origin = leg === 'morning' ? person.home : person.work;
+  person.destination = leg === 'morning' ? person.work : person.home;
+  person.arrivedTime = null;
+  person.waited = 0;
+
+  if (person.mode === 'car') {
+    if (!createCar(person)) {
+      person.departTime = null;
+      person.nextCarTry = simTime + 0.4 + Math.random() * 0.6;
+      return;
+    }
+    person.departTime = simTime;
+    if (leg === 'morning') morningDeparted++;
+    else eveningDeparted++;
+    person.state = 'driving';
+    return;
+  }
+
+  person.departTime = simTime;
+  if (leg === 'morning') morningDeparted++;
+  else eveningDeparted++;
+
+  person.originStation = net.nearestStation(person.origin);
+  person.destStation = net.nearestStation(person.destination);
+
+  if (person.originStation === person.destStation) {
+    startWalk(person, person.origin, person.destination, 'walking_to_dest');
+  } else {
+    startWalk(
+      person,
+      person.origin,
+      stationNodes[person.originStation],
+      'walking_to_station'
+    );
+  }
+}
+
+function finishLeg(person) {
+  if (person.leg === 'morning') {
+    person.phase = 'at_work';
+    person.state = 'at_work';
+    person.morningArrived = simTime;
+    person.returnAt = Math.max(person.eveningBase, simTime + 10);
+    morningDone++;
+  } else {
+    person.phase = 'done';
+    person.state = 'done';
+    person.eveningArrived = simTime;
+    eveningDone++;
+  }
+
+  person.arrivedTime = simTime;
+  if (person.mode === 'car') carLegs++;
+  else metroLegs++;
+}
+
+function updatePeople(dt) {
+  for (const p of people) {
+    if (p.state === 'home' && simTime >= p.morningDepart && simTime >= p.nextCarTry) {
+      depart(p, 'morning');
+    }
+
+    if (p.state === 'at_work' && simTime >= p.returnAt && simTime >= p.nextCarTry) {
+      depart(p, 'evening');
+    }
+
+    if (p.state === 'walking_to_station' || p.state === 'walking_to_dest') {
+      const done = updateWalk(p, dt);
+      if (done) {
+        if (p.state === 'walking_to_station') {
+          p.state = 'waiting';
+          p.waitStart = simTime;
+          stationQueues[p.originStation].push(p);
+        } else {
+          finishLeg(p);
+        }
+      }
+    }
+
+    if (p.state === 'waiting') {
+      p.waited += dt;
+    }
+  }
+}
+
+function createCar(person) {
+  const route = router.findRoute(person.origin, person.destination, 'congestion');
+  if (!route || route.nodes.length < 2) return false;
+
+  const firstEdge = edgeMap.get(key(route.nodes[0], route.nodes[1]));
+  if (!firstEdge) return false;
+
+  // 起点排满时先不生成，等下一帧再试
+  if (firstEdge.cars.some(c => c.s - c.length < ENTRY_CLEARANCE + 8)) return false;
+
+  const car = {
+    id: nextCarId++,
+    personId: person.id,
+    edge: firstEdge.id,
+    s: 0,
+    v: Math.min(6, firstEdge.speed),
+    route: route.nodes.slice(1),   // route[0] = 当前路段的终点
+    destination: person.destination,
+    leg: person.leg,
+    spawnTime: simTime,
+    planTime: 0,
+    stuckTime: 0,
+    length: CAR_LENGTH,
+    color: '#fbbf24',
+    cross: null,
+    nextEdgeId: null,
+    nextConn: null,
+    yieldNode: null,
+    yieldTimer: 0
+  };
+
+  firstEdge.cars.push(car);
+  cars.push(car);
+  person.carId = car.id;
+  return true;
+}
+
+function updateCar(car, dt) {
+  if (car.cross) { updateCross(car, dt); return; }
+
+  if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) { arriveCar(car); return; }
+  if (car.stuckTime > 120) { arriveCar(car); return; }
+
+  const edge = edges[car.edge];
+  const toStop = edge.length - car.s;
+  const isFinalEdge = edge.to === car.destination;
+
+  // 快到路口时重新规划一次：连接线、过弯限速和最终走向保持一致
+  if (toStop < 70 && !isFinalEdge && simTime - car.planTime > 1.0) {
+    const r = router.findRouteFromEdge(edge, car.destination, 'congestion');
+    if (r && r.nodes.length >= 1) {
+      car.route = r.nodes;
+      car.planTime = simTime;
+    }
+  }
+
+  let nextEdge = null;
+  if (!isFinalEdge && car.route.length >= 2) {
+    nextEdge = edgeMap.get(key(edge.to, car.route[1])) || null;
+  }
+  car.nextEdgeId = nextEdge ? nextEdge.id : null;
+  car.nextConn = nextEdge ? net.getConnector(edge.id, nextEdge.id) : null;
+
+  // 停车标志路口（支路-支路）：提前把停止线当成必停点，停稳后再计时 1.2s
+  let stopSignHold = false;
+  if (!isFinalEdge && !nodes[edge.to].signalized && !nodes[edge.to].express) {
+    if (car.yieldNode !== edge.to && edge.length - car.s < 45) {
+      car.yieldNode = edge.to;
+      car.yieldTimer = 1.2;
+    }
+    if (car.yieldNode === edge.to && car.yieldTimer > 0) {
+      // 车停稳在停止线附近才开始计时（IDM 稳态会停在 1.6m 左右，不能按精确距离判断）
+      if (car.v < 0.6 && edge.length - car.s < 6) {
+        car.yieldTimer = Math.max(0, car.yieldTimer - dt);
+      }
+      stopSignHold = true;
+    }
+  }
+
+  // 绿灯 + 路口空闲 + 出口有净空，三者同时满足才进路口
+  let canGo = true;
+  if (!isFinalEdge) {
+    canGo = !!nextEdge
+      && !stopSignHold
+      && isGreen(edge.to, edge.axis)
+      && nodeBusy[edge.to] === null
+      && !nextEdge.cars.some(c => c.s - c.length < ENTRY_CLEARANCE);
+  }
+
+  // 同车道前车：前保险杠到前车车尾
+  let leadRear = Infinity;
+  let leadV = 0;
+  for (const o of edge.cars) {
+    if (o === car || o.s <= car.s) continue;
+    const rear = o.s - o.length;
+    if (rear < leadRear) { leadRear = rear; leadV = o.v; }
+  }
+
+  let gap = leadRear - car.s;
+  let sLimit = leadRear - 0.5;
+
+  if (isFinalEdge || !canGo) {
+    // 停止线当作一个静止障碍物
+    const dStop = edge.length - car.s;
+    if (dStop <= gap) { gap = dStop; leadV = 0; }
+    sLimit = Math.min(sLimit, edge.length - 0.2);
+  }
+
+  // 期望速度：路段限速，接近转弯时按“过弯限速 + 舒适制动”提前减速
+  let v0 = edge.speed;
+  if (car.nextConn && !isFinalEdge) {
+    const d = Math.max(0, edge.length - car.s);
+    const cap = Math.sqrt(car.nextConn.vCap * car.nextConn.vCap + 2 * 2.4 * d);
+    if (cap < v0) v0 = cap;
+  }
+
+  const gapE = Math.max(0.4, gap);
+  const sStar = IDM_S0 + Math.max(
+    0,
+    car.v * IDM_T + car.v * (car.v - leadV) / (2 * Math.sqrt(IDM_A * IDM_B))
+  );
+  let acc = IDM_A * (1 - Math.pow(car.v / Math.max(0.2, v0), 4) - Math.pow(sStar / gapE, 2));
+  acc = clamp(acc, -7, IDM_A);
+
+  car.v = clamp(car.v + acc * dt, 0, Math.min(edge.speed * 1.05, MAX_SPEED));
+  let sNew = car.s + car.v * dt;
+  if (sNew > sLimit) {
+    sNew = Math.max(car.s, sLimit);
+    car.v = Math.min(car.v, Math.max(0, leadV));
+  }
+  car.s = sNew;
+
+  if (car.v < 0.25) car.stuckTime += dt;
+  else car.stuckTime = 0;
+
+  if (isFinalEdge) {
+    if (car.s >= edge.length - 0.3) arriveCar(car);
+    return;
+  }
+
+  if (canGo && car.s >= edge.length - 0.2) startCross(car, edge, nextEdge);
+}
+
+function startCross(car, edge, nextEdge) {
+  const conn = car.nextConn || net.getConnector(edge.id, nextEdge.id);
+  nodeBusy[edge.to] = car.id;
+  car.cross = {
+    conn,
+    d: Math.max(0, car.s - edge.length),   // 接上进入路口时多走的那一点，位置不跳
+    fromEdgeId: edge.id,
+    toEdgeId: nextEdge.id,
+    nodeId: edge.to,
+    sBase: edge.length
+  };
+  car.stuckTime = 0;
+}
+
+function updateCross(car, dt) {
+  const c = car.cross;
+  const conn = c.conn;
+  const toEdge = edges[c.toEdgeId];
+
+  // 出口能停到哪里（toEdge 的 s 坐标，前保险杠上限）
+  let leadRear = Infinity;
+  for (const o of toEdge.cars) {
+    const rear = o.s - o.length;
+    if (rear < leadRear) leadRear = rear;
+  }
+  const exitRoom = Math.max(0, leadRear - 0.4);
+
+  let v0 = Math.min(conn.vCap, toEdge.speed);
+  const remain = conn.len - c.d;
+  if (remain < 6 && exitRoom < 0.5) v0 = 0;
+
+  const acc = clamp((v0 - car.v) * 3.5, -6, 3);
+  car.v = Math.max(0, car.v + acc * dt);
+
+  const maxD = conn.len + exitRoom;
+  let d = c.d + car.v * dt;
+  if (d > maxD) {
+    d = Math.max(c.d, maxD);
+    car.v = 0;
+  }
+  c.d = d;
+  car.s = c.sBase + d;
+  car.stuckTime = car.v < 0.25 ? car.stuckTime + dt : 0;
+
+  // 出口被别处的车堵死时兜底，避免长期占着路口
+  if (car.stuckTime > 30) { arriveCar(car); return; }
+
+  // 等车身中心（而不是前保险杠）越过连接线终点再接上出口车道，位置和朝向都连续
+  if (c.d >= conn.len + car.length / 2 - 1e-6 && exitRoom > 0.5) finishCross(car);
+}
+
+function finishCross(car) {
+  const c = car.cross;
+  const toEdge = edges[c.toEdgeId];
+  const fromEdge = edges[c.fromEdgeId];
+
+  const i = fromEdge.cars.indexOf(car);
+  if (i >= 0) fromEdge.cars.splice(i, 1);
+
+  let leadRear = Infinity;
+  for (const o of toEdge.cars) {
+    const rear = o.s - o.length;
+    if (rear < leadRear) leadRear = rear;
+  }
+
+  const leftover = Math.max(0, c.d - c.conn.len);
+  car.s = Math.min(leftover, Math.max(0, leadRear - 0.4));
+  car.edge = toEdge.id;
+  car.cross = null;
+  car.yieldNode = null;
+  car.yieldTimer = 0;
+  car.v = Math.min(car.v, toEdge.speed);
+  toEdge.cars.push(car);
+  if (car.route.length > 1) car.route.shift();
+  car.planTime = 0;
+  car.stuckTime = 0;
+
+  if (nodeBusy[c.nodeId] === car.id) nodeBusy[c.nodeId] = null;
+}
+
+function arriveCar(car) {
+  if (car.cross) {
+    if (nodeBusy[car.cross.nodeId] === car.id) nodeBusy[car.cross.nodeId] = null;
+    car.cross = null;
+  }
+  const edge = edges[car.edge];
+  const i = edge.cars.indexOf(car);
+  if (i >= 0) edge.cars.splice(i, 1);
+  const j = cars.indexOf(car);
+  if (j >= 0) cars.splice(j, 1);
+
+  const person = people[car.personId - 1];
+  if (person) {
+    person.carId = null;
+    finishLeg(person);
+  }
+}
+
+function updateTrains(dt) {
+  for (const t of trains) {
+    if (t.state === 'dwelling') {
+      t.dwell -= dt;
+      if (t.dwell <= 0) {
+        if (t.dir > 0) {
+          if (t.nextStation >= stationPositions.length - 1) {
+            t.dir = -1;
+            t.nextStation = stationPositions.length - 2;
+          } else {
+            t.nextStation++;
+          }
+        } else {
+          if (t.nextStation <= 0) {
+            t.dir = 1;
+            t.nextStation = 1;
+          } else {
+            t.nextStation--;
+          }
+        }
+        t.state = 'moving';
+      }
+      continue;
+    }
+
+    const target = stationPositions[t.nextStation];
+    t.pos += t.dir * METRO_SPEED * dt;
+
+    if ((t.dir > 0 && t.pos >= target) || (t.dir < 0 && t.pos <= target)) {
+      t.pos = target;
+      t.state = 'dwelling';
+      t.dwell = METRO_DWELL;
+      trainStop(t, t.nextStation);
+    }
+
+    t.pos = clamp(t.pos, 0, lineLength);
+  }
+}
+
+function trainStop(train, stationIndex) {
+  // 下车
+  const remain = [];
+  for (const pid of train.load) {
+    const p = people[pid - 1];
+    if (!p) continue;
+    if (p.destStation === stationIndex) {
+      p.state = 'walking_to_dest';
+      p.trainId = null;
+      startWalk(
+        p,
+        stationNodes[stationIndex],
+        p.destination,
+        'walking_to_dest'
+      );
+    } else {
+      remain.push(pid);
+    }
+  }
+  train.load = remain;
+
+  // 上车：终点站允许朝唯一可行方向上车；中间站按列车方向
+  const queue = stationQueues[stationIndex];
+  const endpoint = stationIndex === 0 || stationIndex === stationPositions.length - 1;
+  let i = 0;
+
+  while (i < queue.length && train.load.length < METRO_CAPACITY) {
+    const p = queue[i];
+    let ahead;
+    if (endpoint) {
+      ahead = stationIndex === 0 ? p.destStation > 0 : p.destStation < stationPositions.length - 1;
+    } else {
+      ahead = train.dir > 0 ? p.destStation > stationIndex : p.destStation < stationIndex;
+    }
+
+    if (ahead) {
+      queue.splice(i, 1);
+      p.state = 'on_train';
+      p.trainId = train.id;
+      p.waited = simTime - (p.waitStart || simTime);
+      train.load.push(p.id);
+    } else {
+      i++;
+    }
+  }
+}
+
+// ---------- 主循环 ----------
+function update(dt) {
+  simTime += dt;
+
+  let dayGuard = 0;
+  while (simTime >= dayStart + DAY_LENGTH && dayGuard++ < 5) {
+    // 如果晚高峰还有人在路上，给最多 120 秒“加班”时间再翻日
+    if (eveningDone < POPULATION && simTime < dayStart + DAY_LENGTH + 120) break;
+    startNewDay();
+  }
+
+  updateSignals(dt);
+  updatePeople(dt);
+  updateTrains(dt);
+
+  // 从前往后更新，后车用到的前车位置是本帧最新的
+  for (const e of edges) {
+    if (e.cars.length > 1) e.cars.sort((a, b) => b.s - a.s);
+  }
+  for (const car of [...cars]) updateCar(car, dt);
+}
+
+  function selectPerson(p) {
+    selectedPerson = p;
+    if (onSelectionChange) onSelectionChange(p);
+  }
+
+  return {
+    net,
+    router,
+    reset,
+    step: update,
+    selectPerson,
+    findPerson: (id) => people.find(p => p.id === id) || null,
+    get people() { return people; },
+    get cars() { return cars; },
+    get trains() { return trains; },
+    get stationQueues() { return stationQueues; },
+    get nodeBusy() { return nodeBusy; },
+    get time() { return simTime; },
+    get dayStart() { return dayStart; },
+    get dayIndex() { return dayIndex; },
+    get paused() { return paused; },
+    set paused(v) { paused = !!v; },
+    get speed() { return speedMultiplier; },
+    set speed(v) { speedMultiplier = v; },
+    get selectedPerson() { return selectedPerson; },
+    get counts() {
+      return { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs };
+    },
+    set onSelectionChange(fn) { onSelectionChange = fn; },
+    set onDayChange(fn) { onDayChange = fn; },
+    set onReset(fn) { onReset = fn; }
+  };
+}

@@ -12,6 +12,9 @@ Thumbs.db
 # dependencies
 node_modules/
 
+# build output
+dist/
+
 # local preview renders
 preview*.png
 preview*.jpg

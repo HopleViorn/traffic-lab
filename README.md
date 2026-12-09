@@ -1,24 +1,67 @@
 # Traffic Lab — 人本通勤
 
-一个单文件、无依赖的 HTML/Canvas 城市交通仿真原型：100 个独立 person agent，居住区 → 工作区，早高峰上班、晚高峰回家；50% 驾车、50% 地铁；有昼夜循环和沿道路两侧的步行路径。
+一个无依赖的 HTML/Canvas 城市交通仿真：100 个独立 person agent，居住区 → 工作区，早高峰上班、晚高峰回家；50% 驾车、50% 地铁；有昼夜循环和沿道路两侧的步行路径。
 
 ## 运行
 
-直接打开 `index.html`，或在目录下启动静态服务器：
+技术栈是原生 ES Modules + Canvas，Vite 只负责开发服务器和打包（Node 20.19+）：
 
 ```bash
-cd traffic-lab
-python3 -m http.server 8000
-# 浏览器打开 http://localhost:8000
+npm ci
+npm run dev        # http://127.0.0.1:5173
 ```
 
-也可以在本应用的浏览器中打开：
+生产构建与本地预览：
+
+```bash
+npm run build      # 输出到 dist/
+npm run preview    # http://127.0.0.1:4173
+```
+
+`dist/` 是纯静态文件，可直接部署到任意静态托管；`base: './'` 支持部署在子路径下。
+
+`person-based.html` 保留为旧链接跳转页，构建时也会一并输出。
+
+## 测试
+
+```bash
+npm test           # Node 20.19+，内置 node:test，无第三方依赖
+```
+
+覆盖人口构成、路网几何、步行可达性、地铁容量、同种子可复现、完整一天和跨日重置。
+
+## 项目结构
 
 ```
-kelivo://workspace/traffic-lab/index.html
+traffic-lab/
+├─ index.html              # 页面骨架：DOM + 样式 / 模块入口
+├─ person-based.html       # 旧链接跳转页
+├─ src/
+│  ├─ main.js              # 启动、动画帧主循环、错误提示
+│  ├─ styles.css
+│  ├─ simulation/          # 纯仿真：不读 DOM、不碰 canvas
+│  │  ├─ constants.js      # 速度、容量、时刻等全部可调参数
+│  │  ├─ utils.js          # clamp / lerp / 可复现随机源
+│  │  ├─ network.js        # 路网、路口几何、连接线、地铁线
+│  │  ├─ routing.js        # 驾车 A*、步行 Dijkstra、人行道偏移
+│  │  ├─ scenario.js       # 人口与列车初始化
+│  │  └─ simulation.js     # 状态、个体 / 车辆 / 列车 / 信号、step / reset
+│  ├─ render/
+│  │  └─ scene.js          # Canvas 绘制、视图缩放、命中位置
+│  ├─ ui/
+│  │  ├─ format.js         # 时钟、昼夜、状态文案
+│  │  ├─ hud.js            # 顶部统计与列车载客
+│  │  ├─ inspector.js      # 个体面板
+│  │  └─ controls.js       # 按钮与点击选人
+│  └─ debug.js             # window.__PERSON_LAB__
+├─ tests/
+│  └─ simulation.test.js
+├─ vite.config.js           # 开发端口、相对 base、多页入口
+├─ package.json
+└─ package-lock.json
 ```
 
-`person-based.html` 现在只是一个旧链接跳转页，会自动转到 `index.html`。
+**依赖方向：** `main.js` 创建仿真，再把只读状态交给渲染和 UI；`simulation/` 不反向引用 `render/`、`ui/`。需要新参数时放 `constants.js`；需要可复现行为时给 `createSimulation({ random })` 注入固定种子。Vite 只参与开发与构建，运行时代码仍然是浏览器原生模块。
 
 ## 核心模型
 
@@ -106,12 +149,3 @@ window.__PERSON_LAB__.zoomTo(334, 462, 6)        // 把视图放大到某个世�
 4. **地铁换乘 / 票价 / 站台容量**。
 5. **返程时间分布**：晚高峰更真实的离场曲线。
 6. **性能**：ECS/SoA、多线程、分层寻路，目标从 100 人扩到几千人。
-
-## 文件
-
-```
-traffic-lab/
-├─ index.html        # 主 Demo：100 agent 人本通勤
-├─ person-based.html # 旧链接跳转页
-└─ README.md
-```
