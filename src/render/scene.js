@@ -363,7 +363,8 @@ function drawExpressway() {
   };
 
   // 节点接线：相邻两条路臂之间的缝隙各填一个楔形（顶点是节点中心），边线交点处倒圆角；
-  // 只有一条路臂时收成半圆端头。夹角太小的缝隙用直线弦，圆角会自相交出缺口。
+  // 只有一条路臂时收成半圆端头。夹角太小的缝隙用两条边线的交点做硬拐角，
+  // 圆角会把曲线压成自相交的缺口。
   // rimOut 收集缝隙外缘折线，给护栏用。
   const traceJunction = (junction, grow, dx, dy, fillPath, rimOut) => {
     const g = grow / 2;
@@ -402,37 +403,39 @@ function drawExpressway() {
       if (span <= 0) span += Math.PI * 2;
 
       const pts = [cur.exitCCW];
-      const v = span >= 0.7 ? crossPoint(cur.rootCCW, cur.exitCCW, next.rootCW, next.exitCW) : null;
+      const v = crossPoint(cur.rootCCW, cur.exitCCW, next.rootCW, next.exitCW);
       if (v) {
         const d1 = Math.hypot(cur.exitCCW.x - v.x, cur.exitCCW.y - v.y);
         const d2 = Math.hypot(next.exitCW.x - v.x, next.exitCW.y - v.y);
-        const cos = d1 && d2
-          ? ((cur.exitCCW.x - v.x) * (next.exitCW.x - v.x) + (cur.exitCCW.y - v.y) * (next.exitCW.y - v.y)) / (d1 * d2)
-          : 1;
-        const phi = Math.acos(clamp(cos, -1, 1));
-        const tanHalf = Math.tan(phi / 2);
-        const reach = Math.min(junction.fillet / tanHalf, 0.8 * Math.min(d1, d2));
-        if (reach > 0.5) {
-          const r = reach * tanHalf;
-          const t1 = { x: v.x + (cur.exitCCW.x - v.x) / d1 * reach, y: v.y + (cur.exitCCW.y - v.y) / d1 * reach };
-          const t2 = { x: v.x + (next.exitCW.x - v.x) / d2 * reach, y: v.y + (next.exitCW.y - v.y) / d2 * reach };
-          const bx = (cur.exitCCW.x - v.x) / d1 + (next.exitCW.x - v.x) / d2;
-          const by = (cur.exitCCW.y - v.y) / d1 + (next.exitCW.y - v.y) / d2;
-          const bl = Math.hypot(bx, by) || 1;
-          const dist = r / Math.sin(phi / 2);
-          const cx = v.x + bx / bl * dist;
-          const cy = v.y + by / bl * dist;
-          const a1 = Math.atan2(t1.y - cy, t1.x - cx);
-          let sweep = Math.atan2(t2.y - cy, t2.x - cx) - a1;
-          while (sweep > Math.PI) sweep -= Math.PI * 2;
-          while (sweep < -Math.PI) sweep += Math.PI * 2;
-          const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 0.2));
-          pts.push(t1);
-          for (let k = 0; k <= steps; k++) {
-            const a = a1 + sweep * k / steps;
-            pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+        if (span >= 0.7) {
+          const cos = d1 && d2
+            ? ((cur.exitCCW.x - v.x) * (next.exitCW.x - v.x) + (cur.exitCCW.y - v.y) * (next.exitCW.y - v.y)) / (d1 * d2)
+            : 1;
+          const phi = Math.acos(clamp(cos, -1, 1));
+          const tanHalf = Math.tan(phi / 2);
+          const reach = Math.min(junction.fillet / tanHalf, 0.8 * Math.min(d1, d2));
+          if (reach > 0.5) {
+            const r = reach * tanHalf;
+            const t1 = { x: v.x + (cur.exitCCW.x - v.x) / d1 * reach, y: v.y + (cur.exitCCW.y - v.y) / d1 * reach };
+            const t2 = { x: v.x + (next.exitCW.x - v.x) / d2 * reach, y: v.y + (next.exitCW.y - v.y) / d2 * reach };
+            const bx = (cur.exitCCW.x - v.x) / d1 + (next.exitCW.x - v.x) / d2;
+            const by = (cur.exitCCW.y - v.y) / d1 + (next.exitCW.y - v.y) / d2;
+            const bl = Math.hypot(bx, by) || 1;
+            const dist = r / Math.sin(phi / 2);
+            const cx = v.x + bx / bl * dist;
+            const cy = v.y + by / bl * dist;
+            const a1 = Math.atan2(t1.y - cy, t1.x - cx);
+            let sweep = Math.atan2(t2.y - cy, t2.x - cx) - a1;
+            while (sweep > Math.PI) sweep -= Math.PI * 2;
+            while (sweep < -Math.PI) sweep += Math.PI * 2;
+            const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 0.2));
+            pts.push(t1);
+            for (let k = 0; k <= steps; k++) {
+              const a = a1 + sweep * k / steps;
+              pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+            }
+            pts.push(t2);
           }
-          pts.push(t2);
         }
       }
       pts.push(next.exitCW);
@@ -441,34 +444,31 @@ function drawExpressway() {
     }
   };
 
-  const paintLayer = (colorOf, junctionColor, grow, dx, dy) => {
+  // 整条高架（含匝道）用同一种铺装色：汇入处才不会有深浅两块的接缝，
+  // 匝道靠宽度和护栏样式区分。
+  const deckFill = ROAD_SPEC.expressway.fill;
+  const deckCasing = ROAD_SPEC.expressway.casing;
+
+  const paintLayer = (color, grow, dx, dy) => {
     const g = grow / 2;
-    const paths = new Map();
-    const pathOf = (color) => {
-      let path = paths.get(color);
-      if (!path) paths.set(color, path = new Path2D());
-      return path;
-    };
-    // 窄的先画，宽的盖在上面：匝道汇入处看到的是主线桥面
-    for (const s of [...segments].sort((p, q) => p.width - q.width)) {
+    const path = new Path2D();
+    for (const s of segments) {
       const nx = -s.uy, ny = s.ux;
       const at = (t, off) => ({ x: s.a.x + s.ux * t + nx * off + dx, y: s.a.y + s.uy * t + ny * off + dy });
       const h = s.width / 2 + g;
-      addPolygon(pathOf(colorOf(s.e)), [
+      addPolygon(path, [
         at(0, s.H0 + g), at(s.d0, h), at(s.len - s.d1, h), at(s.len, s.H1 + g),
         at(s.len, -(s.H1 + g)), at(s.len - s.d1, -h), at(s.d0, -h), at(0, -(s.H0 + g))
       ]);
     }
-    for (const j of junctions) traceJunction(j, grow, dx, dy, pathOf(junctionColor(j)), null);
-    for (const [color, path] of paths) {
-      ctx.fillStyle = color;
-      ctx.fill(path);
-    }
+    for (const j of junctions) traceJunction(j, grow, dx, dy, path, null);
+    ctx.fillStyle = color;
+    ctx.fill(path);
   };
 
-  paintLayer(() => 'rgba(0,0,0,.32)', () => 'rgba(0,0,0,.32)', 8, 4, 4);
-  paintLayer(e => e.spec.casing, j => j.lead.s.e.spec.casing, 4, 0, 0);
-  paintLayer(e => e.spec.fill, j => j.lead.s.e.spec.fill, 0, 0, 0);
+  paintLayer('rgba(0,0,0,.32)', 8, 4, 4);
+  paintLayer(deckCasing, 4, 0, 0);
+  paintLayer(deckFill, 0, 0, 0);
 
   // 护栏线沿边偏移 off 后，被其他路段桥面占用的 t 区间（平行相接不算，护栏自然连续）
   const blocked = (s, off) => {
@@ -501,19 +501,20 @@ function drawExpressway() {
     return cuts.sort((p, q) => p[0] - q[0]);
   };
 
-  // 护栏：路臂上只画接线区以外的部分，接线处的圆角外缘由节点轮廓承担；
-  // 外缘落在别的桥面里的部分不画，否则窄夹角处会留下悬空的弧钩
+  // 护栏：路臂上只画接线区以外的部分，接线处的圆角外缘由节点轮廓承担。
+  // 外缘内缩到和路臂护栏相同的 2px，两段护栏才能接上；
+  // 落在别的桥面里的部分不画，否则窄夹角处会留下悬空的弧钩。
   const inDeck = (x, y) => segments.some(s => {
     const px = x - s.a.x;
     const py = y - s.a.y;
     const along = px * s.ux + py * s.uy;
-    return Math.abs(px * s.uy - py * s.ux) < s.width / 2 - 0.5 && along > 0.5 && along < s.len - 0.5;
+    return Math.abs(px * s.uy - py * s.ux) < s.width / 2 - 3 && along > 0.5 && along < s.len - 0.5;
   });
   ctx.lineCap = 'butt';
   ctx.lineWidth = 1.4;
   for (const j of junctions) {
     const rims = [];
-    traceJunction(j, 0, 0, 0, new Path2D(), rims);
+    traceJunction(j, -4, 0, 0, new Path2D(), rims);
     ctx.strokeStyle = j.lead.s.e.roadClass === 'expressway' ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)';
     for (const pts of rims) {
       let run = [];
