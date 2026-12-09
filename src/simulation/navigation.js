@@ -1,5 +1,6 @@
 import { GREEN, ALL_RED, STOP_SIGN_WAIT } from './constants.js';
 import { createRouter } from './routing.js';
+import { turnDirection } from './utils.js';
 
 const RED = GREEN + 2 * ALL_RED;
 const SIGNAL_WAIT = RED * RED / (4 * (GREEN + ALL_RED));
@@ -43,16 +44,17 @@ export function createNavigation(net) {
     return Math.max(0, edge.length - s) / edge.speed;
   }
 
-  function stopWait(edge) {
+  function stopWait(edge, next) {
     const node = nodes[edge.to];
-    return node.signalized ? SIGNAL_WAIT : node.express ? 0 : STOP_SIGN_WAIT;
+    if (node.stopSign) return STOP_SIGN_WAIT;
+    return node.signalized && (!next || turnDirection(edge, next) !== 'right') ? SIGNAL_WAIT : 0;
   }
 
-  function recordTraversal(edgeId, elapsed, startS, time, endsAtJunction) {
+  function recordTraversal(edgeId, elapsed, startS, time, endsAtJunction, next = null) {
     const edge = edges[edgeId];
     // 出生和换边时可能已在车道内，只接受覆盖大部分车道的正常穿越。
     if (startS > edge.length * 0.35 || elapsed <= 0) return;
-    const delay = Math.max(0, elapsed - freeTime(edge, startS) - (endsAtJunction ? stopWait(edge) : 0));
+    const delay = Math.max(0, elapsed - freeTime(edge, startS) - (endsAtJunction ? stopWait(edge, next) : 0));
     const sample = recent[edgeId];
     const w = sample ? weight(sample, time) : 0;
     recent[edgeId] = {
@@ -84,7 +86,7 @@ export function createNavigation(net) {
   }
 
   function transitionTime(from, to) {
-    return stopWait(from) + connectorTime(from, to);
+    return stopWait(from, to) + connectorTime(from, to);
   }
 
   function costs(snapshot) {
@@ -143,9 +145,14 @@ export function createNavigation(net) {
     return suffix === null ? null : seconds + travelTime(edge, snapshot, s) + suffix;
   }
 
-  function suggestReroute({ edgeId, route, destination }, snapshot = traffic) {
+  function suggestReroute({ edgeId, route, destination, allowFirstTurn }, snapshot = traffic) {
     const edge = edges[edgeId];
-    const candidate = router.findRouteFromEdge(edge, destination, costs(snapshot));
+    const cost = costs(snapshot);
+    if (allowFirstTurn) {
+      return router.findRouteFromEdge(edge, destination, (next, incoming) =>
+        incoming === edge && !allowFirstTurn(next) ? Infinity : cost(next, incoming));
+    }
+    const candidate = router.findRouteFromEdge(edge, destination, cost);
     if (!candidate) return null;
     const current = route.at(-1) === destination ? estimateSuffix(edge, route, snapshot) : null;
     if (current !== null && current - candidate.seconds < Math.max(MIN_REROUTE_GAIN, current * MIN_REROUTE_FRACTION)) return null;

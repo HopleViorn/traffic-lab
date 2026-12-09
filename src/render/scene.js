@@ -864,7 +864,7 @@ function drawCrosswalks() {
 // 停止线：只画在进口方向那一半路幅上
 function drawStopLines() {
   for (const n of nodes) {
-    if (n.express) continue;
+    if (!n.signalized && !n.stopSign) continue;
     for (const e of roadArms(n)) {
       const hw = e.halfWidth;
       const ux = e.ux, uy = e.uy;
@@ -891,9 +891,9 @@ function approachSignPoint(n, e) {
 
 function drawSignals() {
   for (const n of nodes) {
-    if (n.express) continue;
+    if (!n.signalized && !n.stopSign) continue;
 
-    if (!n.signalized) {
+    if (n.stopSign) {
       const stopSign = (x, y) => {
         ctx.fillStyle = 'rgba(15,23,42,.9)';
         ctx.strokeStyle = 'rgba(248,113,113,.85)';
@@ -989,13 +989,12 @@ function drawHomeWorkMarkers() {
   }
 }
 
-// 缩小到手机上时，人和车按屏幕尺寸放大一点，不然只剩一个像素
+// 地图文字等界面标记在缩小时仍需保持可读。
 function uiScale() {
   return Math.max(1, 0.85 / view.scale);
 }
 
 function drawPeople() {
-  const k = uiScale();
   for (const p of people) {
     if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') {
       continue;
@@ -1013,7 +1012,13 @@ function drawPeople() {
     const moving = p.state === 'walking_to_station' || p.state === 'walking_to_dest';
     ctx.fillStyle = moving ? (p.mode === 'metro' ? LEG_COLOR.metro : LEG_COLOR.walk) : '#94a3b8';
     ctx.beginPath();
-    ctx.arc(x, y, (moving ? 2.8 : 2.2) * k, 0, Math.PI * 2);
+    ctx.arc(x, y, moving ? 2.8 : 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#a7f3d0';
+  for (const p of sim.leisureWalkers) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -1039,7 +1044,7 @@ function drawStationQueues() {
       const ride = p.metroPlan?.rides[p.metroRideIndex];
       ctx.fillStyle = metro.lineById.get(ride?.lineId)?.color || '#38bdf8';
       ctx.beginPath();
-      ctx.arc(x + (j - (shown - 1) / 2) * 3.5 * k, y + 34 * k, 1.3 * k, 0, Math.PI * 2);
+      ctx.arc(x + (j - (shown - 1) / 2) * 3.5, y + 34 * k, 1.3, 0, Math.PI * 2);
       ctx.fill();
     }
   }

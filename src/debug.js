@@ -52,6 +52,7 @@ export function installDebugApi({ sim, scene, hud }) {
         carLegs: counts.carLegs ?? stats.arrived + stats.timedOut + stats.stuckOnRoad + stats.stuckInJunction,
         metroLegs: counts.metroLegs,
         walkLegs: counts.walkLegs,
+        leisureWalkers: sim.leisureWalkers.map(walker => ({ ...walker })),
         drivingStats: stats,
         cars: sim.cars.length,
         trains: sim.trains.map(t => ({

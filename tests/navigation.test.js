@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { ALL_RED, GREEN, STOP_SIGN_WAIT } from '../src/simulation/constants.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createNavigation } from '../src/simulation/navigation.js';
 import { createSimulation } from '../src/simulation/simulation.js';
@@ -61,6 +62,32 @@ function fork() {
 }
 
 const edgeOf = (net, from, to) => net.edgeMap.get(net.key(from, to));
+
+test('驾车估时只为有停牌的路口和受信号控制的转向计入基础等待', () => {
+  const nodes = [
+    { id: 0, x: 0, y: -200 }, { id: 1, x: 0, y: 0, signalized: false },
+    { id: 2, x: 0, y: 200 }, { id: 3, x: -200, y: 0 }
+  ];
+  const makeNet = (degree, signalized = false) => buildEditedNetwork({
+    nodes: nodes.map(n => n.id === 1 ? { ...n, signalized } : n),
+    roads: [0, 2, 3].slice(0, degree).map((to, id) => ({
+      id, from: 1, to, roadClass: 'local', speed: SPEED, walkable: true
+    })),
+    stations: [], lines: [], homeColumns: [[0]], workColumns: [[2]]
+  });
+  function waitingTime(net, to) {
+    const from = edgeOf(net, 0, 1);
+    const out = edgeOf(net, 1, to);
+    const conn = net.getConnector(from.id, out.id);
+    return createNavigation(net).estimateRoute(0, [1, to]) - from.length / from.speed
+      - out.length / out.speed - conn.len / Math.min(conn.vCap, out.speed);
+  }
+  close(waitingTime(makeNet(2), 2), 0);
+  close(waitingTime(makeNet(3), 2), STOP_SIGN_WAIT);
+  const signal = makeNet(3, true);
+  close(waitingTime(signal, 2), (GREEN + 2 * ALL_RED) ** 2 / (4 * (GREEN + ALL_RED)));
+  close(waitingTime(signal, 3), 0);
+});
 
 test('拥堵图层按相对自由流的延迟分级', () => {
   const edge = { length: 100, speed: 10 };

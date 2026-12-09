@@ -1,5 +1,6 @@
 import { M_PER_PX, WALK_SPEED, METRO_SPEED } from '../simulation/constants.js';
 import { METRO_TRANSFER_TIME } from '../simulation/metro.js';
+import { exitLaneFor } from '../simulation/utils.js';
 import { carPoint } from './agents.js';
 
 // 驾车沿车道和路口连接线，地铁沿步行接驳、各线路折线和换乘站。
@@ -120,7 +121,7 @@ export function createPathLayer(sim) {
       // 换道完成后才会重算，所以这里按目标车道自己取一条。
       const planned = first && !car.cross && !car.laneChange
         && car.nextEdgeId === next.id && Number.isInteger(car.nextLane);
-      const nextLane = planned ? clampLane(next, car.nextLane) : clampLane(next, lane);
+      const nextLane = planned ? clampLane(next, car.nextLane) : exitLaneFor(edge, next, lane, net.nodes[edge.to]);
       const conn = planned && car.nextConn
         && car.nextConn.fromId === edge.id && car.nextConn.toId === next.id
         ? car.nextConn

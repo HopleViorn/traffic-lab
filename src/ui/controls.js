@@ -1,4 +1,5 @@
 import { installGestures } from './gestures.js';
+import { POPULATION_MIN, POPULATION_MAX, normalizePopulation } from '../simulation/constants.js';
 
 export function installControls({ getSimulation, scene, editor, navigation, saveGame, loadGame }) {
   const canvas = document.getElementById('canvas');
@@ -92,6 +93,51 @@ export function installControls({ getSimulation, scene, editor, navigation, save
     syncSpeed(sim.speed);
   });
 
+  // ---------- Agent 数量 ----------
+  // 人数是仿真实例配置：输入框只改草稿，点“应用”才重启仿真并生效。
+  const populationInput = $('populationInput');
+  const applyPopulationBtn = $('applyPopulationBtn');
+  const populationStatus = $('populationStatus');
+  const populationError = $('populationError');
+
+  const syncPopulation = () => {
+    const { population } = getSimulation();
+    // 用户正在输入时不覆盖草稿
+    if (document.activeElement !== populationInput) populationInput.value = String(population);
+  };
+
+  const applyPopulation = () => {
+    if (editor.isActive()) return;
+    populationStatus.textContent = '';
+    populationError.textContent = '';
+    const sim = getSimulation();
+    const next = normalizePopulation(populationInput.value);
+    if (next === null) {
+      populationError.textContent = `请输入 ${POPULATION_MIN}–${POPULATION_MAX} 的整数。`;
+      return;
+    }
+    if (next === sim.population) {
+      populationStatus.textContent = `当前已是 ${next} 人，无需重启。`;
+      return;
+    }
+    try {
+      sim.setPopulation(next);
+    } catch (err) {
+      populationError.textContent = err?.message || '应用人数失败';
+      return;
+    }
+    populationInput.value = String(sim.population);
+    populationStatus.textContent = `已应用 ${sim.population} 人 · 仿真已重启到第 1 天`;
+    syncPause();
+  };
+
+  applyPopulationBtn.addEventListener('click', applyPopulation);
+  populationInput.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    applyPopulation();
+  });
+
   const PATH_MODES = ['all', 'selected', 'off'];
   const syncPath = bindSegmented('pathSeg', 'path', (mode) => {
     if (editor.isActive()) return;
@@ -119,7 +165,12 @@ export function installControls({ getSimulation, scene, editor, navigation, save
   const autoSave = () => runSaveAction(saveGame, '自动存档', '路网已应用；');
 
   saveBtn.addEventListener('click', () => runSaveAction(saveGame, '存档'));
-  loadBtn.addEventListener('click', () => runSaveAction(loadGame, '读档'));
+  loadBtn.addEventListener('click', () => runSaveAction(() => {
+    const message = loadGame();
+    populationStatus.textContent = '';
+    populationError.textContent = '';
+    return message;
+  }, '读档'));
 
   // ---------- 视图按钮 ----------
   $('zoomIn').addEventListener('click', () => scene.zoomBy(1.3));
@@ -215,7 +266,9 @@ export function installControls({ getSimulation, scene, editor, navigation, save
     syncSpeed(getSimulation().speed);
     syncPath(scene.getPathMode());
     syncFollow();
+    syncPopulation();
     saveBtn.disabled = loadBtn.disabled = editor.isActive();
+    applyPopulationBtn.disabled = populationInput.disabled = editor.isActive();
   }
   syncSimulation();
 

@@ -150,7 +150,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     if (focused) focusChoice(container, focused);
   }
 
-  function publishPreview() {
+  function publishPreview(lines = editor.draft.lines) {
     const draft = editor.draft;
     const nodes = new Map(draft.nodes.map(n => [n.id, n]));
     const bounds = draftBounds(nodes.values());
@@ -159,7 +159,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     // 出口只在草稿发布时算一次，和运行图的街角几何共用同一套算法。
     const stationExits = draftStationExitsForStations(nodes, draft.roads, draft.stations);
     scene.setEditorPreview({
-      nodes, bounds, roads: draft.roads, stations: draft.stations, lines: draft.lines, river: draft.river, linkFrom,
+      nodes, bounds, roads: draft.roads, stations: draft.stations, lines, river: draft.river, linkFrom,
       stationExits,
       pickNodes: new Set(pick && tool === 'station' ? nodeCandidates(draft, pickStation).map(n => n.id) : []),
       homes: new Set(draft.homeColumns.flat()), works: new Set(draft.workColumns.flat()), tool,
@@ -228,13 +228,11 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       lineNotice.hidden = !line || !lineNoticeText;
       lineNotice.textContent = lineNoticeText;
       if (!line) { lineSnapshot = null; return; }
-      const metadata = [line.id, line.name, line.color, line.trainCount];
-      if (!lineSnapshot || metadata.some((value, index) => value !== lineSnapshot[index])) {
-        lineName.value = line.name;
-        lineColor.value = line.color;
-        lineTrainCount.value = line.trainCount;
-      }
-      lineSnapshot = metadata;
+      const sameLine = lineSnapshot?.id === line.id;
+      if (!sameLine || lineSnapshot.name !== line.name) lineName.value = line.name;
+      if (!sameLine || lineSnapshot.color !== line.color) lineColor.value = line.color;
+      if (!sameLine || lineSnapshot.trainCount !== line.trainCount) lineTrainCount.value = line.trainCount;
+      lineSnapshot = { id: line.id, name: line.name, color: line.color, trainCount: line.trainCount };
       const byId = new Map(stations.map(s => [s.id, s]));
       lineStops.replaceChildren(...line.stationIds.map((stationId, index) => {
         const stop = document.createElement('li');
@@ -429,8 +427,10 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   $('editorCancel').addEventListener('click', () => { if (editor) close(false); });
   $('editorApply').addEventListener('click', () => {
     if (!editor) return;
-    const draft = editor.draft;
     try {
+      const line = !lineForm.hidden && selectedLine();
+      if (line && line.color.toLowerCase() !== lineColor.value) editor.updateLine(line.id, { color: lineColor.value });
+      const draft = editor.draft;
       onApply(draft, buildEditedNetwork(draft));
     } catch (e) {
       error = e;
@@ -579,6 +579,22 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       selected = { kind: 'line', id: editor.addLine() };
     });
   });
+  function commitLineColor() {
+    const line = editor && !lineForm.hidden && selectedLine();
+    if (!line || line.color.toLowerCase() === lineColor.value) return;
+    perform(() => editor.updateLine(line.id, { color: lineColor.value }));
+  }
+
+  lineColor.addEventListener('input', () => {
+    const line = editor && !lineForm.hidden && selectedLine();
+    if (!line) return;
+    const next = { ...line, color: lineColor.value };
+    const lines = editor.draft.lines.map(item => item.id === line.id ? next : item);
+    renderLineList(lines, next);
+    publishPreview(lines);
+  });
+  lineColor.addEventListener('change', commitLineColor);
+
   lineForm.addEventListener('submit', ev => {
     ev.preventDefault();
     if (!editor || lineForm.hidden || selected?.kind !== 'line') return;

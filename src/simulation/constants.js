@@ -15,7 +15,15 @@ export const GREEN = 12;
 export const ALL_RED = 1.5;
 export const STOP_SIGN_WAIT = 1.2;
 
+// 人数是仿真实例配置：默认 400，可用 1–1000 的整数覆盖。
+// 路网（居住/就业锚点）不决定人数，人数也不反向改写路网。
 export const POPULATION = 400;
+export const POPULATION_MIN = 1;
+export const POPULATION_MAX = 1000;
+export const normalizePopulation = (value) => {
+  const count = typeof value === 'number' ? value : Number(value);
+  return Number.isSafeInteger(count) && count >= POPULATION_MIN && count <= POPULATION_MAX ? count : null;
+};
 export const METRO_CAPACITY = 24;
 export const METRO_SPEED = 30;
 export const METRO_DWELL = 5;

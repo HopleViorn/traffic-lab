@@ -243,6 +243,10 @@ function stopDistance(node, ux, uy) {
 function finalizeGeometry() {
   for (const n of nodes) {
     const approaches = outgoing.get(n.id);
+    n.degree = approaches.length;
+    const defaultSignal = n.degree >= 3 && approaches.some(e => e.roadClass === 'arterial');
+    n.signalized = !n.express && (n.signalized ?? defaultSignal);
+    n.stopSign = !n.express && !n.signalized && n.degree >= 3;
     n.arms = {};
     n.bx = n.by = 0;
     n.radius = n.express ? PLAZA_R : 0;
@@ -341,9 +345,6 @@ function buildLanePeers() {
 
   for (const road of definition.roads) {
     addRoad(nodes[runtimeBySource.get(road.from)], nodes[runtimeBySource.get(road.to)], road);
-  }
-  for (const n of nodes) {
-    n.signalized = !n.express && (n.signalized ?? outgoing.get(n.id).some(e => e.roadClass === 'arterial'));
   }
   finalizeGeometry();
 
