@@ -1,0 +1,2500 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Traffic Lab — 人本通勤 Demo</title>
+<style>
+  :root{
+    --bg:#08111f;
+    --panel:rgba(13,23,42,.86);
+    --line:rgba(148,163,184,.2);
+    --text:#e2e8f0;
+    --muted:#94a3b8;
+    --accent:#38bdf8;
+    --amber:#fbbf24;
+    --green:#34d399;
+    --red:#f87171;
+  }
+  *{box-sizing:border-box}
+  html,body{
+    margin:0;height:100%;overflow:hidden;
+    background:radial-gradient(circle at 30% 0%,#10213a 0,#08111f 55%,#050a12 100%);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","Noto Sans SC",sans-serif;
+  }
+  #app{position:relative;width:100vw;height:100vh}
+  canvas{
+    position:absolute;inset:0;width:100%;height:100%;display:block;
+    cursor:crosshair;touch-action:none;
+  }
+  #topbar{
+    position:absolute;top:0;left:0;right:0;z-index:10;
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:14px 20px;pointer-events:none;
+  }
+  .brand{
+    display:flex;align-items:baseline;gap:10px;
+    font-weight:700;letter-spacing:.08em;font-size:14px;
+  }
+  .brand span{font-weight:400;color:var(--muted);letter-spacing:0;font-size:12px}
+  .stats{
+    display:flex;gap:18px;background:var(--panel);border:1px solid var(--line);
+    border-radius:12px;padding:10px 14px;backdrop-filter:blur(12px);
+    pointer-events:auto;
+  }
+  .stat{display:flex;flex-direction:column;gap:2px;min-width:64px}
+  .stat b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:15px;font-weight:600;color:var(--text)}
+  .stat small{font-size:10px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+  #controls{
+    position:absolute;left:18px;top:88px;width:232px;z-index:10;
+    background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:14px;backdrop-filter:blur(12px);pointer-events:auto;
+  }
+  #controls h2,#inspector h2{
+    font-size:11px;letter-spacing:.12em;text-transform:uppercase;
+    color:var(--muted);margin:0 0 10px;
+  }
+  .btn{
+    appearance:none;border:1px solid var(--line);background:rgba(30,41,59,.8);
+    color:var(--text);border-radius:9px;padding:8px 10px;font-size:12px;
+    font-weight:600;cursor:pointer;width:100%;transition:.15s;
+  }
+  .btn:hover{border-color:var(--accent);background:rgba(56,189,248,.12)}
+  .btn.primary{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.4);color:#bae6fd}
+  .row{display:flex;gap:8px;margin-bottom:8px}
+  .row .btn{flex:1;padding:8px 4px;font-size:11px;white-space:nowrap}
+  #speedBtn{flex:0 0 42px;padding:8px 0;font-size:10px}
+  #lookBtn{font-size:10px;padding:8px 2px}
+  .field{margin:12px 0 0}
+  .field label{
+    display:flex;justify-content:space-between;align-items:center;
+    font-size:12px;color:var(--muted);margin-bottom:6px;
+  }
+  .field select,.field input[type=range]{width:100%}
+  select{
+    background:#0f172a;color:var(--text);border:1px solid var(--line);
+    border-radius:8px;padding:7px 8px;font-size:12px;
+  }
+  .segmented{
+    display:flex;border:1px solid var(--line);border-radius:8px;
+    overflow:hidden;background:#0f172a;
+  }
+  .seg-btn{
+    flex:1;appearance:none;border:0;background:transparent;color:var(--muted);
+    font-size:11px;padding:7px 4px;cursor:pointer;transition:.15s;white-space:nowrap;
+  }
+  .seg-btn:hover{color:var(--text)}
+  .seg-btn.active{background:rgba(56,189,248,.18);color:#bae6fd}
+  input[type=range]{accent-color:var(--accent)}
+  .switch{
+    display:flex;align-items:center;justify-content:space-between;
+    font-size:12px;color:var(--muted);margin-top:12px;
+  }
+  .switch input{accent-color:var(--accent);width:16px;height:16px}
+  .hint{
+    font-size:11px;line-height:1.5;color:var(--muted);
+    margin:12px 0 0;border-top:1px solid var(--line);padding-top:10px;
+  }
+  #inspector{
+    position:absolute;right:18px;top:88px;width:278px;z-index:10;
+    max-height:calc(100vh - 160px);overflow:auto;
+    background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:14px;backdrop-filter:blur(12px);pointer-events:auto;
+  }
+  .inspector-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .inspector-head h2{margin:0}
+  .close-btn{
+    appearance:none;border:1px solid var(--line);background:transparent;color:var(--muted);
+    width:24px;height:24px;border-radius:50%;font-size:14px;line-height:1;cursor:pointer;
+    display:none;
+  }
+  .empty{font-size:12px;line-height:1.6;color:var(--muted)}
+  .car-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+  .car-title b{font-size:13px}
+  .badge{
+    font-size:10px;padding:3px 7px;border-radius:999px;
+    background:rgba(56,189,248,.14);color:#7dd3fc;
+    border:1px solid rgba(56,189,248,.28);white-space:nowrap;
+  }
+  .kv{
+    display:flex;justify-content:space-between;gap:10px;font-size:12px;
+    padding:4px 0;border-bottom:1px dotted rgba(148,163,184,.14);
+  }
+  .kv span{color:var(--muted)}
+  .kv b{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500;text-align:right}
+  .section{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+  .section h3{
+    font-size:10px;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--muted);margin:0 0 8px;
+  }
+  .detail{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+  .detail summary{
+    cursor:pointer;font-size:10px;letter-spacing:.08em;color:var(--accent);
+    list-style:none;outline:none;
+  }
+  .detail summary::-webkit-details-marker{display:none}
+  .detail summary::before{content:'▸ ';color:var(--muted)}
+  .detail[open] summary::before{content:'▾ '}
+  .detail[open] summary{margin-bottom:2px}
+  .cost{display:flex;justify-content:space-between;font-size:12px;padding:3px 0}
+  .cost b{font-family:ui-monospace,monospace;font-weight:500}
+  .cost.total{color:var(--amber);border-top:1px solid var(--line);margin-top:4px;padding-top:6px}
+  .route{
+    font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;
+    color:#cbd5e1;word-break:break-all;
+  }
+  #legend{
+    position:absolute;left:18px;bottom:14px;z-index:10;
+    display:flex;gap:14px;flex-wrap:wrap;
+    font-size:10px;color:var(--muted);pointer-events:none;
+  }
+  #legend i{
+    display:inline-block;width:8px;height:8px;border-radius:2px;
+    margin-right:5px;vertical-align:middle;
+  }
+  #error{
+    position:absolute;left:50%;bottom:12px;transform:translateX(-50%);
+    background:#7f1d1d;color:#fecaca;padding:8px 12px;border-radius:8px;
+    font-size:11px;display:none;z-index:99;max-width:90vw;
+  }
+  #mobileHint{display:none}
+  #trainStrip{display:none}
+
+  @media (max-width:820px){
+    #topbar{padding:8px 10px;gap:0}
+    .brand{display:none}
+    .stats{width:100%;gap:2px;padding:6px 8px;justify-content:space-between}
+    .stat{min-width:0;flex:1;align-items:center}
+    .stat b{font-size:11px}
+    .stat small{font-size:8px;letter-spacing:0;white-space:nowrap}
+
+    #mobileHint{
+      display:block;position:absolute;top:62px;left:10px;z-index:9;
+      font-size:10px;color:var(--muted);background:rgba(13,23,42,.72);
+      border:1px solid var(--line);padding:4px 8px;border-radius:999px;
+      pointer-events:none;
+    }
+    body.has-selection #mobileHint{display:none}
+
+    #controls{
+      left:10px;right:10px;bottom:10px;top:auto;width:auto;
+      padding:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+    }
+    #controls h2{display:none}
+    #controls .row{flex:1 1 100%;margin:0}
+    #controls .row .btn{font-size:10px;padding:6px 3px}
+    #controls .field{flex:1 1 120px;margin:0}
+    #controls .field label{font-size:10px;margin-bottom:2px}
+    #controls .field select{padding:5px 6px;font-size:11px}
+    #controls .seg-btn{font-size:10px;padding:6px 3px}
+    #controls .switch{flex:0 0 auto;margin:0;font-size:11px;gap:6px}
+    #controls .hint{display:none}
+    #controls .btn{padding:6px 8px;font-size:11px}
+
+    #trainStrip{
+      display:flex;position:absolute;left:10px;right:10px;bottom:96px;
+      z-index:9;gap:6px;pointer-events:none;
+    }
+    #trainSection{display:none}
+    #personModeRow{display:none}
+
+    #inspector{
+      display:none;top:62px;bottom:auto;left:10px;right:10px;width:auto;
+      max-height:20vh;padding:10px;
+    }
+    .close-btn{display:block}
+    body.has-selection #inspector{display:block}
+
+    #legend{display:none}
+  }
+
+  .train-row{
+    display:flex;justify-content:space-between;gap:10px;font-size:11px;
+    padding:4px 0;border-bottom:1px dotted rgba(148,163,184,.14);
+  }
+  .train-row b{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    font-weight:500;color:#7dd3fc;
+  }
+
+  .train-chip{
+    flex:1;display:flex;justify-content:space-between;gap:4px;
+    font-size:9px;color:var(--muted);background:rgba(13,23,42,.82);
+    border:1px solid var(--line);border-radius:7px;padding:4px 6px;
+  }
+  .train-chip b{color:#7dd3fc;font-family:ui-monospace,monospace;font-weight:500}
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="canvas"></canvas>
+
+  <header id="topbar">
+    <div class="brand">TRAFFIC LAB <span>人本通勤 · 50 / 50</span></div>
+    <div class="stats">
+      <div class="stat"><b id="statPopulation">100</b><small>人口</small></div>
+      <div class="stat"><b id="statClock">06:00</b><small>时间</small></div>
+      <div class="stat"><b id="statCars">0</b><small>驾车在途</small></div>
+      <div class="stat"><b id="statMetro">0</b><small>地铁在车</small></div>
+      <div class="stat"><b id="statDone">0</b><small>完成往返</small></div>
+    </div>
+  </header>
+
+  <div id="mobileHint">点“看一个人”查看个体</div>
+
+  <div id="trainStrip">
+    <span class="train-chip">M1-1 <b id="strip1">0/10</b></span>
+    <span class="train-chip">M1-2 <b id="strip2">0/10</b></span>
+    <span class="train-chip">M1-3 <b id="strip3">0/10</b></span>
+    <span class="train-chip">M1-4 <b id="strip4">0/10</b></span>
+  </div>
+
+  <aside id="controls">
+    <h2>控制台</h2>
+    <div class="row">
+      <button id="pauseBtn" class="btn primary">暂停</button>
+      <button id="resetBtn" class="btn">重置</button>
+      <button id="lookBtn" class="btn">看一个人</button>
+      <button id="speedBtn" class="btn" title="点击切换 1× / 2× / 3×">1×</button>
+    </div>
+    <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
+    <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">0/100</span> · <span id="statEvening">0/100</span></b></div>
+    <p class="hint">100 个 agent · 50 驾车 / 50 地铁 · 地铁 10 人/列。早高峰上班，晚高峰回家；点“看一个人”查看状态，点“1×”切换 1×/2×/3× 速度。</p>
+  </aside>
+
+  <aside id="inspector">
+    <div class="inspector-head">
+      <h2>个体观察</h2>
+      <button id="closeInspector" class="close-btn" aria-label="关闭">×</button>
+    </div>
+
+    <div id="inspectorEmpty" class="empty">点“看一个人”或点击车辆/行人，查看某个 agent 的居住地、工作地、方式和状态。</div>
+
+    <div id="personPanel" style="display:none">
+      <div class="car-title">
+        <b id="personTitle">P—</b>
+        <span id="personBadge" class="badge">—</span>
+      </div>
+      <div class="kv"><span>居住 → 工作</span><b id="personOD">—</b></div>
+      <div class="kv"><span>状态 / 时间</span><b id="personState">—</b></div>
+      <div class="kv" id="personModeRow"><span>通勤方式</span><b id="personMode">—</b></div>
+
+      <details id="personDetail" class="detail">
+        <summary>行程细节</summary>
+        <div class="section"><h3>细节</h3><div id="personDetailText" class="route">—</div></div>
+      </details>
+    </div>
+
+    <div class="section" id="trainSection" style="margin-top:12px">
+      <h3>地铁列车</h3>
+      <div class="train-row"><span>M1-1</span><b id="train1">0/10</b></div>
+      <div class="train-row"><span>M1-2</span><b id="train2">0/10</b></div>
+      <div class="train-row"><span>M1-3</span><b id="train3">0/10</b></div>
+      <div class="train-row"><span>M1-4</span><b id="train4">0/10</b></div>
+    </div>
+  </aside>
+
+  <div id="legend">
+    <span><i style="background:rgba(52,211,153,.6)"></i>居住区</span>
+    <span><i style="background:rgba(251,191,36,.7)"></i>工作区</span>
+    <span><i style="background:#fbbf24"></i>驾车 agent</span>
+    <span><i style="background:#38bdf8"></i>地铁 agent / 列车</span>
+    <span><i style="background:#465a74"></i>快速路 100</span>
+    <span><i style="background:#3a4c63"></i>主干路 60</span>
+    <span><i style="background:#2b3748"></i>支路 40</span>
+    <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
+  </div>
+
+  <div id="error"></div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const $ = (id) => document.getElementById(id);
+  const errorBox = $('error');
+
+  window.addEventListener('error', (e) => {
+    errorBox.style.display = 'block';
+    errorBox.textContent = 'JS 错误: ' + (e.message || e.error);
+  });
+
+  // ---------- 参数 ----------
+  const COLS = 5;
+  const ROWS = 6;
+  const GRID_COUNT = COLS * ROWS;
+  const SPACING = 128;
+  const MARGIN = 78;
+  const EDGE_LENGTH = 200;
+  const M_PER_PX = EDGE_LENGTH / SPACING;
+
+  const LOCAL_SPEED = 40 / 3.6;
+  const ARTERIAL_SPEED = 60 / 3.6;
+  const EXPRESS_SPEED = 100 / 3.6;
+  const RAMP_SPEED = 40 / 3.6;
+  const MAX_SPEED = EXPRESS_SPEED;
+  const SPEED_LIMIT = LOCAL_SPEED; // 兼容旧统计
+
+  const TIME_SCALE = 2.2;
+  const GREEN = 12;
+  const ALL_RED = 1.5;
+
+  const POPULATION = 100;
+  const CAR_SHARE = 0.5;
+  const METRO_CAPACITY = 10;
+  const METRO_SPEED = 30;
+  const METRO_DWELL = 5;
+  const NUM_TRAINS = 4;
+  const STATION_COLS = [0, 2, 4];
+  const LINE_ROW = 3;
+  const DAY_LENGTH = 600;
+  const WALK_SPEED = 7;
+  const SIDEWALK_OFFSET = 10;
+  const CAR_LENGTH = 8;
+  const CAR_GAP = 16;
+  const STOP_SETBACK = 16;
+  const ENTRY_CLEARANCE = 14;
+  const TURN_START = 3;
+  const TURN_END = 9;
+  const MAX_CAR_LEG_TIME = 220;
+
+  // 东西向高架快速路：3 个互通，跨过中间竖向道路
+  const EXPRESS_NODES = [
+    { x: 78, y: 398 }, { x: 334, y: 398 }, { x: 590, y: 398 }
+  ];
+  const EXPRESS_RAMPS = [
+    [0, 0, 2], [1, 2, 2], [2, 4, 2]
+  ];
+
+  let nodes = [];
+  let edges = [];
+  let edgeMap = new Map();
+  let outgoing = new Map();
+  let incomingEdges = new Map();
+  let stationNodes = [];
+  let stationPositions = [];
+  let lineLength = 0;
+  let lineY = 0;
+
+  let people = [];
+  let cars = [];
+  let nodeBusy = [];
+  let trains = [];
+  let stationQueues = [[], [], []];
+  let selectedPerson = null;
+  let hadSelection = false;
+
+  let simTime = 0;
+  let paused = false;
+  let speedMultiplier = 1;
+  let lastFrame = performance.now();
+  let dayIndex = 1;
+  let dayStart = 0;
+  let morningDeparted = 0;
+  let eveningDeparted = 0;
+  let morningDone = 0;
+  let eveningDone = 0;
+  let carLegs = 0;
+  let metroLegs = 0;
+  let nextCarId = 1;
+
+  let view = { scale: 1, ox: 0, oy: 0 };
+  let W = 0, H = 0, DPR = 1;
+  let lastHud = 0;
+
+  const nodeId = (gx, gy) => gy * COLS + gx;
+  const key = (a, b) => a + '>' + b;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  function gridRoadOptions(a, b) {
+    const horizontal = a.gy === b.gy;
+    const arterial = horizontal
+      ? [0, 3, 5].includes(a.gy)
+      : [0, 2, 4].includes(a.gx);
+    return {
+      roadClass: arterial ? 'arterial' : 'local',
+      speed: arterial ? ARTERIAL_SPEED : LOCAL_SPEED,
+      lanes: arterial ? 2 : 1,
+      walkable: true
+    };
+  }
+
+  function addRoad(a, b, options = {}) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = Math.hypot(dx, dy) * M_PER_PX;
+    const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
+    const roadClass = options.roadClass || 'local';
+    const speed = options.speed || LOCAL_SPEED;
+    const lanes = options.lanes || 1;
+    const walkable = options.walkable !== false;
+
+    const props = { length, speed, axis, roadClass, lanes, walkable };
+    const e1 = { id: edges.length, from: a.id, to: b.id, ...props, cars: [] };
+    const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, cars: [] };
+
+    edges.push(e1, e2);
+    edgeMap.set(key(a.id, b.id), e1);
+    edgeMap.set(key(b.id, a.id), e2);
+    outgoing.get(a.id).push(e1);
+    outgoing.get(b.id).push(e2);
+    incomingEdges.get(b.id).push(e1);
+    incomingEdges.get(a.id).push(e2);
+  }
+
+  function initWorld() {
+    nodes = [];
+    edges = [];
+    edgeMap.clear();
+    outgoing.clear();
+    incomingEdges.clear();
+
+    for (let gy = 0; gy < ROWS; gy++) {
+      for (let gx = 0; gx < COLS; gx++) {
+        const id = nodeId(gx, gy);
+        const arterialH = [0, 3, 5].includes(gy);
+        const arterialV = [0, 2, 4].includes(gx);
+        nodes.push({
+          id, gx, gy,
+          x: MARGIN + gx * SPACING,
+          y: MARGIN + gy * SPACING,
+          express: false,
+          signalized: arterialH || arterialV,
+          phase: 0,
+          timer: ((gx * 1.7 + gy * 2.3) % GREEN)
+        });
+        outgoing.set(id, []);
+        incomingEdges.set(id, []);
+      }
+    }
+
+    for (let i = 0; i < EXPRESS_NODES.length; i++) {
+      const p = EXPRESS_NODES[i];
+      const id = GRID_COUNT + i;
+      nodes.push({
+        id, gx: null, gy: null,
+        x: p.x, y: p.y,
+        express: true,
+        signalized: false,
+        phase: 0,
+        timer: 0
+      });
+      outgoing.set(id, []);
+      incomingEdges.set(id, []);
+    }
+
+    for (const n of nodes) {
+      if (n.express) continue;
+      if (n.gx < COLS - 1) {
+        const b = nodes[nodeId(n.gx + 1, n.gy)];
+        addRoad(n, b, gridRoadOptions(n, b));
+      }
+      if (n.gy < ROWS - 1) {
+        const b = nodes[nodeId(n.gx, n.gy + 1)];
+        addRoad(n, b, gridRoadOptions(n, b));
+      }
+    }
+
+    const expressPairs = [[0, 1], [1, 2]];
+    for (const [a, b] of expressPairs) {
+      addRoad(nodes[GRID_COUNT + a], nodes[GRID_COUNT + b], {
+        roadClass: 'expressway',
+        speed: EXPRESS_SPEED,
+        lanes: 2,
+        walkable: false
+      });
+    }
+
+    for (const [ringIndex, gx, gy] of EXPRESS_RAMPS) {
+      addRoad(nodes[GRID_COUNT + ringIndex], nodes[nodeId(gx, gy)], {
+        roadClass: 'ramp',
+        speed: RAMP_SPEED,
+        lanes: 1,
+        walkable: false
+      });
+    }
+
+    stationNodes = STATION_COLS.map(c => nodeId(c, LINE_ROW));
+    stationPositions = STATION_COLS.map(c => c * SPACING * M_PER_PX);
+    lineLength = stationPositions[stationPositions.length - 1];
+    lineY = nodes[stationNodes[0]].y - 22;
+  }
+
+  function pointOf(nodeIndex) {
+    return { x: nodes[nodeIndex].x, y: nodes[nodeIndex].y };
+  }
+
+  function stationPoint(index) {
+    return pointOf(stationNodes[index]);
+  }
+
+  function nearestStation(nodeIndex) {
+    let best = 0;
+    let bestD = Infinity;
+    for (let i = 0; i < stationNodes.length; i++) {
+      const d = Math.hypot(
+        nodes[nodeIndex].x - nodes[stationNodes[i]].x,
+        nodes[nodeIndex].y - nodes[stationNodes[i]].y
+      );
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  // ---------- 人口 ----------
+  function randNode(gxMin, gxMax, gyMin, gyMax) {
+    const gx = gxMin + Math.floor(Math.random() * (gxMax - gxMin + 1));
+    const gy = gyMin + Math.floor(Math.random() * (gyMax - gyMin + 1));
+    return nodeId(gx, gy);
+  }
+
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  function initPeople() {
+    people = [];
+    const modes = [];
+    const carCount = Math.round(POPULATION * CAR_SHARE);
+    for (let i = 0; i < POPULATION; i++) modes.push(i < carCount ? 'car' : 'metro');
+    shuffle(modes);
+
+    for (let i = 0; i < POPULATION; i++) {
+      const home = randNode(0, 1, 1, 4);
+      const work = randNode(3, 4, 1, 4);
+      const morningDepart = dayStart + 6 + (i / POPULATION) * 70 + Math.random() * 6;
+      const eveningBase = dayStart + 280 + (i / POPULATION) * 60 + Math.random() * 8;
+      const p = {
+        id: i + 1,
+        home,
+        work,
+        mode: modes[i],
+        phase: 'morning',
+        leg: 'morning',
+        origin: home,
+        destination: work,
+        morningDepart,
+        eveningBase,
+        returnAt: eveningBase,
+        state: 'home',
+        x: nodes[home].x,
+        y: nodes[home].y,
+        walk: null,
+        carId: null,
+        originStation: null,
+        destStation: null,
+        trainId: null,
+        departTime: null,
+        arrivedTime: null,
+        morningArrived: null,
+        eveningArrived: null,
+        waitStart: null,
+        waited: 0,
+        nextCarTry: 0
+      };
+      people.push(p);
+    }
+  }
+
+  function initTrains() {
+    trains = [];
+    stationQueues = [[], [], []];
+    const starts = [0, 200, 400, 600];
+    for (let i = 0; i < NUM_TRAINS; i++) {
+      const pos = starts[i % starts.length];
+      const dir = i < 2 ? 1 : -1;
+      trains.push({
+        id: i + 1,
+        pos,
+        dir,
+        state: 'moving',
+        dwell: 0,
+        load: [],
+        nextStation: nextStationAhead(pos, dir)
+      });
+    }
+  }
+
+  function nextStationAhead(pos, dir) {
+    if (dir > 0) {
+      for (let i = 0; i < stationPositions.length; i++) {
+        if (stationPositions[i] > pos + 0.1) return i;
+      }
+      return stationPositions.length - 1;
+    }
+    for (let i = stationPositions.length - 1; i >= 0; i--) {
+      if (stationPositions[i] < pos - 0.1) return i;
+    }
+    return 0;
+  }
+
+  function resetSignals() {
+    for (const n of nodes) {
+      n.phase = 0;
+      n.timer = ((n.gx * 1.7 + n.gy * 2.3) % GREEN);
+    }
+  }
+
+  function reset() {
+    cars = [];
+    selectedPerson = null;
+    hadSelection = false;
+    simTime = 0;
+    paused = false;
+    dayIndex = 1;
+    dayStart = 0;
+    morningDeparted = 0;
+    eveningDeparted = 0;
+    morningDone = 0;
+    eveningDone = 0;
+    carLegs = 0;
+    metroLegs = 0;
+    nextCarId = 1;
+    lastHud = 0;
+    initWorld();
+    nodeBusy = new Array(nodes.length).fill(null);
+    initPeople();
+    initTrains();
+    resetSignals();
+    updateHUD(true);
+    updateInspector();
+  }
+
+  function startNewDay() {
+    dayIndex++;
+    dayStart = simTime;
+    cars = [];
+    for (const e of edges) e.cars = [];
+    nodeBusy = new Array(nodes.length).fill(null);
+    selectedPerson = null;
+    hadSelection = false;
+    morningDeparted = 0;
+    eveningDeparted = 0;
+    morningDone = 0;
+    eveningDone = 0;
+    carLegs = 0;
+    metroLegs = 0;
+    nextCarId = 1;
+    initPeople();
+    initTrains();
+    resetSignals();
+    updateHUD(true);
+    updateInspector();
+  }
+
+  // ---------- 路径 ----------
+  function heuristic(nodeA, dest) {
+    const a = nodes[nodeA];
+    const b = nodes[dest];
+    return Math.hypot(a.x - b.x, a.y - b.y) * M_PER_PX / MAX_SPEED;
+  }
+
+  function averageSpeed(edge) {
+    if (!edge.cars.length) return edge.speed;
+    let sum = 0;
+    for (const c of edge.cars) sum += c.v;
+    return sum / edge.cars.length;
+  }
+
+  function angleOf(edge) {
+    const a = nodes[edge.from];
+    const b = nodes[edge.to];
+    return Math.atan2(b.y - a.y, b.x - a.x);
+  }
+
+  function turnPenalty(a, b) {
+    const da = angleOf(a);
+    const db = angleOf(b);
+    const diff = Math.abs(((db - da + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+    if (diff < 0.35) return 0;
+    if (diff < 1.2) return 0.6;
+    if (diff < 2.4) return 1.8;
+    return 10;
+  }
+
+  function edgeCost(edge, mode, incoming) {
+    const free = edge.length / edge.speed;
+    let cost = free;
+    if (mode === 'congestion') {
+      const avg = averageSpeed(edge);
+      const cong = Math.max(0, 1 - avg / edge.speed);
+      cost = free * (1 + 2.5 * cong * cong) + 0.02 + Math.random() * 0.02;
+    }
+    if (incoming) cost += turnPenalty(incoming, edge);
+    return cost;
+  }
+
+  function aStar(startEdges, dest, mode, startEdgeIsCurrent) {
+    const open = [];
+    const g = new Map();
+    const came = new Map();
+
+    for (const e of startEdges) {
+      const c = startEdgeIsCurrent ? 0 : edgeCost(e, mode, null);
+      g.set(e.id, c);
+      open.push({ id: e.id, f: c + heuristic(e.to, dest) });
+    }
+
+    const closed = new Set();
+
+    while (open.length) {
+      open.sort((a, b) => a.f - b.f);
+      const cur = open.shift();
+      if (closed.has(cur.id)) continue;
+      closed.add(cur.id);
+
+      const e = edges[cur.id];
+      if (e.to === dest) {
+        const list = [];
+        let id = cur.id;
+        while (id !== undefined) {
+          list.push(edges[id]);
+          id = came.get(id);
+        }
+        list.reverse();
+        return list;
+      }
+
+      for (const nxt of outgoing.get(e.to)) {
+        if (nxt.to === e.from) continue;
+        const tentative = g.get(cur.id) + edgeCost(nxt, mode, e);
+        if (tentative < (g.get(nxt.id) ?? Infinity)) {
+          g.set(nxt.id, tentative);
+          came.set(nxt.id, cur.id);
+          open.push({ id: nxt.id, f: tentative + heuristic(nxt.to, dest) });
+        }
+      }
+    }
+    return null;
+  }
+
+  function findRoute(origin, dest, mode) {
+    if (origin === dest) return null;
+    const starts = outgoing.get(origin) || [];
+    const list = aStar(starts, dest, mode, false);
+    if (!list) return null;
+    const nodesPath = [origin, ...list.map(e => e.to)];
+    let freeFlow = 0;
+    for (const e of list) freeFlow += e.length / e.speed;
+    return { nodes: nodesPath, edges: list, freeFlow };
+  }
+
+  function findRouteFromEdge(startEdge, dest, mode) {
+    if (startEdge.to === dest) return { nodes: [dest], edges: [], freeFlow: 0 };
+    const list = aStar([startEdge], dest, mode, true);
+    if (!list) return null;
+    const nodesPath = list.map(e => e.to);
+    let freeFlow = 0;
+    for (let i = 1; i < list.length; i++) freeFlow += list[i].length / list[i].speed;
+    return { nodes: nodesPath, edges: list, freeFlow };
+  }
+
+  // ---------- 步行（沿道路） ----------
+  function findWalkPath(from, to) {
+    if (from === to) return [from];
+
+    const dist = new Map();
+    const prev = new Map();
+    const open = [{ node: from, d: 0 }];
+    dist.set(from, 0);
+
+    while (open.length) {
+      open.sort((a, b) => a.d - b.d);
+      const cur = open.shift();
+      if (cur.d > (dist.get(cur.node) ?? Infinity)) continue;
+      if (cur.node === to) break;
+
+      for (const e of outgoing.get(cur.node)) {
+        if (!e.walkable) continue;
+        const nd = cur.d + e.length;
+        if (nd < (dist.get(e.to) ?? Infinity)) {
+          dist.set(e.to, nd);
+          prev.set(e.to, cur.node);
+          open.push({ node: e.to, d: nd });
+        }
+      }
+    }
+
+    if (!dist.has(to)) return [from, to];
+
+    const path = [to];
+    let n = to;
+    while (n !== from) {
+      n = prev.get(n);
+      if (n === undefined) return [from, to];
+      path.push(n);
+    }
+    path.reverse();
+    return path;
+  }
+
+  function offsetWalkPath(nodePath) {
+    if (nodePath.length < 2) return nodePath.map(pointOf);
+
+    const raw = nodePath.map(pointOf);
+    const out = [];
+
+    for (let i = 0; i < raw.length - 1; i++) {
+      const a = raw[i];
+      const b = raw[i + 1];
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      const e = edgeMap.get(key(nodePath[i], nodePath[i + 1]));
+      const off = (e && e.lanes >= 2) ? 14 : SIDEWALK_OFFSET;
+      const nx = -Math.sin(ang) * off;
+      const ny = Math.cos(ang) * off;
+      const a2 = { x: a.x + nx, y: a.y + ny };
+      const b2 = { x: b.x + nx, y: b.y + ny };
+      out.push(a2, b2);
+    }
+
+    const cleaned = [];
+    for (const pt of out) {
+      const last = cleaned[cleaned.length - 1];
+      if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.05) {
+        cleaned.push(pt);
+      }
+    }
+    return cleaned;
+  }
+
+  function startWalk(person, fromNode, toNode, state) {
+    const nodePath = findWalkPath(fromNode, toNode);
+    const pts = offsetWalkPath(nodePath);
+    const segs = [];
+    let total = 0;
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const d = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y) * M_PER_PX;
+      segs.push(d);
+      total += d;
+    }
+
+    person.walk = { pts, segs, total, dist: 0 };
+    person.state = state;
+    person.x = pts[0].x;
+    person.y = pts[0].y;
+  }
+
+  function updateWalk(person, dt) {
+    const w = person.walk;
+    if (!w || w.pts.length === 0) return true;
+
+    if (w.total === 0) {
+      const last = w.pts[w.pts.length - 1];
+      person.x = last.x;
+      person.y = last.y;
+      return true;
+    }
+
+    w.dist += WALK_SPEED * dt;
+    if (w.dist >= w.total) {
+      const last = w.pts[w.pts.length - 1];
+      person.x = last.x;
+      person.y = last.y;
+      return true;
+    }
+
+    let d = w.dist;
+    for (let i = 0; i < w.segs.length; i++) {
+      if (d <= w.segs[i]) {
+        const t = w.segs[i] ? d / w.segs[i] : 0;
+        person.x = lerp(w.pts[i].x, w.pts[i + 1].x, t);
+        person.y = lerp(w.pts[i].y, w.pts[i + 1].y, t);
+        return false;
+      }
+      d -= w.segs[i];
+    }
+
+    return false;
+  }
+
+  // ---------- 个体 ----------
+  function depart(person, leg) {
+    person.leg = leg;
+    person.origin = leg === 'morning' ? person.home : person.work;
+    person.destination = leg === 'morning' ? person.work : person.home;
+    person.arrivedTime = null;
+    person.waited = 0;
+
+    if (person.mode === 'car') {
+      if (!createCar(person)) {
+        person.departTime = null;
+        person.nextCarTry = simTime + 0.4 + Math.random() * 0.6;
+        return;
+      }
+      person.departTime = simTime;
+      if (leg === 'morning') morningDeparted++;
+      else eveningDeparted++;
+      person.state = 'driving';
+      return;
+    }
+
+    person.departTime = simTime;
+    if (leg === 'morning') morningDeparted++;
+    else eveningDeparted++;
+
+    person.originStation = nearestStation(person.origin);
+    person.destStation = nearestStation(person.destination);
+
+    if (person.originStation === person.destStation) {
+      startWalk(person, person.origin, person.destination, 'walking_to_dest');
+    } else {
+      startWalk(
+        person,
+        person.origin,
+        stationNodes[person.originStation],
+        'walking_to_station'
+      );
+    }
+  }
+
+  function finishLeg(person) {
+    if (person.leg === 'morning') {
+      person.phase = 'at_work';
+      person.state = 'at_work';
+      person.morningArrived = simTime;
+      person.returnAt = Math.max(person.eveningBase, simTime + 10);
+      morningDone++;
+    } else {
+      person.phase = 'done';
+      person.state = 'done';
+      person.eveningArrived = simTime;
+      eveningDone++;
+    }
+
+    person.arrivedTime = simTime;
+    if (person.mode === 'car') carLegs++;
+    else metroLegs++;
+  }
+
+  function updatePeople(dt) {
+    for (const p of people) {
+      if (p.state === 'home' && simTime >= p.morningDepart && simTime >= p.nextCarTry) {
+        depart(p, 'morning');
+      }
+
+      if (p.state === 'at_work' && simTime >= p.returnAt && simTime >= p.nextCarTry) {
+        depart(p, 'evening');
+      }
+
+      if (p.state === 'walking_to_station' || p.state === 'walking_to_dest') {
+        const done = updateWalk(p, dt);
+        if (done) {
+          if (p.state === 'walking_to_station') {
+            p.state = 'waiting';
+            p.waitStart = simTime;
+            stationQueues[p.originStation].push(p);
+          } else {
+            finishLeg(p);
+          }
+        }
+      }
+
+      if (p.state === 'waiting') {
+        p.waited += dt;
+      }
+    }
+  }
+
+  // ---------- 汽车 ----------
+  function createCar(person) {
+    const route = findRoute(person.origin, person.destination, 'congestion');
+    if (!route || route.nodes.length < 2) return false;
+
+    const firstEdge = edgeMap.get(key(route.nodes[0], route.nodes[1]));
+    if (!firstEdge) return false;
+
+    // 起点已经挤满时先不生成，等下一帧再试
+    if (firstEdge.cars.some(c => c.s < ENTRY_CLEARANCE + CAR_LENGTH + 8)) {
+      return false;
+    }
+
+    const car = {
+      id: nextCarId++,
+      personId: person.id,
+      edge: firstEdge.id,
+      s: 0,
+      v: Math.min(6, firstEdge.speed),
+      route: route.nodes,
+      routeIndex: 1,
+      destination: person.destination,
+      leg: person.leg,
+      spawnTime: simTime,
+      stuckTime: 0,
+      yieldNode: null,
+      yieldTimer: 0,
+      length: CAR_LENGTH,
+      color: '#fbbf24'
+    };
+
+    firstEdge.cars.push(car);
+    cars.push(car);
+    person.carId = car.id;
+    return true;
+  }
+
+  function peekNextEdge(car, edge) {
+    let nextNode;
+    if (car.route[0] === edge.to) nextNode = car.route[1];
+    else nextNode = car.route[car.routeIndex + 1];
+    return nextNode !== undefined ? edgeMap.get(key(edge.to, nextNode)) : null;
+  }
+
+  function updateCar(car, dt) {
+    if (car.turn) {
+      updateTurn(car, dt);
+      return;
+    }
+
+    if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) {
+      arriveCar(car);
+      return;
+    }
+
+    if (car.v < 0.15) car.stuckTime += dt;
+    else car.stuckTime = 0;
+
+    if (car.stuckTime > 60) {
+      arriveCar(car);
+      return;
+    }
+
+    const edge = edges[car.edge];
+    if (car.s >= edge.length - 0.2) {
+      handleCarNode(car);
+      return;
+    }
+
+    let gap = Infinity;
+    let leadV = 0;
+    for (const other of edge.cars) {
+      if (other === car) continue;
+      if (other.s > car.s) {
+        const g = other.s - car.s - other.length;
+        if (g < gap) {
+          gap = g;
+          leadV = other.v;
+        }
+      }
+    }
+
+    const stopLine = edge.length - STOP_SETBACK;
+    const green = isGreen(edge.to, edge.axis);
+    const approaching = car.s < stopLine - 0.1;
+    const nodeBlocked = nodeBusy[edge.to] !== null;
+
+    let entryBlocked = false;
+    if (green && !nodeBlocked && car.s > stopLine - 50) {
+      const ne = peekNextEdge(car, edge);
+      if (ne && ne.cars.some(c => c.s < ENTRY_CLEARANCE + CAR_LENGTH + 8)) {
+        entryBlocked = true;
+      }
+    }
+
+    let stopSignHold = false;
+    const targetNode = nodes[edge.to];
+    if (!targetNode.signalized && car.s > stopLine - car.length - 2) {
+      if (car.yieldNode !== edge.to) {
+        car.yieldNode = edge.to;
+        car.yieldTimer = 1.2;
+      }
+      if (car.yieldTimer > 0) {
+        car.yieldTimer = Math.max(0, car.yieldTimer - dt);
+        stopSignHold = true;
+      }
+    }
+
+    const mustStop = !green || nodeBlocked || entryBlocked || stopSignHold;
+
+    if ((nodeBlocked || stopSignHold) && car.s > stopLine - car.length) {
+      car.s = stopLine - car.length;
+      car.v = 0;
+      return;
+    }
+
+    if (mustStop && approaching) {
+      const g = stopLine - car.s - car.length;
+      if (g < gap) {
+        gap = Math.max(0.1, g);
+        leadV = 0;
+      }
+    }
+
+    const v0 = edge.speed;
+    const sStar = CAR_GAP + Math.max(
+      0,
+      car.v * 1.2 + car.v * (car.v - leadV) / (2 * Math.sqrt(2 * 3))
+    );
+    let acc = 2 * (
+      1 -
+      Math.pow(car.v / v0, 4) -
+      Math.pow(sStar / Math.max(gap, 0.1), 2)
+    );
+    acc = Math.max(-6, Math.min(2, acc));
+
+    car.v = Math.max(0, car.v + acc * dt);
+    car.s += car.v * dt;
+
+    if (mustStop && approaching && car.s > stopLine - car.length) {
+      car.s = stopLine - car.length;
+      car.v = 0;
+    }
+
+    if (car.s >= edge.length - 0.2) handleCarNode(car);
+  }
+
+  function holdAtStop(car, edge) {
+    const holdS = edge.length - STOP_SETBACK - CAR_LENGTH;
+    car.s = Math.min(car.s, holdS);
+    car.v = 0;
+  }
+
+  function canReserveNode(nodeIndex, car) {
+    for (const e of incomingEdges.get(nodeIndex)) {
+      for (const c of e.cars) {
+        if (c !== car && c.s > e.length - STOP_SETBACK) return false;
+      }
+    }
+    return true;
+  }
+
+  function handleCarNode(car) {
+    const edge = edges[car.edge];
+    const atNode = edge.to;
+
+    if (atNode === car.destination) {
+      arriveCar(car);
+      return;
+    }
+
+    if (!isGreen(atNode, edge.axis)) {
+      holdAtStop(car, edge);
+      return;
+    }
+
+    if (nodeBusy[atNode] !== null) {
+      holdAtStop(car, edge);
+      return;
+    }
+
+    let remaining = null;
+    const r = findRouteFromEdge(edge, car.destination, 'congestion');
+    if (r && r.nodes.length >= 2) remaining = r.nodes;
+
+    if (!remaining) {
+      const idx = car.route.indexOf(atNode, Math.max(0, car.routeIndex - 1));
+      if (idx >= 0) remaining = car.route.slice(idx);
+    }
+
+    if (!remaining || remaining.length < 2) {
+      arriveCar(car);
+      return;
+    }
+
+    const nextNode = remaining[1];
+    const nextEdge = edgeMap.get(key(atNode, nextNode));
+    if (!nextEdge) {
+      holdAtStop(car, edge);
+      return;
+    }
+
+    // 下一段入口没有车才允许进入；配合 nodeBusy 保证路口一次一辆
+    if (nextEdge.cars.some(c => c.s < ENTRY_CLEARANCE + CAR_LENGTH + 8)) {
+      holdAtStop(car, edge);
+      return;
+    }
+
+    if (!canReserveNode(atNode, car)) {
+      holdAtStop(car, edge);
+      return;
+    }
+
+    startTurn(car, edge, nextEdge, atNode, remaining);
+  }
+
+  function startTurn(car, fromEdge, toEdge, atNode, remaining) {
+    const node = nodes[atNode];
+    const a = nodes[fromEdge.from];
+    const b = nodes[fromEdge.to];
+    const inAngle = Math.atan2(b.y - a.y, b.x - a.x);
+    const c = nodes[toEdge.to];
+    const outAngle = Math.atan2(c.y - node.y, c.x - node.x);
+
+    const p0 = {
+      x: node.x - Math.cos(inAngle) * TURN_START,
+      y: node.y - Math.sin(inAngle) * TURN_START
+    };
+    const p1 = { x: node.x, y: node.y };
+    const p2 = {
+      x: node.x + Math.cos(outAngle) * TURN_END,
+      y: node.y + Math.sin(outAngle) * TURN_END
+    };
+
+    const idx = fromEdge.cars.indexOf(car);
+    if (idx >= 0) fromEdge.cars.splice(idx, 1);
+
+    nodeBusy[atNode] = car.id;
+    car.route = remaining;
+    car.routeIndex = 1;
+    car.v = Math.min(car.v, toEdge.speed);
+    car.stuckTime = 0;
+    car.turn = {
+      nodeId: atNode,
+      toEdgeId: toEdge.id,
+      t: 0,
+      duration: 0.5 + Math.abs(((outAngle - inAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI) / Math.PI * 0.85,
+      p0, p1, p2
+    };
+  }
+
+  function updateTurn(car, dt) {
+    const turn = car.turn;
+    turn.t += dt / turn.duration;
+
+    if (turn.t >= 1) {
+      finishTurn(car);
+    }
+  }
+
+  function finishTurn(car) {
+    const turn = car.turn;
+    if (!turn) return;
+
+    const edge = edges[turn.toEdgeId];
+    car.edge = edge.id;
+    car.s = ENTRY_CLEARANCE;
+    car.yieldNode = null;
+    car.yieldTimer = 0;
+    car.turn = null;
+    edge.cars.push(car);
+
+    if (nodeBusy[turn.nodeId] === car.id) nodeBusy[turn.nodeId] = null;
+  }
+
+  function bezierPoint(p0, p1, p2, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+      y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y
+    };
+  }
+
+  function bezierAngle(p0, p1, p2, t) {
+    const dx = 2 * (1 - t) * (p1.x - p0.x) + 2 * t * (p2.x - p1.x);
+    const dy = 2 * (1 - t) * (p1.y - p0.y) + 2 * t * (p2.y - p1.y);
+    return Math.atan2(dy, dx);
+  }
+
+  function arriveCar(car) {
+    const edge = edges[car.edge];
+    const i = edge.cars.indexOf(car);
+    if (i >= 0) edge.cars.splice(i, 1);
+    const j = cars.indexOf(car);
+    if (j >= 0) cars.splice(j, 1);
+
+    const person = people[car.personId - 1];
+    if (person) {
+      person.carId = null;
+      finishLeg(person);
+    }
+  }
+
+  // ---------- 地铁 ----------
+  function updateTrains(dt) {
+    for (const t of trains) {
+      if (t.state === 'dwelling') {
+        t.dwell -= dt;
+        if (t.dwell <= 0) {
+          if (t.dir > 0) {
+            if (t.nextStation >= stationPositions.length - 1) {
+              t.dir = -1;
+              t.nextStation = stationPositions.length - 2;
+            } else {
+              t.nextStation++;
+            }
+          } else {
+            if (t.nextStation <= 0) {
+              t.dir = 1;
+              t.nextStation = 1;
+            } else {
+              t.nextStation--;
+            }
+          }
+          t.state = 'moving';
+        }
+        continue;
+      }
+
+      const target = stationPositions[t.nextStation];
+      t.pos += t.dir * METRO_SPEED * dt;
+
+      if ((t.dir > 0 && t.pos >= target) || (t.dir < 0 && t.pos <= target)) {
+        t.pos = target;
+        t.state = 'dwelling';
+        t.dwell = METRO_DWELL;
+        trainStop(t, t.nextStation);
+      }
+
+      t.pos = clamp(t.pos, 0, lineLength);
+    }
+  }
+
+  function trainStop(train, stationIndex) {
+    // 下车
+    const remain = [];
+    for (const pid of train.load) {
+      const p = people[pid - 1];
+      if (!p) continue;
+      if (p.destStation === stationIndex) {
+        p.state = 'walking_to_dest';
+        p.trainId = null;
+        startWalk(
+          p,
+          stationNodes[stationIndex],
+          p.destination,
+          'walking_to_dest'
+        );
+      } else {
+        remain.push(pid);
+      }
+    }
+    train.load = remain;
+
+    // 上车：终点站允许朝唯一可行方向上车；中间站按列车方向
+    const queue = stationQueues[stationIndex];
+    const endpoint = stationIndex === 0 || stationIndex === stationPositions.length - 1;
+    let i = 0;
+
+    while (i < queue.length && train.load.length < METRO_CAPACITY) {
+      const p = queue[i];
+      let ahead;
+      if (endpoint) {
+        ahead = stationIndex === 0 ? p.destStation > 0 : p.destStation < stationPositions.length - 1;
+      } else {
+        ahead = train.dir > 0 ? p.destStation > stationIndex : p.destStation < stationIndex;
+      }
+
+      if (ahead) {
+        queue.splice(i, 1);
+        p.state = 'on_train';
+        p.trainId = train.id;
+        p.waited = simTime - (p.waitStart || simTime);
+        train.load.push(p.id);
+      } else {
+        i++;
+      }
+    }
+  }
+
+  // ---------- 信号 ----------
+  function updateSignals(dt) {
+    for (const n of nodes) {
+      if (!n.signalized) continue;
+      n.timer += dt;
+      const dur = (n.phase % 2 === 0) ? GREEN : ALL_RED;
+      if (n.timer >= dur) {
+        n.timer = 0;
+        n.phase = (n.phase + 1) % 4;
+      }
+    }
+  }
+
+  function isGreen(nodeIndex, axis) {
+    if (nodeIndex >= GRID_COUNT) return true;
+    const n = nodes[nodeIndex];
+    if (!n.signalized) return true;
+    if (axis === 'h') return n.phase === 2;
+    return n.phase === 0;
+  }
+
+  function resolveEdgeSpacing(edge) {
+    if (edge.cars.length < 2) return;
+    const list = edge.cars.slice().sort((a, b) => b.s - a.s);
+    for (let i = 1; i < list.length; i++) {
+      const leader = list[i - 1];
+      const car = list[i];
+      const minCenter = (leader.length + car.length) / 2 + 6;
+      const maxS = leader.s - minCenter;
+      if (car.s > maxS) {
+        car.s = Math.max(0, maxS);
+        car.v = Math.min(car.v, leader.v);
+      }
+    }
+  }
+
+  // ---------- 主循环 ----------
+  function update(dt) {
+    simTime += dt;
+
+    let dayGuard = 0;
+    while (simTime >= dayStart + DAY_LENGTH && dayGuard++ < 5) {
+      // 如果晚高峰还有人在路上，给最多 120 秒“加班”时间再翻日
+      if (eveningDone < POPULATION && simTime < dayStart + DAY_LENGTH + 120) break;
+      startNewDay();
+    }
+
+    updateSignals(dt);
+    updatePeople(dt);
+    updateTrains(dt);
+
+    for (const car of [...cars]) updateCar(car, dt);
+    for (const e of edges) resolveEdgeSpacing(e);
+
+    updateHUD();
+  }
+
+  // ---------- 绘制工具 ----------
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function carPos(car) {
+    if (car.turn) {
+      const raw = clamp(car.turn.t, 0, 1);
+      const t = raw * raw * (3 - 2 * raw);
+      const pos = bezierPoint(car.turn.p0, car.turn.p1, car.turn.p2, t);
+      const angle = bezierAngle(car.turn.p0, car.turn.p1, car.turn.p2, t);
+      const off = 4;
+      return {
+        x: pos.x + Math.cos(angle + Math.PI / 2) * off,
+        y: pos.y + Math.sin(angle + Math.PI / 2) * off,
+        angle
+      };
+    }
+
+    const e = edges[car.edge];
+    const a = nodes[e.from];
+    const b = nodes[e.to];
+    const t = clamp(car.s / e.length, 0, 1);
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    const off = 4;
+    return {
+      x: a.x + (b.x - a.x) * t + Math.cos(angle + Math.PI / 2) * off,
+      y: a.y + (b.y - a.y) * t + Math.sin(angle + Math.PI / 2) * off,
+      angle
+    };
+  }
+
+  function personPosition(person) {
+    if (person.state === 'driving' && person.carId) {
+      const car = cars.find(c => c.id === person.carId);
+      if (car) return carPos(car);
+    }
+    if (person.state === 'on_train') {
+      const train = trains.find(t => t.id === person.trainId);
+      if (train) {
+        const x0 = nodes[stationNodes[0]].x;
+        const x1 = nodes[stationNodes[stationNodes.length - 1]].x;
+        return { x: x0 + (train.pos / lineLength) * (x1 - x0), y: lineY };
+      }
+    }
+    if (person.state === 'waiting') {
+      return stationPoint(person.originStation);
+    }
+    if (person.state === 'at_work') return pointOf(person.work);
+    if (person.state === 'home' || person.state === 'done') return pointOf(person.home);
+    return { x: person.x, y: person.y };
+  }
+
+  // ---------- 昼夜 ----------
+  function timeOfDay() {
+    return ((simTime - dayStart) / DAY_LENGTH + 0.25) % 1;
+  }
+
+  function daylightAmount() {
+    const sun = Math.sin((timeOfDay() - 0.25) * Math.PI * 2);
+    return clamp((sun + 0.2) / 1.15, 0, 1);
+  }
+
+  function isNight() {
+    return daylightAmount() < 0.36;
+  }
+
+  function clockText() {
+    const total = Math.floor(timeOfDay() * 24 * 60) % 1440;
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  }
+
+  const stars = Array.from({ length: 70 }, () => ({
+    x: Math.random(),
+    y: Math.random() * 0.55,
+    r: 0.6 + Math.random() * 1.4,
+    p: Math.random() * Math.PI * 2
+  }));
+
+  function drawSky() {
+    const day = daylightAmount();
+    const night = 1 - day;
+    const sun = Math.sin((timeOfDay() - 0.25) * Math.PI * 2);
+    const twilight = clamp(1 - Math.abs(sun) / 0.3, 0, 1);
+
+    const top = [
+      Math.round(lerp(3, 10, day)),
+      Math.round(lerp(7, 26, day)),
+      Math.round(lerp(18, 47, day))
+    ];
+    const bottom = [
+      Math.round(lerp(2, 8, day)),
+      Math.round(lerp(4, 17, day)),
+      Math.round(lerp(10, 31, day))
+    ];
+
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, `rgb(${top[0]},${top[1]},${top[2]})`);
+    g.addColorStop(1, `rgb(${bottom[0]},${bottom[1]},${bottom[2]})`);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    if (night > 0.15) {
+      ctx.fillStyle = `rgba(226,232,240,${0.65 * night})`;
+      for (const s of stars) {
+        const tw = 0.6 + 0.4 * Math.sin(simTime * 0.8 + s.p);
+        ctx.globalAlpha = 0.25 + 0.55 * night * tw;
+        ctx.beginPath();
+        ctx.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    if (twilight > 0.02) {
+      const tg = ctx.createLinearGradient(0, H * 0.38, 0, H);
+      tg.addColorStop(0, 'rgba(251,146,60,0)');
+      tg.addColorStop(1, `rgba(251,146,60,${0.14 * twilight})`);
+      ctx.fillStyle = tg;
+      ctx.fillRect(0, H * 0.38, W, H * 0.62);
+    }
+
+    const cx = W * 0.82;
+    const cy = H * 0.17;
+
+    if (day > 0.2) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(251,191,36,.9)';
+      ctx.shadowBlur = 28;
+      ctx.fillStyle = `rgba(251,191,36,${0.9 * day})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (night > 0.35) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(226,232,240,.7)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = `rgba(226,232,240,${0.8 * night})`;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawStreetlights() {
+    if (!isNight()) return;
+    for (const n of nodes) {
+      if (n.express) continue;
+      ctx.fillStyle = 'rgba(251,191,36,.35)';
+      ctx.shadowColor = 'rgba(251,191,36,.8)';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y - 14, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  // ---------- 绘制 ----------
+  function drawZones() {
+    const left0 = nodes[nodeId(0, 1)];
+    const left1 = nodes[nodeId(1, 4)];
+    const right0 = nodes[nodeId(3, 1)];
+    const right1 = nodes[nodeId(4, 4)];
+
+    const pad = SPACING * 0.55;
+
+    ctx.fillStyle = 'rgba(52,211,153,.055)';
+    ctx.fillRect(left0.x - pad, left0.y - pad, left1.x - left0.x + pad * 2, left1.y - left0.y + pad * 2);
+    ctx.fillStyle = 'rgba(251,191,36,.055)';
+    ctx.fillRect(right0.x - pad, right0.y - pad, right1.x - right0.x + pad * 2, right1.y - right0.y + pad * 2);
+
+    ctx.font = '600 11px ui-monospace, monospace';
+    ctx.fillStyle = 'rgba(52,211,153,.75)';
+    ctx.fillText('居住区', left0.x - 18, left0.y - pad - 8);
+    ctx.fillStyle = 'rgba(251,191,36,.8)';
+    ctx.fillText('工作区', right1.x - 36, right0.y - pad - 8);
+  }
+
+  function drawRoads() {
+    ctx.lineCap = 'round';
+    for (const e of edges) {
+      if (e.roadClass === 'expressway' || e.roadClass === 'ramp') continue;
+      if (e.from > e.to) continue;
+
+      const a = nodes[e.from];
+      const b = nodes[e.to];
+      const arterial = e.roadClass === 'arterial';
+      const width = arterial ? 26 : 18;
+
+      ctx.strokeStyle = '#1b2433';
+      ctx.lineWidth = width + 4;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = arterial ? '#3a4c63' : '#2b3748';
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(226,232,240,.35)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash(arterial ? [9, 9] : [6, 8]);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (arterial) {
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        const nx = -Math.sin(ang) * width * 0.28;
+        const ny = Math.cos(ang) * width * 0.28;
+        ctx.strokeStyle = 'rgba(226,232,240,.16)';
+        ctx.lineWidth = 1;
+        for (const sgn of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(a.x + nx * sgn, a.y + ny * sgn);
+          ctx.lineTo(b.x + nx * sgn, b.y + ny * sgn);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  function drawExpressway() {
+    ctx.lineCap = 'round';
+
+    for (const e of edges) {
+      if (e.roadClass !== 'expressway' && e.roadClass !== 'ramp') continue;
+      if (e.from > e.to) continue;
+
+      const a = nodes[e.from];
+      const b = nodes[e.to];
+      const express = e.roadClass === 'expressway';
+      const width = express ? 34 : 16;
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      const nx = -Math.sin(ang);
+      const ny = Math.cos(ang);
+
+      // 高架投影
+      ctx.strokeStyle = 'rgba(0,0,0,.32)';
+      ctx.lineWidth = width + 8;
+      ctx.beginPath();
+      ctx.moveTo(a.x + 4, a.y + 4);
+      ctx.lineTo(b.x + 4, b.y + 4);
+      ctx.stroke();
+
+      // 桥面
+      ctx.strokeStyle = '#151d2a';
+      ctx.lineWidth = width + 4;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = express ? '#465a74' : '#34475e';
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      // 护栏
+      ctx.strokeStyle = express ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)';
+      ctx.lineWidth = 1.4;
+      for (const sgn of [-1, 1]) {
+        const off = sgn * (width / 2 - 2);
+        ctx.beginPath();
+        ctx.moveTo(a.x + nx * off, a.y + ny * off);
+        ctx.lineTo(b.x + nx * off, b.y + ny * off);
+        ctx.stroke();
+      }
+
+      // 车道线
+      if (express) {
+        ctx.strokeStyle = 'rgba(226,232,240,.5)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([10, 10]);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // 高架桥墩
+    for (const e of edges) {
+      if (e.roadClass !== 'expressway' || e.from > e.to) continue;
+      const a = nodes[e.from];
+      const b = nodes[e.to];
+      for (const t of [0.33, 0.66]) {
+        const x = a.x + (b.x - a.x) * t;
+        const y = a.y + (b.y - a.y) * t;
+        ctx.fillStyle = '#0e1624';
+        ctx.fillRect(x - 2, y + 19, 4, 11);
+        ctx.fillStyle = 'rgba(148,163,184,.18)';
+        ctx.fillRect(x - 2, y + 19, 1, 11);
+      }
+    }
+
+    // 互通节点
+    for (let i = 0; i < EXPRESS_NODES.length; i++) {
+      const n = nodes[GRID_COUNT + i];
+      ctx.fillStyle = '#111a28';
+      ctx.strokeStyle = '#5b708c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 快速路标识
+    const top = nodes[GRID_COUNT + 1];
+    ctx.fillStyle = 'rgba(226,232,240,.72)';
+    ctx.font = '7px ui-monospace, monospace';
+    ctx.fillText('EXPWY', top.x - 16, top.y + 2);
+    ctx.fillStyle = 'rgba(226,232,240,.55)';
+    ctx.font = '7px system-ui, sans-serif';
+    ctx.fillText('快速路', top.x - 10, top.y + 12);
+  }
+
+  function drawMetroLine() {
+    const a = nodes[stationNodes[0]];
+    const b = nodes[stationNodes[stationNodes.length - 1]];
+
+    ctx.strokeStyle = 'rgba(56,189,248,.22)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(a.x, lineY);
+    ctx.lineTo(b.x, lineY);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(a.x, lineY);
+    ctx.lineTo(b.x, lineY);
+    ctx.stroke();
+
+    for (let i = 0; i < stationNodes.length; i++) {
+      const n = nodes[stationNodes[i]];
+      ctx.fillStyle = '#0b1220';
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(n.x, lineY, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '8px ui-monospace, monospace';
+      ctx.fillText('S' + i, n.x - 6, lineY + 18);
+    }
+  }
+
+  function drawIntersections() {
+    for (const n of nodes) {
+      if (n.express) continue;
+      ctx.fillStyle = '#111a28';
+      ctx.strokeStyle = '#4b5d75';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  function drawCrosswalks() {
+    ctx.strokeStyle = 'rgba(226,232,240,.42)';
+    ctx.lineWidth = 1.1;
+
+    for (const n of nodes) {
+      if (n.express || !n.signalized) continue;
+      const r = 11;
+
+      for (let side = 0; side < 4; side++) {
+        for (let k = -2; k <= 2; k++) {
+          let x1, y1, x2, y2;
+          if (side < 2) {
+            const y = n.y + (side === 0 ? -r : r);
+            const x = n.x + k * 4;
+            x1 = x - 1.4; y1 = y - 2.8;
+            x2 = x + 1.4; y2 = y + 2.8;
+          } else {
+            const x = n.x + (side === 2 ? -r : r);
+            const y = n.y + k * 4;
+            x1 = x - 2.8; y1 = y - 1.4;
+            x2 = x + 2.8; y2 = y + 1.4;
+          }
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  function drawSignals() {
+    for (const n of nodes) {
+      if (n.express) continue;
+
+      if (!n.signalized) {
+        ctx.fillStyle = 'rgba(226,232,240,.75)';
+        ctx.strokeStyle = 'rgba(248,113,113,.8)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.rect(n.x + 6, n.y - 18, 5, 5);
+        ctx.fill();
+        ctx.stroke();
+        continue;
+      }
+
+      const ns = n.phase === 0;
+      const ew = n.phase === 2;
+
+      ctx.shadowBlur = 8;
+      ctx.shadowColor = ns ? 'rgba(52,211,153,.8)' : 'rgba(248,113,113,.55)';
+      ctx.fillStyle = ns ? '#34d399' : '#f87171';
+      ctx.beginPath();
+      ctx.arc(n.x - 9, n.y - 9, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowColor = ew ? 'rgba(52,211,153,.8)' : 'rgba(248,113,113,.55)';
+      ctx.fillStyle = ew ? '#34d399' : '#f87171';
+      ctx.beginPath();
+      ctx.arc(n.x + 9, n.y + 9, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  function drawHomeWorkMarkers() {
+    const homes = new Map();
+    const works = new Map();
+
+    for (const p of people) {
+      homes.set(p.home, (homes.get(p.home) || 0) + 1);
+      works.set(p.work, (works.get(p.work) || 0) + 1);
+    }
+
+    for (const [id, count] of homes) {
+      const n = nodes[id];
+      ctx.fillStyle = 'rgba(52,211,153,.16)';
+      ctx.strokeStyle = 'rgba(52,211,153,.55)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y - 22, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#34d399';
+      ctx.font = '8px ui-monospace, monospace';
+      ctx.fillText(count, n.x - 3, n.y - 19);
+    }
+
+    for (const [id, count] of works) {
+      const n = nodes[id];
+      ctx.fillStyle = 'rgba(251,191,36,.16)';
+      ctx.strokeStyle = 'rgba(251,191,36,.55)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(n.x + 22, n.y, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '8px ui-monospace, monospace';
+      ctx.fillText(count, n.x + 19, n.y + 3);
+    }
+  }
+
+  function drawPeople() {
+    for (const p of people) {
+      if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') {
+        continue;
+      }
+
+      let x = p.x;
+      let y = p.y;
+
+      if (p.state === 'home' || p.state === 'done' || p.state === 'at_work') {
+        const n = nodes[p.state === 'at_work' ? p.work : p.home];
+        const angle = (p.id * 2.399) % (Math.PI * 2);
+        const radius = 14 + (p.id % 3) * 4;
+        x = n.x + Math.cos(angle) * radius;
+        y = n.y + Math.sin(angle) * radius;
+      }
+
+      ctx.fillStyle = p.mode === 'car' ? '#fbbf24' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(x, y, p.state === 'walking_to_station' || p.state === 'walking_to_dest' ? 2.8 : 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawStationQueues() {
+    for (let i = 0; i < stationQueues.length; i++) {
+      const q = stationQueues[i];
+      if (!q.length) continue;
+      const n = nodes[stationNodes[i]];
+
+      ctx.fillStyle = '#7dd3fc';
+      ctx.font = '8px ui-monospace, monospace';
+      ctx.fillText('候车 ' + q.length, n.x - 14, n.y + 28);
+
+      const shown = Math.min(q.length, 10);
+      for (let j = 0; j < shown; j++) {
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(n.x - 14 + j * 3.2, n.y + 34, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawTrains() {
+    const a = nodes[stationNodes[0]];
+    const b = nodes[stationNodes[stationNodes.length - 1]];
+
+    for (const t of trains) {
+      const x = a.x + (t.pos / lineLength) * (b.x - a.x);
+
+      ctx.fillStyle = t.state === 'dwelling' ? '#bae6fd' : '#7dd3fc';
+      ctx.strokeStyle = '#0ea5e9';
+      ctx.lineWidth = 1.5;
+      roundRect(x - 10, lineY - 4, 20, 8, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#e0f2fe';
+      ctx.font = '7px ui-monospace, monospace';
+      ctx.fillText(t.load.length + '/10', x - 7, lineY - 8);
+    }
+  }
+
+  function drawCars() {
+    for (const car of cars) {
+      const p = carPos(car);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.angle);
+
+      if (isNight()) {
+        ctx.fillStyle = 'rgba(255,236,180,.10)';
+        ctx.beginPath();
+        ctx.moveTo(6, 0);
+        ctx.lineTo(36, -12);
+        ctx.lineTo(36, 12);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const selected = selectedPerson && selectedPerson.carId === car.id;
+      if (selected) {
+        ctx.shadowColor = '#fbbf24';
+        ctx.shadowBlur = 14;
+      }
+
+      ctx.fillStyle = car.color;
+      roundRect(-4.5, -2.5, 9, 5, 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(0,0,0,.35)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(255,255,255,.8)';
+      ctx.fillRect(3, -1.5, 1.5, 1.2);
+
+      ctx.restore();
+    }
+  }
+
+  function drawSelected() {
+    if (!selectedPerson) return;
+
+    const p = selectedPerson;
+    const pos = personPosition(p);
+
+    // 当前行程的起终点
+    const fromId = (p.state === 'home' || p.state === 'done') ? p.home : p.origin;
+    const toId = (p.state === 'home' || p.state === 'done') ? p.work : p.destination;
+    const from = nodes[fromId];
+    const to = nodes[toId];
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(226,232,240,.4)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([3, 5]);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 步行路径沿道路
+    if (p.walk && (p.state === 'walking_to_station' || p.state === 'walking_to_dest')) {
+      ctx.strokeStyle = 'rgba(56,189,248,.75)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      p.walk.pts.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(pos.x, pos.y, 11, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function draw() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    drawSky();
+
+    ctx.save();
+    ctx.translate(view.ox, view.oy);
+    ctx.scale(view.scale, view.scale);
+
+    drawZones();
+    drawRoads();
+    drawMetroLine();
+    drawExpressway();
+    drawIntersections();
+    drawCrosswalks();
+    drawSignals();
+    drawStreetlights();
+    drawHomeWorkMarkers();
+    drawPeople();
+    drawStationQueues();
+    drawTrains();
+    drawCars();
+    drawSelected();
+
+    ctx.restore();
+
+    const night = 1 - daylightAmount();
+    if (night > 0.05) {
+      ctx.fillStyle = `rgba(2,6,20,${0.14 * night})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  }
+
+  // ---------- HUD ----------
+  function clockAt(absolute) {
+    const phase = ((absolute - dayStart) / DAY_LENGTH + 0.25) % 1;
+    const total = Math.floor(phase * 24 * 60) % 1440;
+    const h = Math.floor(total / 60);
+    const m = total % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  }
+
+  function updateHUD(force = false) {
+    const now = performance.now();
+    if (!force && now - lastHud < 200) return;
+    lastHud = now;
+
+    let onboard = 0;
+    for (const t of trains) onboard += t.load.length;
+
+    $('statPopulation').textContent = POPULATION;
+    $('statClock').textContent = clockText();
+    $('statCars').textContent = cars.length;
+    $('statMetro').textContent = onboard;
+    $('statDone').textContent = eveningDone;
+    $('statMorning').textContent = `${morningDone}/${POPULATION}`;
+    $('statEvening').textContent = `${eveningDone}/${POPULATION}`;
+    $('dayLabel').textContent = `第 ${dayIndex} 天`;
+
+    for (let i = 0; i < 4; i++) {
+      const value = (trains[i] ? trains[i].load.length : 0) + '/10';
+      const el = $('train' + (i + 1));
+      if (el) el.textContent = value;
+      const strip = $('strip' + (i + 1));
+      if (strip) strip.textContent = value;
+    }
+
+    updateInspector();
+  }
+
+  function stateLabel(p) {
+    switch (p.state) {
+      case 'home': return p.phase === 'morning' ? '在家（早高峰前）' : '在家';
+      case 'at_work': return '在公司（等返程）';
+      case 'walking_to_station': return '步行到站';
+      case 'waiting': return '站台候车';
+      case 'on_train': return '地铁车上';
+      case 'walking_to_dest': return '步行到目的地';
+      case 'driving': return '驾车通勤';
+      case 'done': return '已回家（往返完成）';
+      default: return p.state;
+    }
+  }
+
+  function updateInspector() {
+    const hasSelection = !!selectedPerson;
+    const changed = hasSelection !== hadSelection;
+    hadSelection = hasSelection;
+    document.body.classList.toggle('has-selection', hasSelection);
+
+    if (changed) {
+      resize();
+      draw();
+    }
+
+    const empty = $('inspectorEmpty');
+    const panel = $('personPanel');
+
+    if (!hasSelection) {
+      empty.style.display = 'block';
+      panel.style.display = 'none';
+      return;
+    }
+
+    empty.style.display = 'none';
+    panel.style.display = 'block';
+
+    const p = selectedPerson;
+    const home = nodes[p.home];
+    const work = nodes[p.work];
+
+    $('personTitle').textContent = 'P' + p.id;
+    $('personBadge').textContent = p.mode === 'car' ? '驾车 · 1人/车' : '地铁 · 10人/列';
+    $('personOD').textContent = `(${home.gx},${home.gy}) → (${work.gx},${work.gy})`;
+    $('personMode').textContent = p.mode === 'car'
+      ? '驾车（占用 1 辆车）'
+      : '地铁（占用 1 个座位）';
+
+    let timeText;
+    if (p.state === 'home') {
+      timeText = `计划 ${clockAt(p.morningDepart)} 出门`;
+    } else if (p.state === 'at_work') {
+      timeText = `返程 ${clockAt(p.returnAt)}`;
+    } else if (p.state === 'done') {
+      timeText = `早 ${(p.morningArrived - p.morningDepart).toFixed(0)}s · 晚 ${(p.eveningArrived - p.departTime).toFixed(0)}s`;
+    } else {
+      timeText = `已用 ${(simTime - p.departTime).toFixed(0)} s`;
+    }
+
+    $('personState').textContent = `${stateLabel(p)} · ${timeText}`;
+
+    let detail = '—';
+
+    if (p.state === 'home') {
+      detail = `早高峰 ${clockAt(p.morningDepart)} 出门；晚高峰预计 ${clockAt(p.eveningBase)} 返程。`;
+    } else if (p.state === 'at_work') {
+      detail = `早上 ${clockAt(p.morningArrived)} 到公司；晚高峰 ${clockAt(p.returnAt)} 出发回家。`;
+    } else if (p.state === 'driving') {
+      const car = cars.find(c => c.id === p.carId);
+      if (car) {
+        const edge = edges[car.edge];
+        detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 车辆 #${car.id} · 当前 (${nodes[edge.from].gx},${nodes[edge.from].gy}) → (${nodes[edge.to].gx},${nodes[edge.to].gy}) · ${(car.v * 3.6).toFixed(0)} km/h · 剩余 ${Math.max(0, car.route.length - car.routeIndex - 1)} 段`;
+      } else {
+        detail = '车辆正在进入/离开路网…';
+      }
+    } else if (p.state === 'walking_to_station') {
+      detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 沿道路步行到 S${p.originStation}，进度 ${(p.walk.dist / Math.max(1, p.walk.total) * 100).toFixed(0)}%。`;
+    } else if (p.state === 'waiting') {
+      const q = stationQueues[p.originStation] ? stationQueues[p.originStation].length : 0;
+      detail = `在 S${p.originStation} 候车 ${p.waited.toFixed(0)} s · 当前排队 ${q} 人 · 目的地 S${p.destStation}。`;
+    } else if (p.state === 'on_train') {
+      const train = trains.find(t => t.id === p.trainId);
+      detail = train
+        ? `列车 #${train.id} · 载客 ${train.load.length}/10 · 从 S${p.originStation} 到 S${p.destStation}。`
+        : '列车信息更新中…';
+    } else if (p.state === 'walking_to_dest') {
+      detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 已到 S${p.destStation}，沿道路步行到${p.leg === 'morning' ? '公司' : '家'}，进度 ${(p.walk.dist / Math.max(1, p.walk.total) * 100).toFixed(0)}%。`;
+    } else if (p.state === 'done') {
+      const morning = p.morningArrived - p.morningDepart;
+      const evening = p.eveningArrived - p.departTime;
+      detail = `早高峰 ${morning.toFixed(0)} s · 晚高峰 ${evening.toFixed(0)} s。`;
+    }
+
+    $('personDetailText').textContent = detail;
+  }
+
+  // ---------- 视图 ----------
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = canvas.clientWidth;
+    H = canvas.clientHeight;
+
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+
+    const worldW = (COLS - 1) * SPACING + 2 * MARGIN;
+    const worldH = (ROWS - 1) * SPACING + 2 * MARGIN;
+    const mobile = W < 820;
+    const top = mobile ? (document.body.classList.contains('has-selection') ? 224 : 66) : 86;
+    const controlsTop = $('controls').getBoundingClientRect().top;
+    const stripTop = $('trainStrip').getBoundingClientRect().top;
+    const dockTop = (mobile && stripTop > 0) ? Math.min(controlsTop, stripTop) : controlsTop;
+    const bottom = mobile
+      ? Math.min(H * 0.42, Math.max(120, H - dockTop + 10))
+      : 54;
+    const side = mobile ? 8 : 18;
+
+    const availableH = Math.max(120, H - top - bottom);
+    const scale = Math.max(0.01, Math.min(
+      (W - side * 2) / worldW,
+      availableH / worldH
+    ));
+
+    view.scale = scale;
+    view.ox = (W - worldW * scale) / 2;
+    view.oy = top + (availableH - worldH * scale) / 2;
+  }
+
+  // ---------- 交互 ----------
+  function selectPerson(p) {
+    selectedPerson = p;
+    updateInspector();
+    draw();
+  }
+
+  canvas.addEventListener('pointerdown', (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    const wx = (sx - view.ox) / view.scale;
+    const wy = (sy - view.oy) / view.scale;
+
+    let best = null;
+    let bestD = 18;
+
+    for (const car of cars) {
+      const pos = carPos(car);
+      const d = Math.hypot(pos.x - wx, pos.y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = people[car.personId - 1];
+      }
+    }
+
+    for (const p of people) {
+      if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') continue;
+      let x = p.x;
+      let y = p.y;
+      if (p.state === 'home' || p.state === 'done' || p.state === 'at_work') {
+        const n = nodes[p.state === 'at_work' ? p.work : p.home];
+        const angle = (p.id * 2.399) % (Math.PI * 2);
+        const radius = 14 + (p.id % 3) * 4;
+        x = n.x + Math.cos(angle) * radius;
+        y = n.y + Math.sin(angle) * radius;
+      }
+      const d = Math.hypot(x - wx, y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+
+    selectPerson(best);
+  });
+
+  $('pauseBtn').addEventListener('click', () => {
+    paused = !paused;
+    $('pauseBtn').textContent = paused ? '继续' : '暂停';
+    $('pauseBtn').classList.toggle('primary', !paused);
+  });
+
+  $('resetBtn').addEventListener('click', () => {
+    reset();
+    $('pauseBtn').textContent = '暂停';
+    $('pauseBtn').classList.add('primary');
+  });
+
+  $('lookBtn').addEventListener('click', () => {
+    if (!people.length) return;
+    const active = people.filter(p => p.state !== 'home' && p.state !== 'done');
+    const pool = active.length ? active : people;
+    const current = selectedPerson ? pool.indexOf(selectedPerson) : -1;
+    const next = current >= 0
+      ? pool[(current + 1) % pool.length]
+      : pool[Math.floor(Math.random() * pool.length)];
+    selectPerson(next);
+  });
+
+  $('speedBtn').addEventListener('click', () => {
+    speedMultiplier = speedMultiplier === 1 ? 2 : speedMultiplier === 2 ? 3 : 1;
+    $('speedBtn').textContent = speedMultiplier + '×';
+    $('speedBtn').classList.toggle('primary', speedMultiplier > 1);
+    $('speedBtn').title = `当前 ${speedMultiplier}×，点击切换 1× / 2× / 3×`;
+  });
+
+  $('closeInspector').addEventListener('click', () => {
+    selectPerson(null);
+  });
+
+  window.addEventListener('resize', resize);
+
+  // ---------- 调试 ----------
+  window.__PERSON_LAB__ = {
+    getState: () => ({
+      simTime,
+      dayIndex,
+      speedMultiplier,
+      layout: { view: { scale: view.scale, ox: view.ox, oy: view.oy }, W, H, controlsTop: $('controls').getBoundingClientRect().top, stripTop: $('trainStrip').getBoundingClientRect().top },
+      clock: clockText(),
+      daylight: daylightAmount(),
+      morningDeparted,
+      eveningDeparted,
+      morningDone,
+      eveningDone,
+      carLegs,
+      metroLegs,
+      cars: cars.length,
+      trains: trains.map(t => ({ id: t.id, pos: t.pos, load: t.load.length, state: t.state })),
+      queues: stationQueues.map(q => q.length),
+      people: people.map(p => ({
+        id: p.id,
+        mode: p.mode,
+        home: p.home,
+        work: p.work,
+        state: p.state,
+        phase: p.phase,
+        leg: p.leg,
+        morningDepart: p.morningDepart,
+        eveningBase: p.eveningBase,
+        returnAt: p.returnAt,
+        walk: p.walk ? { segs: p.walk.segs.length, total: p.walk.total, dist: p.walk.dist } : null
+      }))
+    }),
+    selectPerson: (id) => {
+      const p = people.find(x => x.id === id) || null;
+      selectPerson(p);
+      return p ? p.id : null;
+    },
+    getCars: () => cars.map(c => {
+      const p = carPos(c);
+      return {
+        id: c.id,
+        personId: c.personId,
+        edge: c.edge,
+        roadClass: edges[c.edge].roadClass,
+        edgeLength: edges[c.edge].length,
+        s: c.s,
+        v: c.v,
+        turning: !!c.turn,
+        turnNode: c.turn ? c.turn.nodeId : null,
+        x: p.x,
+        y: p.y,
+        angle: p.angle
+      };
+    }),
+    getPerson: (id) => {
+      const p = people.find(x => x.id === id);
+      if (!p) return null;
+      return {
+        id: p.id,
+        state: p.state,
+        leg: p.leg,
+        x: p.x,
+        y: p.y,
+        origin: p.origin,
+        destination: p.destination,
+        walk: p.walk ? {
+          pts: p.walk.pts,
+          segs: p.walk.segs,
+          total: p.walk.total,
+          dist: p.walk.dist
+        } : null
+      };
+    },
+    tick: (seconds = 5, step = 0.1) => {
+      resize();
+      let left = seconds;
+      while (left > 0) {
+        const dt = Math.min(step, left);
+        update(dt);
+        left -= dt;
+      }
+      draw();
+      updateHUD(true);
+      return simTime;
+    },
+    screenOfPerson: (id) => {
+      const p = people.find(x => x.id === id);
+      if (!p) return null;
+      const pos = personPosition(p);
+      return { x: view.ox + pos.x * view.scale, y: view.oy + pos.y * view.scale };
+    }
+  };
+
+  // ---------- 启动 ----------
+  function frame(now) {
+    if (canvas.clientWidth !== W || canvas.clientHeight !== H) {
+      resize();
+    }
+
+    const raw = Math.min(0.05, (now - lastFrame) / 1000);
+    lastFrame = now;
+
+    if (!paused) {
+      const simDt = raw * TIME_SCALE * speedMultiplier;
+      const steps = Math.max(1, Math.ceil(simDt / 0.1));
+      for (let i = 0; i < steps; i++) update(simDt / steps);
+    }
+    draw();
+
+    requestAnimationFrame(frame);
+  }
+
+  $('personDetail').open = window.innerWidth >= 820;
+
+  reset();
+  resize();
+  requestAnimationFrame(frame);
+})();
+
+</script>
+</body>
+</html>

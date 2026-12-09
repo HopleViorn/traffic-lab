@@ -1,0 +1,17 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# logs / temp
+*.log
+*.tmp
+
+# dependencies
+node_modules/
+
+# local preview renders
+preview*.png
+preview*.jpg
