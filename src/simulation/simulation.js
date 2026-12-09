@@ -23,7 +23,7 @@ export function createSimulation({ network: net = createNetwork(), random = Math
   const carsByEdge = edges.map(() => []);
   const carsOnEdge = (id) => carsByEdge[id];
   const router = createRouter(net, random, carsOnEdge);
-  const metroPlanner = createMetroPlanner(net, router);
+  const metroPlanner = createMetroPlanner(net);
   const signals = nodes.map(n => ({ phase: 0, timer: n.signalOffset ?? 0 }));
 
   let people = [];
@@ -128,15 +128,10 @@ function isGreen(nodeIndex, axis) {
     if (onDayChange) onDayChange();
   }
 
-function startWalk(person, fromNode, toNode, state, { fromStation, toStation } = {}) {
-  const nodePath = router.findWalkPath(fromNode, toNode, { requireRoads: true });
-  const pts = router.offsetWalkPath(nodePath);
-  const stationPoint = (id) => {
-    const { x, y } = metro.stationById.get(id);
-    return { x, y };
-  };
-  if (fromStation != null) pts.unshift(stationPoint(fromStation));
-  if (toStation != null) pts.push(stationPoint(toStation));
+function startWalk(person, points, state) {
+  // 步行路径由统一的人行道图给出：从出发路口的街角到目标（车站出口/目的地街角）。
+  const pts = (points && points.length ? points : [{ x: person.x, y: person.y }])
+    .map(p => ({ x: p.x, y: p.y }));
   const segs = [];
   let total = 0;
 
@@ -217,9 +212,9 @@ function depart(person, leg) {
     person.originStation = plan.rides[0]?.from ?? null;
     person.destStation = plan.rides[0]?.to ?? null;
     if (plan.rides.length) {
-      startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_station', { toStation: person.originStation });
+      startWalk(person, plan.accessPath, 'walking_to_station');
     } else {
-      startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_dest');
+      startWalk(person, plan.accessPath, 'walking_to_dest');
     }
   }
 }
@@ -618,7 +613,7 @@ function alightTrain(train, stationId) {
       p.metroRideIndex++;
       queueForTrain(p, true);
     } else {
-      startWalk(p, plan.egressFrom, plan.egressTo, 'walking_to_dest', { fromStation: stationId });
+      startWalk(p, plan.egressPath, 'walking_to_dest');
     }
   }
   train.load = remain;

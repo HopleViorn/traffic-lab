@@ -36,16 +36,31 @@ test('路网几何：5×6 方格 + 3 个快速路互通', () => {
   }
 });
 
-test('步行路径只经过可步行路段', () => {
+test('步行路径只经过可步行路段，且从街角接入而不经过路口中心', () => {
   const sim = makeSim();
-  const edgesByPair = sim.net.edgeMap;
+  const walk = sim.net.walk;
 
   for (const p of sim.people) {
-    const path = sim.router.findWalkPath(p.home, p.work);
-    for (let i = 0; i < path.length - 1; i++) {
-      const edge = edgesByPair.get(sim.net.key(path[i], path[i + 1]));
-      assert.ok(edge, `步行路径缺少路段 ${path[i]} -> ${path[i + 1]}`);
-      assert.equal(edge.walkable, true, '步行路径不应穿过快速路或匝道');
+    const path = walk.pathBetweenNodes(p.home, p.work);
+    assert.ok(path, `P${p.id} 缺少步行路径`);
+    assert.ok(path.points.length >= 2);
+    for (const arcId of path.arcIds) {
+      const arc = walk.arcs[arcId];
+      assert.ok(arc, `步行路径缺少弧 ${arcId}`);
+      if (arc.kind === 'sidewalk') {
+        const edge = sim.net.edges.find(e => e.roadId === arc.roadId);
+        assert.ok(edge, `人行道弧 ${arcId} 不对应真实道路`);
+        assert.equal(edge.walkable, true, '人行道只能建在可步行道路上');
+        assert.notEqual(edge.roadClass, 'expressway');
+        assert.notEqual(edge.roadClass, 'ramp');
+      }
+    }
+    for (const pt of path.points) {
+      for (const node of sim.net.nodes) {
+        if (node.express) continue;
+        assert.ok(Math.hypot(pt.x - node.x, pt.y - node.y) > 4,
+          `步行路径不能插入路口 ${node.id} 的中心点`);
+      }
     }
   }
 });

@@ -1,10 +1,8 @@
-import { M_PER_PX, MAX_SPEED, SIDEWALK_OFFSET } from './constants.js';
+import { M_PER_PX, MAX_SPEED } from './constants.js';
 
 // 寻路只读路网；拥堵信息由当前仿真实例提供。
 export function createRouter(net, random = Math.random, carsOnEdge = () => []) {
-  const { nodes, edges, edgeMap, outgoing } = net;
-  const pointOf = net.pointOf;
-  const key = net.key;
+  const { nodes, edges, outgoing } = net;
 
 function heuristic(nodeA, dest) {
   const a = nodes[nodeA];
@@ -118,74 +116,5 @@ function findRouteFromEdge(startEdge, dest, mode) {
   return { nodes: nodesPath, edges: list, freeFlow };
 }
 
-// ---------- 步行（沿道路） ----------
-function findWalkPath(from, to, { requireRoads = false } = {}) {
-  if (from === to) return [from];
-  const fallback = requireRoads ? null : [from, to];
-
-  const dist = new Map();
-  const prev = new Map();
-  const open = [{ node: from, d: 0 }];
-  dist.set(from, 0);
-
-  while (open.length) {
-    open.sort((a, b) => a.d - b.d);
-    const cur = open.shift();
-    if (cur.d > (dist.get(cur.node) ?? Infinity)) continue;
-    if (cur.node === to) break;
-
-    for (const e of outgoing.get(cur.node)) {
-      if (!e.walkable) continue;
-      const nd = cur.d + e.length;
-      if (nd < (dist.get(e.to) ?? Infinity)) {
-        dist.set(e.to, nd);
-        prev.set(e.to, cur.node);
-        open.push({ node: e.to, d: nd });
-      }
-    }
-  }
-
-  if (!dist.has(to)) return fallback;
-
-  const path = [to];
-  let n = to;
-  while (n !== from) {
-    n = prev.get(n);
-    if (n === undefined) return fallback;
-    path.push(n);
-  }
-  path.reverse();
-  return path;
-}
-
-function offsetWalkPath(nodePath) {
-  if (nodePath.length < 2) return nodePath.map(pointOf);
-
-  const raw = nodePath.map(pointOf);
-  const out = [];
-
-  for (let i = 0; i < raw.length - 1; i++) {
-    const a = raw[i];
-    const b = raw[i + 1];
-    const ang = Math.atan2(b.y - a.y, b.x - a.x);
-    const e = edgeMap.get(key(nodePath[i], nodePath[i + 1]));
-    const off = (e && e.lanes >= 2) ? 14 : SIDEWALK_OFFSET;
-    const nx = -Math.sin(ang) * off;
-    const ny = Math.cos(ang) * off;
-    const a2 = { x: a.x + nx, y: a.y + ny };
-    const b2 = { x: b.x + nx, y: b.y + ny };
-    out.push(a2, b2);
-  }
-
-  const cleaned = [];
-  for (const pt of out) {
-    const last = cleaned[cleaned.length - 1];
-    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 0.05) {
-      cleaned.push(pt);
-    }
-  }
-  return cleaned;
-}
-
-  return { findRoute, findRouteFromEdge, findWalkPath, offsetWalkPath };
+  return { findRoute, findRouteFromEdge };
 }

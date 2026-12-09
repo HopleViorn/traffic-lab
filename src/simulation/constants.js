@@ -28,7 +28,6 @@ export const STATION_COLS = [0, 2, 4];
 export const LINE_ROW = 3;
 export const DAY_LENGTH = 600;
 export const WALK_SPEED = 7;
-export const SIDEWALK_OFFSET = 10;
 // 车身尺寸的唯一真源是画面尺寸（像素），米制只由 M_PER_PX 换算出来。
 // 以前画面固定画 9px、模型却只有 8m（≈5.1px），排队时间距 9.6m（≈6.1px）小于车身，
 // 于是所有队列看上去都是后车压在前车上——这就是“汽车互相重叠”的根源。

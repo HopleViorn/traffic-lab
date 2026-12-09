@@ -1,4 +1,5 @@
 import { buildEditedNetwork, createNetworkEditor } from '../simulation/network-editor.js';
+import { buildArmRects, draftStationExits, draftStationExitsForStations } from '../simulation/walk.js';
 import { draftBounds, editorStationPoint, metroTrackGeometry } from '../render/editor-overlay.js';
 
 const HINTS = {
@@ -155,8 +156,11 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     const bounds = draftBounds(nodes.values());
     if (drag?.point) nodes.set(drag.id, { ...nodes.get(drag.id), ...drag.point });
     const pickStation = pick?.kind === 'move' ? draft.stations.find(s => s.id === pick.stationId) : null;
+    // 出口只在草稿发布时算一次，和运行图的街角几何共用同一套算法。
+    const stationExits = draftStationExitsForStations(nodes, draft.roads, draft.stations);
     scene.setEditorPreview({
       nodes, bounds, roads: draft.roads, stations: draft.stations, lines: draft.lines, linkFrom,
+      stationExits,
       pickNodes: new Set(pick && tool === 'station' ? nodeCandidates(draft, pickStation).map(n => n.id) : []),
       homes: new Set(draft.homeColumns.flat()), works: new Set(draft.workColumns.flat()), tool,
       nodeId: selected?.kind === 'node' ? selected.id : null,
@@ -643,11 +647,17 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     return best;
   }
 
-  function hitStation({ nodes, stations }, sx, sy, radius) {
+  function hitStation({ nodes, stations, roads }, sx, sy, radius) {
     const byId = new Map(nodes.map(n => [n.id, n]));
+    const rects = buildArmRects(nodes, roads);
     const points = stations.flatMap(station => {
       const node = byId.get(station.nodeId);
-      return node ? [{ ...station, ...editorStationPoint(node) }] : [];
+      if (!node) return [];
+      // 站厅锚点保持原有点选习惯；街角出口也能直接命中同一个车站。
+      return [
+        { ...station, ...editorStationPoint(node) },
+        ...draftStationExits(nodes, roads, station, rects).map(exit => ({ ...station, ...exit }))
+      ];
     });
     return hitNode(points, sx, sy, radius);
   }

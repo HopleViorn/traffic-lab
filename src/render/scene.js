@@ -399,10 +399,12 @@ function drawMetro() {
   const k = uiScale();
   ctx.save();
   ctx.lineCap = 'round';
-  ctx.setLineDash([2, 3]);
+  // 站厅锚点只连接真实街角出口：地下通道用低透明度虚线，和地面步行路径区分。
+  ctx.setLineDash([1.2, 3.2]);
   for (const s of metro.stations) {
-    const n = nodes[s.nodeId];
-    strokeSeg(n.x, n.y, s.x, s.y, 1.2, 'rgba(148,163,184,.42)');
+    for (const exit of s.exits || []) {
+      strokeSeg(exit.x, exit.y, s.x, s.y, 0.7, 'rgba(148,163,184,.16)');
+    }
   }
   ctx.setLineDash([]);
   ctx.globalAlpha = 0.22;
@@ -433,6 +435,17 @@ function drawMetro() {
     ctx.strokeText(station.name, x, y + 18 * k);
     ctx.fillStyle = color;
     ctx.fillText(station.name, x, y + 18 * k);
+
+    // 街角出入口：与步行图共用坐标；站厅锚点只作为轨道几何。
+    for (const exit of station.exits || []) {
+      ctx.beginPath();
+      ctx.arc(exit.x, exit.y, 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#0b1220';
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
   }
   ctx.restore();
 }
@@ -532,39 +545,49 @@ function drawIntersections() {
   }
 }
 
+// 人行道：直接从步行图取两侧纵向边和街角边，保证渲染与通行几何一致。
+function drawWalkways() {
+  const walk = net.walk;
+  if (!walk) return;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const arc of walk.arcs) {
+    if (arc.kind !== 'sidewalk' && arc.kind !== 'corner') continue;
+    if (arc.from > arc.to) continue;
+    const a = walk.nodes[arc.from];
+    const b = walk.nodes[arc.to];
+    if (Math.hypot(a.x - b.x, a.y - b.y) < 0.05) continue;
+    strokeSeg(a.x, a.y, b.x, b.y, 3.2, 'rgba(8,17,28,.55)');
+    strokeSeg(a.x, a.y, b.x, b.y, 1.8, 'rgba(148,163,184,.52)');
+  }
+}
+
 function drawCrosswalks() {
-  for (const n of nodes) {
-    if (n.express || !n.signalized) continue;
-    for (const e of roadArms(n)) {
-      const hw = e.halfWidth;
-      const ux = e.ux, uy = e.uy;
-      const rx = -uy, ry = ux;
-      const dStop = e.inDist;
-      const dNear = dStop - STOP_GAP;
-      const dFar = dNear - CROSSWALK_W;
-      const cx = n.x + ux * (dNear + dFar) / 2;
-      const cy = n.y + uy * (dNear + dFar) / 2;
+  const walk = net.walk;
+  if (!walk) return;
+  for (const cw of walk.crosswalks) {
+    const { a, b, ux, uy } = cw;
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    // 过街带中心就在行人横穿边上；条纹沿道路方向排布。
+    ctx.strokeStyle = cw.signalized ? 'rgba(226,232,240,.10)' : 'rgba(226,232,240,.06)';
+    ctx.lineWidth = CROSSWALK_W;
+    ctx.beginPath();
+    ctx.moveTo(mx - ux * CROSSWALK_W / 2, my - uy * CROSSWALK_W / 2);
+    ctx.lineTo(mx + ux * CROSSWALK_W / 2, my + uy * CROSSWALK_W / 2);
+    ctx.stroke();
 
-      // 斑马线底
-      ctx.strokeStyle = 'rgba(226,232,240,.07)';
-      ctx.lineWidth = CROSSWALK_W;
+    const hw = cw.halfWidth;
+    const stripes = Math.max(3, Math.floor((hw * 2) / 3.1));
+    const step = (hw * 2 - 1.2) / stripes;
+    ctx.strokeStyle = cw.signalized ? 'rgba(226,232,240,.34)' : 'rgba(226,232,240,.18)';
+    ctx.lineWidth = 1.2;
+    for (let i = 0; i <= stripes; i++) {
+      const o = -hw + 0.6 + i * step;
       ctx.beginPath();
-      ctx.moveTo(n.x + ux * dNear, n.y + uy * dNear);
-      ctx.lineTo(n.x + ux * dFar, n.y + uy * dFar);
+      ctx.moveTo(mx + cw.nx * o - ux * CROSSWALK_W / 2, my + cw.ny * o - uy * CROSSWALK_W / 2);
+      ctx.lineTo(mx + cw.nx * o + ux * CROSSWALK_W / 2, my + cw.ny * o + uy * CROSSWALK_W / 2);
       ctx.stroke();
-
-      // 条纹
-      const stripes = Math.max(3, Math.floor((hw * 2) / 3.1));
-      const step = (hw * 2 - 1.2) / stripes;
-      ctx.strokeStyle = 'rgba(226,232,240,.34)';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i <= stripes; i++) {
-        const o = -hw + 0.6 + i * step;
-        ctx.beginPath();
-        ctx.moveTo(cx + rx * o - ux * CROSSWALK_W / 2, cy + ry * o - uy * CROSSWALK_W / 2);
-        ctx.lineTo(cx + rx * o + ux * CROSSWALK_W / 2, cy + ry * o + uy * CROSSWALK_W / 2);
-        ctx.stroke();
-      }
     }
   }
 }
@@ -1048,6 +1071,7 @@ function draw() {
   drawRoads();
   drawExpressway();
   drawIntersections();
+  drawWalkways();
   drawCrosswalks();
   drawStopLines();
   drawMetro();

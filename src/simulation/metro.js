@@ -1,14 +1,26 @@
-import { METRO_DWELL, METRO_SPEED, M_PER_PX, WALK_SPEED } from './constants.js';
+import { METRO_DWELL, METRO_SPEED, M_PER_PX } from './constants.js';
 import { clamp, lerp } from './utils.js';
 
 export const STATION_OFFSET = 40;
 export const METRO_TRANSFER_TIME = 6;
 
-export function createMetroNetwork(definition, runtimeBySource, nodes) {
+export function createMetroNetwork(definition, runtimeBySource, nodes, walk) {
   const stations = definition.stations.map((station, index) => {
     const nodeId = runtimeBySource.get(station.nodeId);
-    return { ...station, index, nodeId, x: nodes[nodeId].x, y: nodes[nodeId].y + STATION_OFFSET, lineIds: [] };
+    const node = nodes[nodeId];
+    return {
+      ...station,
+      index,
+      nodeId,
+      x: node.x,
+      y: node.y + STATION_OFFSET,
+      lineIds: [],
+      exits: []
+    };
   });
+  for (const station of stations) {
+    station.exits = walk ? walk.createStationExits(station.id, station.nodeId, station.name) : [];
+  }
   const stationById = new Map(stations.map(s => [s.id, s]));
   const lines = definition.lines.map(line => {
     const stops = line.stationIds.map(id => stationById.get(id));
@@ -44,8 +56,10 @@ export function createMetroNetwork(definition, runtimeBySource, nodes) {
   return { stations, lines, stationById, lineById, pointAt };
 }
 
-export function createMetroPlanner(net, router) {
+// 地面接驳按“走到具体出口”的完整步行成本择口；站厅与轨道锚点只用于轨道几何。
+export function createMetroPlanner(net) {
   const { stations, lines, stationById } = net.metro;
+  const walk = net.walk;
   const platforms = new Map(stations.map(s => [s.id, []]));
   for (const line of lines) {
     const route = line.stationIds.map((id, index) => ({ id, lineId: line.id, index, links: [] }));
@@ -66,48 +80,65 @@ export function createMetroPlanner(net, router) {
     }
   }
 
-  const walks = new Map();
   const plans = new Map();
-  function walkTime(from, to, { entry, exit } = {}) {
-    const key = net.key(from, to);
-    if (!walks.has(key)) {
-      const path = router.findWalkPath(from, to, { requireRoads: true });
-      const points = path ? router.offsetWalkPath(path) : [];
-      const pixels = points.slice(1).reduce((sum, p, i) => sum + Math.hypot(p.x - points[i].x, p.y - points[i].y), 0);
-      walks.set(key, { points, pixels });
+
+  function bestExit(station, direction, fromNode, toNode) {
+    if (!walk || !station.exits.length) return null;
+    let best = null;
+    for (const exit of station.exits) {
+      const path = direction === 'access'
+        ? walk.pathToExit(fromNode, exit)
+        : walk.pathFromExit(exit, toNode);
+      if (!path) continue;
+      if (!best || path.seconds < best.path.seconds - 1e-9) best = { exit, path };
     }
-    const { points, pixels } = walks.get(key);
-    if (!points.length) return Infinity;
-    const endpointDistance = (a, b) => a ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
-    const total = pixels + endpointDistance(entry, points[0]) + endpointDistance(exit, points.at(-1));
-    return total * M_PER_PX / WALK_SPEED;
+    return best;
   }
 
   function computePlan(from, to) {
-    const direct = walkTime(from, to);
-    let best = direct;
+    const direct = walk ? walk.pathBetweenNodes(from, to) : null;
+    let best = direct ? direct.seconds : Infinity;
     let final = null;
     const costs = new Map();
     const previous = new Map();
     const open = [];
+    const access = new Map();
     const egress = new Map();
+
     for (const station of stations) {
       const stops = platforms.get(station.id);
       if (!stops.length) continue;
-      const access = walkTime(from, station.nodeId, { exit: station }) + METRO_DWELL;
-      egress.set(station.id, walkTime(station.nodeId, to, { entry: station }));
-      if (!Number.isFinite(access)) continue;
+      const entry = bestExit(station, 'access', from, to);
+      const leave = bestExit(station, 'egress', from, to);
+      if (entry) {
+        access.set(station.id, {
+          exit: entry.exit,
+          path: entry.path,
+          cost: entry.path.seconds + METRO_DWELL
+        });
+      }
+      if (leave) {
+        egress.set(station.id, {
+          exit: leave.exit,
+          path: leave.path,
+          cost: leave.path.seconds
+        });
+      }
+      const accessCost = access.get(station.id)?.cost;
+      if (accessCost == null) continue;
       for (const stop of stops) {
-        costs.set(stop, access);
-        open.push({ stop, cost: access });
+        costs.set(stop, accessCost);
+        open.push({ stop, cost: accessCost });
       }
     }
+
     while (open.length) {
       open.sort((a, b) => b.cost - a.cost);
       const { stop, cost } = open.pop();
       if (cost !== costs.get(stop)) continue;
       if (cost >= best) break;
-      const total = cost + egress.get(stop.id);
+      const exit = egress.get(stop.id);
+      const total = cost + (exit ? exit.cost : Infinity);
       if (previous.has(stop) && total < best) {
         best = total;
         final = stop;
@@ -134,15 +165,36 @@ export function createMetroPlanner(net, router) {
         last.to = hop.to;
         last.distance += hop.distance;
       } else {
-        rides.push(hop);
+        rides.push({ ...hop });
       }
     }
+
     if (!rides.length) {
-      return Number.isFinite(direct) ? { accessFrom: from, accessTo: to, egressFrom: null, egressTo: null, rides } : null;
+      if (!direct) return null;
+      return {
+        direct: true,
+        accessFrom: from, accessTo: to,
+        accessExit: null, accessPath: direct.points,
+        accessMeters: direct.meters, accessSeconds: direct.seconds,
+        egressFrom: null, egressTo: null,
+        egressExit: null, egressPath: [], egressMeters: 0, egressSeconds: 0,
+        rides: []
+      };
     }
+
+    const originStation = stationById.get(rides[0].from);
+    const destStation = stationById.get(rides.at(-1).to);
+    const entry = access.get(originStation.id);
+    const leave = egress.get(destStation.id);
     return {
-      accessFrom: from, accessTo: stationById.get(rides[0].from).nodeId,
-      egressFrom: stationById.get(rides.at(-1).to).nodeId, egressTo: to, rides
+      direct: false,
+      accessFrom: from, accessTo: originStation.nodeId,
+      accessExit: entry.exit, accessPath: entry.path.points,
+      accessMeters: entry.path.meters, accessSeconds: entry.path.seconds,
+      egressFrom: destStation.nodeId, egressTo: to,
+      egressExit: leave.exit, egressPath: leave.path.points,
+      egressMeters: leave.path.meters, egressSeconds: leave.path.seconds,
+      rides
     };
   }
 

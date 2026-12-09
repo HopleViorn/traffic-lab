@@ -35,8 +35,9 @@ export function installDebugApi({ sim, scene, hud }) {
           nextStationId: sim.net.metro.lineById.get(t.lineId).stationIds[t.nextStation]
         })),
         queues: sim.stationQueues.map(q => q.length),
-        stations: sim.net.metro.stations.map(({ id, nodeId, name, x, y, lineIds }) => ({
-          id, nodeId, name, x, y, lineIds: [...lineIds]
+        stations: sim.net.metro.stations.map(({ id, nodeId, name, x, y, lineIds, exits }) => ({
+          id, nodeId, name, x, y, lineIds: [...lineIds],
+          exits: exits.map(({ id: exitId, label, x: ex, y: ey }) => ({ id: exitId, label, x: ex, y: ey }))
         })),
         lines: sim.net.metro.lines.map(({ id, name, color, stationIds, trainCount, length }) => ({
           id, name, color, stationIds: [...stationIds], trainCount, length
