@@ -1,5 +1,5 @@
 import { buildEditedNetwork, createNetworkEditor } from '../simulation/network-editor.js';
-import { draftBounds, editorStationPoint } from '../render/editor-overlay.js';
+import { draftBounds, editorStationPoint, metroTrackGeometry } from '../render/editor-overlay.js';
 
 const HINTS = {
   select: '点选查看属性；拖动路口可移动（按住 Shift 不吸附），拖动空白处可平移地图。',
@@ -7,8 +7,8 @@ const HINTS = {
   road: '依次点击两个路口连路，支持任意角度。',
   delete: '点击要删除的路口或道路。删除路口也会移除相连道路、车站及其站序引用。',
   properties: '点击任意路口或道路，编辑其属性。',
-  station: '点击路口添加地铁站，或点击地图上的站点查看并编辑。',
-  line: '选择或新建线路；点击地图上的地铁站，或使用列表添加停靠站。'
+  station: '点击地图上的车站或它关联的路口查看；「新增车站 / 迁移车站」后在地图上点选地面路口。',
+  line: '选择或新建线路；点地图车站加入停靠站，点彩色轨道切换线路。'
 };
 
 const ROAD_LABELS = {
@@ -30,22 +30,33 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const speedField = $('roadSpeed');
   const walkField = $('roadWalkable');
   const stationEditor = $('stationEditor');
-  const stationPicker = $('editorStation');
-  const newStationNode = $('newStationNode');
   const addStationButton = $('addStation');
+  const moveStationButton = $('moveStation');
+  const cancelStationPick = $('cancelStationPick');
+  const stationList = $('stationList');
+  const stationEmpty = $('stationEmpty');
+  const stationNotice = $('stationNotice');
+  const stationCandidates = $('stationCandidates');
+  const stationCandidatesSummary = $('stationCandidatesSummary');
+  const stationCandidateList = $('stationCandidateList');
+  const stationCandidateEmpty = $('stationCandidateEmpty');
   const stationForm = $('stationProperties');
   const stationName = $('stationName');
-  const stationNode = $('stationNode');
+  const stationNodeLabel = $('stationNodeLabel');
   const lineEditor = $('lineEditor');
-  const linePicker = $('editorLine');
+  const lineList = $('editorLineList');
+  const lineEmpty = $('lineEmpty');
+  const lineNotice = $('lineNotice');
   const lineForm = $('lineProperties');
   const lineName = $('lineName');
   const lineColor = $('lineColor');
   const lineTrainCount = $('lineTrainCount');
   const lineRoute = $('lineRoute');
   const lineStops = $('lineStops');
-  const lineStation = $('lineStation');
-  const appendStationButton = $('appendLineStation');
+  const lineStationCandidates = $('lineStationCandidates');
+  const lineStationCandidatesSummary = $('lineStationCandidatesSummary');
+  const lineStationList = $('lineStationList');
+  const lineStationEmpty = $('lineStationEmpty');
   const toggle = $('toggleEditor');
   const undo = $('editorUndo');
   const redo = $('editorRedo');
@@ -58,14 +69,95 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   let drag = null;
   let error = null;
   let lineSnapshot = null;
+  let stationSnapshot = null;
+  let pick = null;
+  let pickReturnFocus = null;
+  let stationNoticeText = '';
+  let lineNoticeText = '';
+
+  const nodeLabel = n => `路口 #${n.id} · (${Math.round(n.x)}, ${Math.round(n.y)})`;
+
+  function nodeCandidates({ nodes, stations }, moving = null) {
+    const occupied = new Set(stations.filter(s => s.id !== moving?.id).map(s => s.nodeId));
+    return nodes.filter(n => !n.express && !occupied.has(n.id) && n.id !== moving?.nodeId);
+  }
+
+  function focusedKey(container) {
+    const active = document.activeElement;
+    return active && container.contains(active) ? active.dataset.key : null;
+  }
+
+  function focusChoice(container, key) {
+    const target = [...container.children].find(el => el.dataset.key === key);
+    target?.focus({ preventScroll: true });
+    return !!target;
+  }
+
+  function choiceButton(key, pressed) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'choice-btn';
+    button.dataset.key = key;
+    if (pressed != null) button.setAttribute('aria-pressed', String(pressed));
+    return button;
+  }
+
+  function renderStationList(stations, station) {
+    const focused = focusedKey(stationList);
+    stationList.replaceChildren(...stations.map(s => {
+      const button = choiceButton(`s${s.id}`, s.id === station?.id);
+      const name = document.createElement('span');
+      const id = document.createElement('small');
+      name.textContent = s.name;
+      id.textContent = `#${s.id}`;
+      button.title = `${s.name} · 路口 #${s.nodeId}`;
+      button.append(name, id);
+      return button;
+    }));
+    stationEmpty.hidden = stations.length > 0;
+    if (focused) focusChoice(stationList, focused);
+  }
+
+  function renderLineList(lines, line) {
+    const focused = focusedKey(lineList);
+    lineList.replaceChildren(...lines.map(l => {
+      const button = choiceButton(`l${l.id}`, l.id === line?.id);
+      const dot = document.createElement('i');
+      const name = document.createElement('span');
+      const count = document.createElement('small');
+      dot.className = 'choice-dot';
+      dot.style.background = l.color;
+      name.textContent = l.name;
+      count.textContent = `${l.stationIds.length} 站`;
+      button.title = `${l.name} · ${l.stationIds.length} 站`;
+      button.append(dot, name, count);
+      return button;
+    }));
+    lineEmpty.hidden = lines.length > 0;
+    if (focused) focusChoice(lineList, focused);
+  }
+
+  function renderChoices(container, items, prefix, label) {
+    const focused = focusedKey(container);
+    container.replaceChildren(...items.map(item => {
+      const button = choiceButton(`${prefix}${item.id}`);
+      const name = document.createElement('span');
+      name.textContent = label(item);
+      button.append(name);
+      return button;
+    }));
+    if (focused) focusChoice(container, focused);
+  }
 
   function publishPreview() {
     const draft = editor.draft;
     const nodes = new Map(draft.nodes.map(n => [n.id, n]));
     const bounds = draftBounds(nodes.values());
     if (drag?.point) nodes.set(drag.id, { ...nodes.get(drag.id), ...drag.point });
+    const pickStation = pick?.kind === 'move' ? draft.stations.find(s => s.id === pick.stationId) : null;
     scene.setEditorPreview({
       nodes, bounds, roads: draft.roads, stations: draft.stations, lines: draft.lines, linkFrom,
+      pickNodes: new Set(pick && tool === 'station' ? nodeCandidates(draft, pickStation).map(n => n.id) : []),
       homes: new Set(draft.homeColumns.flat()), works: new Set(draft.workColumns.flat()), tool,
       nodeId: selected?.kind === 'node' ? selected.id : null,
       roadId: selected?.kind === 'road' ? selected.id : null,
@@ -78,40 +170,59 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     });
   }
 
-  function populatePicker(picker, items, label, id, empty) {
-    const previous = picker.value;
-    const options = items.map(item => new Option(label(item), String(item.id)));
-    if (empty) options.unshift(new Option(empty, ''));
-    picker.replaceChildren(...options);
-    if (id != null) picker.value = String(id);
-    else if (options.some(option => option.value === previous)) picker.value = previous;
-  }
-
   function renderMetro({ nodes, stations, lines }, item) {
     stationEditor.hidden = tool !== 'station';
     lineEditor.hidden = tool !== 'line';
     if (lineEditor.hidden) lineSnapshot = null;
-    if (!stationEditor.hidden) {
+    if (stationEditor.hidden) {
+      pick = null;
+      stationSnapshot = null;
+    } else {
       const station = selected?.kind === 'station' ? item : null;
-      const occupied = new Set(stations.map(s => s.nodeId));
-      const groundNodes = nodes.filter(n => !n.express);
-      const available = groundNodes.filter(n => !occupied.has(n.id));
-      const label = n => `路口 #${n.id} · (${Math.round(n.x)}, ${Math.round(n.y)})`;
-      populatePicker(stationPicker, stations, s => s.name, station?.id ?? '', '请选择车站');
-      populatePicker(newStationNode, available, label, null, available.length ? null : '无可用地面路口');
-      newStationNode.disabled = addStationButton.disabled = !available.length;
+      if (pick?.kind === 'move' && (!station || pick.stationId !== station.id)) pick = null;
+      const addCandidates = nodeCandidates({ nodes, stations });
+      const moveCandidates = station ? nodeCandidates({ nodes, stations }, station) : [];
+      renderStationList(stations, station);
+      addStationButton.disabled = !addCandidates.length;
+      addStationButton.title = addCandidates.length ? '' : '没有可用的地面路口';
+      moveStationButton.disabled = !station || !moveCandidates.length;
+      moveStationButton.title = !station ? '请先选择车站'
+        : moveCandidates.length ? '' : '没有其他可用的地面路口';
+      cancelStationPick.hidden = !pick;
+      const notice = pick
+        ? (pick.kind === 'add'
+          ? '点地图或下方路口新增车站；高架或已占用路口不可用。Esc 取消。'
+          : '点地图或下方路口迁移当前车站；高架或已占用路口不可用。Esc 取消。')
+        : stationNoticeText;
+      stationNotice.hidden = !notice;
+      stationNotice.textContent = notice;
+      stationCandidates.hidden = !pick;
+      if (pick) {
+        const candidates = pick.kind === 'add' ? addCandidates : moveCandidates;
+        stationCandidatesSummary.textContent =
+          `${pick.kind === 'add' ? '新增' : '迁移'} · 可选地面路口（${candidates.length}）`;
+        renderChoices(stationCandidateList, candidates, 'n', nodeLabel);
+        stationCandidateEmpty.hidden = candidates.length > 0;
+      }
       stationForm.hidden = !station;
       if (station) {
-        stationName.value = station.name;
-        const choices = nodes.filter(n => n.id === station.nodeId || (!n.express && !occupied.has(n.id)));
-        populatePicker(stationNode, choices,
-          n => n.express ? `${label(n)} · 高架，请改选` : label(n), station.nodeId);
+        // 迁移或其它操作触发重绘时，不覆盖正在输入、尚未保存的站名。
+        if (!stationSnapshot || stationSnapshot.id !== station.id || stationSnapshot.name !== station.name) {
+          stationName.value = station.name;
+        }
+        stationSnapshot = { id: station.id, name: station.name, nodeId: station.nodeId };
+        const node = nodes.find(n => n.id === station.nodeId);
+        stationNodeLabel.textContent = node ? nodeLabel(node) : `路口 #${station.nodeId}（不存在）`;
+      } else {
+        stationSnapshot = null;
       }
     }
     if (!lineEditor.hidden) {
       const line = selected?.kind === 'line' ? item : null;
-      populatePicker(linePicker, lines, l => l.name, line?.id ?? '', '请选择线路');
+      renderLineList(lines, line);
       lineForm.hidden = lineRoute.hidden = !line;
+      lineNotice.hidden = !line || !lineNoticeText;
+      lineNotice.textContent = lineNoticeText;
       if (!line) { lineSnapshot = null; return; }
       const metadata = [line.id, line.name, line.color, line.trainCount];
       if (!lineSnapshot || metadata.some((value, index) => value !== lineSnapshot[index])) {
@@ -121,12 +232,12 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       }
       lineSnapshot = metadata;
       const byId = new Map(stations.map(s => [s.id, s]));
-      lineStops.replaceChildren(...line.stationIds.map((id, index) => {
-        const item = document.createElement('li');
+      lineStops.replaceChildren(...line.stationIds.map((stationId, index) => {
+        const stop = document.createElement('li');
         const row = document.createElement('div');
         const name = document.createElement('span');
-        const transfer = lines.some(other => other.id !== line.id && other.stationIds.includes(id));
-        name.textContent = `${byId.get(id)?.name ?? `车站 #${id}`}${transfer ? '（换乘）' : ''}`;
+        const transfer = lines.some(other => other.id !== line.id && other.stationIds.includes(stationId));
+        name.textContent = `${byId.get(stationId)?.name ?? `车站 #${stationId}`}${transfer ? '（换乘）' : ''}`;
         row.className = 'editor-stop';
         row.append(name);
         for (const [action, text, label, disabled] of [
@@ -145,12 +256,14 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
           button.disabled = disabled;
           row.append(button);
         }
-        item.append(row);
-        return item;
+        stop.append(row);
+        return stop;
       }));
       const available = stations.filter(s => !line.stationIds.includes(s.id));
-      populatePicker(lineStation, available, s => s.name, null, available.length ? null : '无可添加车站');
-      lineStation.disabled = appendStationButton.disabled = !available.length;
+      lineStationCandidatesSummary.textContent = `可添加停靠站（${available.length}）`;
+      renderChoices(lineStationList, available, 's', station => station.name);
+      lineStationEmpty.hidden = available.length > 0;
+      lineStationEmpty.textContent = stations.length ? '所有车站都已在此线路停靠。' : '尚未创建车站。';
     }
   }
 
@@ -168,8 +281,10 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       btn.setAttribute('aria-pressed', String(active));
     }
     canvas.dataset.tool = tool;
-    $('editorHint').textContent = tool === 'road' && linkFrom != null
-      ? `已选路口 #${linkFrom}，请选择另一个路口。再次点击起点可取消。` : HINTS[tool];
+    $('editorHint').textContent = pick
+      ? `点选一个可用地面路口${pick.kind === 'add' ? '新增车站' : '迁移车站'}；Esc 取消。`
+      : tool === 'road' && linkFrom != null
+        ? `已选路口 #${linkFrom}，请选择另一个路口。再次点击起点可取消。` : HINTS[tool];
     let summary = '';
     if (item && kind === 'node') {
       summary = `路口 #${item.id} · (${Number(item.x.toFixed(1))}, ${Number(item.y.toFixed(1))})`;
@@ -236,10 +351,20 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     scene.resize();
   });
 
+  for (const details of [stationCandidates, lineStationCandidates]) {
+    details.addEventListener('toggle', () => { if (editor) scene.resize(); });
+  }
+
   function close(applied) {
     editor = null;
     drag = null;
     error = null;
+    pick = null;
+    pickReturnFocus = null;
+    stationSnapshot = null;
+    lineSnapshot = null;
+    stationNoticeText = '';
+    lineNoticeText = '';
     document.body.classList.remove('is-editing');
     entry.setAttribute('aria-expanded', 'false');
     panel.hidden = true;
@@ -255,6 +380,12 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     tool = 'select';
     selected = null;
     linkFrom = null;
+    pick = null;
+    pickReturnFocus = null;
+    stationSnapshot = null;
+    lineSnapshot = null;
+    stationNoticeText = '';
+    lineNoticeText = '';
     onEnter();
     document.body.classList.add('is-editing');
     entry.setAttribute('aria-expanded', 'true');
@@ -271,6 +402,9 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     perform(() => {
       tool = btn.dataset.tool;
       linkFrom = null;
+      pick = null;
+      stationNoticeText = '';
+      lineNoticeText = '';
       if (!['select', 'properties'].includes(tool)) selected = null;
     });
   });
@@ -280,6 +414,9 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     perform(() => {
       editor[method]();
       linkFrom = null;
+      pick = null;
+      stationNoticeText = '';
+      lineNoticeText = '';
     });
   }
 
@@ -332,42 +469,111 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     if (editor && selected?.kind === 'road') perform(() => editor.removeRoad(selected.id));
   });
 
-  stationPicker.addEventListener('change', () => {
-    if (!editor) return;
-    perform(() => { selected = pickItem('station', editor.draft.stations, stationPicker); });
+  stationList.addEventListener('click', ev => {
+    const button = ev.target.closest('[data-key]');
+    if (!editor || !button) return;
+    perform(() => {
+      pick = null;
+      stationNoticeText = '';
+      selected = { kind: 'station', id: Number(button.dataset.key.slice(1)) };
+    });
   });
 
-  function pickItem(kind, items, picker) {
-    const item = items.find(item => String(item.id) === picker.value);
-    return item ? { kind, id: item.id } : null;
+  function startPick(kind) {
+    if (!editor || tool !== 'station') return;
+    const station = selected?.kind === 'station'
+      ? editor.draft.stations.find(s => s.id === selected.id) : null;
+    if (kind === 'move' && !station) return;
+    const candidates = nodeCandidates(editor.draft, kind === 'move' ? station : null);
+    if (!candidates.length) {
+      error = new Error(kind === 'add' ? '没有可用的地面路口。' : '没有其他可用的地面路口。');
+      render();
+      revealError();
+      return;
+    }
+    pick = { kind, stationId: station?.id };
+    pickReturnFocus = kind === 'add' ? addStationButton : moveStationButton;
+    stationNoticeText = '';
+    stationCandidates.open = false;
+    perform(() => {});
+    stationCandidatesSummary.focus();
   }
 
-  function selectStationAt(nodeId) {
-    const station = editor.draft.stations.find(s => s.nodeId === nodeId);
-    selected = { kind: 'station', id: station?.id ?? editor.addStation(nodeId) };
+  function cancelPick() {
+    if (!pick) return;
+    const target = pickReturnFocus;
+    perform(() => {
+      pick = null;
+      stationNoticeText = '';
+    });
+    target?.focus();
   }
 
-  addStationButton.addEventListener('click', () => {
-    if (!editor || addStationButton.disabled) return;
-    perform(() => selectStationAt(Number(newStationNode.value)));
+  function pickStationNode(nodeId) {
+    const draft = editor.draft;
+    const node = draft.nodes.find(n => n.id === nodeId);
+    if (!node) throw new Error('请点击一个地面路口。');
+    if (node.express) {
+      throw Object.assign(new Error('地铁站只能关联地面路口，不能选择高架路口。'), { nodeId });
+    }
+    const moving = pick.kind === 'move' ? draft.stations.find(s => s.id === pick.stationId) : null;
+    if (pick.kind === 'move' && !moving) throw new Error('找不到要迁移的车站。');
+    const occupant = draft.stations.find(s => s.nodeId === nodeId && s.id !== moving?.id);
+    if (occupant) {
+      throw Object.assign(new Error(`路口 #${nodeId} 已关联车站「${occupant.name}」，请另选地面路口。`), { nodeId });
+    }
+    if (pick.kind === 'add') {
+      selected = { kind: 'station', id: editor.addStation(nodeId) };
+      pick = null;
+      stationNoticeText = '已新增车站，可填写站名。';
+    } else if (moving.nodeId === nodeId) {
+      pick = null;
+      stationNoticeText = '该车站已关联此路口。';
+    } else {
+      // 迁移只改 nodeId，不使用输入框里尚未保存的站名覆盖旧站名。
+      editor.updateStation(moving.id, { nodeId });
+      pick = null;
+      stationNoticeText = `「${moving.name}」已迁移到 ${nodeLabel(node)}。`;
+    }
+  }
+
+  addStationButton.addEventListener('click', () => startPick('add'));
+  moveStationButton.addEventListener('click', () => startPick('move'));
+  cancelStationPick.addEventListener('click', () => cancelPick());
+
+  stationCandidateList.addEventListener('click', ev => {
+    const button = ev.target.closest('[data-key]');
+    if (!editor || !button || !pick) return;
+    perform(() => pickStationNode(Number(button.dataset.key.slice(1))));
+    if (!error && selected?.kind === 'station') focusChoice(stationList, `s${selected.id}`);
   });
+
   stationForm.addEventListener('submit', ev => {
     ev.preventDefault();
     if (!editor || stationForm.hidden || selected?.kind !== 'station') return;
-    perform(() => editor.updateStation(selected.id, {
-      name: stationName.value.trim(), nodeId: Number(stationNode.value)
-    }));
+    perform(() => editor.updateStation(selected.id, { name: stationName.value.trim() }));
   });
   $('removeStation').addEventListener('click', () => {
-    if (editor && selected?.kind === 'station') perform(() => editor.removeStation(selected.id));
+    if (editor && selected?.kind === 'station') perform(() => {
+      pick = null;
+      stationNoticeText = '';
+      editor.removeStation(selected.id);
+    });
   });
 
-  linePicker.addEventListener('change', () => {
-    if (!editor) return;
-    perform(() => { selected = pickItem('line', editor.draft.lines, linePicker); });
+  lineList.addEventListener('click', ev => {
+    const button = ev.target.closest('[data-key]');
+    if (!editor || !button) return;
+    perform(() => {
+      lineNoticeText = '';
+      selected = { kind: 'line', id: Number(button.dataset.key.slice(1)) };
+    });
   });
   $('addLine').addEventListener('click', () => {
-    if (editor) perform(() => { selected = { kind: 'line', id: editor.addLine() }; });
+    if (editor) perform(() => {
+      lineNoticeText = '';
+      selected = { kind: 'line', id: editor.addLine() };
+    });
   });
   lineForm.addEventListener('submit', ev => {
     ev.preventDefault();
@@ -377,7 +583,10 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }));
   });
   $('removeLine').addEventListener('click', () => {
-    if (editor && selected?.kind === 'line') perform(() => editor.removeLine(selected.id));
+    if (editor && selected?.kind === 'line') perform(() => {
+      lineNoticeText = '';
+      editor.removeLine(selected.id);
+    });
   });
 
   function selectedLine() {
@@ -391,9 +600,21 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     editor.updateLine(line.id, { stationIds: [...line.stationIds, stationId] });
   }
 
-  appendStationButton.addEventListener('click', () => {
-    if (editor && !appendStationButton.disabled) perform(() => appendStation(Number(lineStation.value)));
+  lineStationList.addEventListener('click', ev => {
+    const button = ev.target.closest('[data-key]');
+    const line = editor && selectedLine();
+    if (!line || !button) return;
+    const station = editor.draft.stations.find(s => s.id === Number(button.dataset.key.slice(1)));
+    if (!station) return;
+    perform(() => {
+      appendStation(station.id);
+      lineNoticeText = `已添加「${station.name}」到「${line.name}」。`;
+    });
+    const next = lineStationList.querySelector('button')
+      ?? lineStops.querySelector('li:last-child button:not(:disabled)') ?? lineName;
+    next.focus({ preventScroll: true });
   });
+
   lineStops.addEventListener('click', ev => {
     const button = ev.target.closest('[data-action]');
     const line = editor && selectedLine();
@@ -408,7 +629,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     const targetIndex = action === 'remove' ? Math.min(index, ids.length - 1) : nextIndex;
     const row = lineStops.children[targetIndex];
     const target = row?.querySelector(`[data-action="${action}"]:not(:disabled)`) ?? row?.querySelector('button:not(:disabled)');
-    (target ?? (appendStationButton.disabled ? lineName : appendStationButton)).focus({ preventScroll: true });
+    (target ?? lineStationList.querySelector('button') ?? lineName).focus({ preventScroll: true });
   });
 
   function hitNode(nodes, sx, sy, radius) {
@@ -444,6 +665,24 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       const t = Math.max(0, Math.min(1, ((sx - a.x) * dx + (sy - a.y) * dy) / lengthSquared));
       const d = Math.hypot(sx - a.x - t * dx, sy - a.y - t * dy);
       if (d < distance) { best = r; distance = d; }
+    }
+    return best;
+  }
+
+  function hitTrack(draft, sx, sy, radius) {
+    const unit = 1 / scene.getView().scale;
+    const { segments } = metroTrackGeometry(draft.nodes, draft.stations, draft.lines, unit);
+    let best = null;
+    let distance = radius;
+    for (const segment of segments) {
+      const a = scene.worldToScreen(segment.a.x, segment.a.y);
+      const b = scene.worldToScreen(segment.b.x, segment.b.y);
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const lengthSquared = dx * dx + dy * dy;
+      if (!lengthSquared) continue;
+      const t = Math.max(0, Math.min(1, ((sx - a.x) * dx + (sy - a.y) * dy) / lengthSquared));
+      const d = Math.hypot(sx - a.x - t * dx, sy - a.y - t * dy);
+      if (d < distance) { best = segment; distance = d; }
     }
     return best;
   }
@@ -486,17 +725,51 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
           linkFrom = null;
         }
       } else if (tool === 'station') {
+        if (pick) {
+          const target = node ?? (station ? draft.nodes.find(n => n.id === station.nodeId) : null);
+          if (!target) throw new Error('请点击一个地面路口。');
+          pickStationNode(target.id);
+          return;
+        }
         // 缩得很小时车站标记会靠近路口，选择离点击位置更近的对象。
         const distance = (point) => {
           if (!point) return Infinity;
           const p = scene.worldToScreen(point.x, point.y);
           return Math.hypot(p.x - sx, p.y - sy);
         };
-        if (station && distance(station) <= distance(node)) selected = { kind: 'station', id: station.id };
-        else if (node) selectStationAt(node.id);
-        else selected = null;
+        stationNoticeText = '';
+        if (station && distance(station) <= distance(node)) {
+          selected = { kind: 'station', id: station.id };
+        } else if (node) {
+          const existing = draft.stations.find(s => s.nodeId === node.id);
+          if (existing) selected = { kind: 'station', id: existing.id };
+          else {
+            stationNoticeText = node.express
+              ? '高架路口不能关联地铁站，请选择地面路口。'
+              : '点「新增车站」后再在地图上选择这个路口。';
+          }
+        } else {
+          selected = null;
+        }
       } else if (tool === 'line') {
-        if (station) appendStation(station.id);
+        const line = selectedLine();
+        if (station) {
+          if (!line) throw new Error('请先选择或新增线路。');
+          if (line.stationIds.includes(station.id)) {
+            lineNoticeText = `「${station.name}」已在此线路停靠。`;
+          } else {
+            appendStation(station.id);
+            lineNoticeText = `已添加「${station.name}」到「${line.name}」。`;
+          }
+        } else {
+          const track = hitTrack(draft, sx, sy, ev.pointerType === 'touch' ? 14 : 10);
+          if (track) {
+            selected = { kind: 'line', id: track.line.id };
+            lineNoticeText = `已切换到「${track.line.name}」；点车站可加入停靠站。`;
+          } else {
+            lineNoticeText = '';
+          }
+        }
       } else {
         selected = node ? { kind: 'node', id: node.id } : road ? { kind: 'road', id: road.id } : null;
         if (tool === 'delete') {
@@ -541,7 +814,8 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     if (!editor) return false;
     if (ev.key === 'Escape') {
       ev.preventDefault();
-      if (linkFrom != null || drag) perform(() => { linkFrom = null; });
+      if (pick) cancelPick();
+      else if (linkFrom != null || drag) perform(() => { linkFrom = null; });
       else close(false);
       return true;
     }

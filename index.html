@@ -156,21 +156,28 @@
           </div>
         </form>
         <section id="stationEditor" class="editor-section" aria-label="地铁站编辑" hidden>
-          <label class="editor-field">车站
-            <select id="editorStation"></select>
-          </label>
-          <div id="newStation" class="editor-picker">
-            <label class="editor-field">关联路口
-              <select id="newStationNode"></select>
-            </label>
+          <div class="editor-picker">
             <button class="btn" type="button" id="addStation">新增车站</button>
+            <button class="btn" type="button" id="moveStation" disabled>迁移车站</button>
+            <button class="btn" type="button" id="cancelStationPick" hidden>取消点选</button>
           </div>
+          <p id="stationNotice" class="editor-note" aria-live="polite" hidden></p>
+          <div class="editor-choice-block">
+            <p class="editor-choice-label">车站</p>
+            <div id="stationList" class="editor-choice-list" role="group" aria-label="车站列表"></div>
+            <p id="stationEmpty" class="editor-note" hidden>尚无车站，点「新增车站」后在地图上选择地面路口。</p>
+          </div>
+          <details id="stationCandidates" class="editor-candidates" hidden>
+            <summary id="stationCandidatesSummary">候选路口</summary>
+            <div id="stationCandidateList" class="editor-choice-list" role="group" aria-label="候选关联路口"></div>
+            <p id="stationCandidateEmpty" class="editor-note" hidden>没有可用的地面路口。</p>
+          </details>
           <form id="stationProperties" class="editor-form" hidden>
-            <label>站名
+            <div class="editor-current editor-full">
+              <span>关联路口</span><b id="stationNodeLabel">—</b>
+            </div>
+            <label class="editor-full">站名
               <input id="stationName" type="text" required />
-            </label>
-            <label>关联路口
-              <select id="stationNode" required></select>
             </label>
             <div class="editor-buttons">
               <button class="btn" type="submit">保存车站</button>
@@ -180,11 +187,14 @@
         </section>
         <section id="lineEditor" class="editor-section" aria-label="地铁线路编辑" hidden>
           <div class="editor-picker">
-            <label class="editor-field">线路
-              <select id="editorLine"></select>
-            </label>
             <button class="btn" type="button" id="addLine">新增线路</button>
           </div>
+          <div class="editor-choice-block">
+            <p class="editor-choice-label">线路</p>
+            <div id="editorLineList" class="editor-choice-list" role="group" aria-label="地铁线路列表"></div>
+            <p id="lineEmpty" class="editor-note" hidden>尚无线路，点「新增线路」创建。</p>
+          </div>
+          <p id="lineNotice" class="editor-note" aria-live="polite" hidden></p>
           <form id="lineProperties" class="editor-form" hidden>
             <label class="editor-full">线路名称
               <input id="lineName" type="text" required />
@@ -203,12 +213,11 @@
           <div id="lineRoute" hidden>
             <p class="editor-note">下方顺序即运行站序。不同线路停靠同一座车站即可换乘。</p>
             <ol id="lineStops" aria-label="停靠站顺序"></ol>
-            <div class="editor-picker">
-              <label class="editor-field">可添加的车站
-                <select id="lineStation"></select>
-              </label>
-              <button class="btn" type="button" id="appendLineStation">添加停靠站</button>
-            </div>
+            <details id="lineStationCandidates" class="editor-candidates">
+              <summary id="lineStationCandidatesSummary">可添加停靠站</summary>
+              <div id="lineStationList" class="editor-choice-list" role="group" aria-label="可添加的车站"></div>
+              <p id="lineStationEmpty" class="editor-note" hidden>没有可添加的车站。</p>
+            </details>
           </div>
         </section>
         <p id="editorError" class="editor-note" role="alert"></p>

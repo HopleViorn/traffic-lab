@@ -28,10 +28,53 @@ function strokeSegment(ctx, a, b, width, color) {
 
 const EDITOR_ROAD_COLORS = { local: '#35526d', arterial: '#4b7794', expressway: '#626fa2', ramp: '#514f7a' };
 
+// 编辑器预览和点选命中共用同一套轨道位置：共享区段按线路顺序向两侧偏移。
+export function metroTrackGeometry(nodes, stations, lines, unit = 0) {
+  const byId = nodes instanceof Map ? nodes : new Map(nodes.map(n => [n.id, n]));
+  const points = new Map();
+  for (const station of stations) {
+    const node = byId.get(station.nodeId);
+    if (node) points.set(station.id, editorStationPoint(node));
+  }
+  const groups = new Map();
+  for (const line of lines) {
+    line.stationIds.forEach((id, i) => {
+      if (i === 0) return;
+      const from = line.stationIds[i - 1];
+      const [u, v] = from < id ? [from, id] : [id, from];
+      if (!points.has(u) || !points.has(v)) return;
+      const key = `${u}:${v}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { a: points.get(u), b: points.get(v), lines: [] };
+        groups.set(key, group);
+      }
+      if (!group.lines.includes(line)) group.lines.push(line);
+    });
+  }
+  const segments = [];
+  for (const { a, b, lines: shared } of groups.values()) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const distance = Math.hypot(dx, dy);
+    if (!distance) continue;
+    shared.forEach((line, i) => {
+      const offset = (i - (shared.length - 1) / 2) * 4 * unit;
+      const ox = -dy / distance * offset, oy = dx / distance * offset;
+      segments.push({
+        line,
+        a: { x: a.x + ox, y: a.y + oy },
+        b: { x: b.x + ox, y: b.y + oy }
+      });
+    });
+  }
+  return { points, segments };
+}
+
 export function drawEditorOverlay(ctx, preview, scale) {
   const {
     nodes, roads, stations = [], lines = [], homes = new Set(), works = new Set(),
-    roadId, nodeId, stationId, lineId, linkFrom, errorRoadId, errorNodeId, errorStationId, errorLineId, tool
+    roadId, nodeId, stationId, lineId, linkFrom, errorRoadId, errorNodeId, errorStationId, errorLineId, tool,
+    pickNodes = new Set()
   } = preview;
   const px = 1 / scale;
   const metroMode = tool === 'station' || tool === 'line';
@@ -54,46 +97,28 @@ export function drawEditorOverlay(ctx, preview, scale) {
   for (const road of roads) if (road.id !== roadId && road.id !== errorRoadId) drawRoad(road);
   for (const road of roads) if (road.id === roadId || road.id === errorRoadId) drawRoad(road);
 
-  const trackPoints = new Map();
+  const { points: trackPoints, segments } = metroTrackGeometry(nodes, stations, lines, px);
   for (const station of stations) {
     const node = nodes.get(station.nodeId);
-    if (!node) continue;
-    const p = editorStationPoint(node);
-    trackPoints.set(station.id, p);
+    const p = trackPoints.get(station.id);
+    if (!node || !p) continue;
     ctx.setLineDash([2 * px, 3 * px]);
     strokeSegment(ctx, node, p, px, '#59798f');
     ctx.setLineDash([]);
   }
   const memberships = new Map();
-  const segments = new Map();
   for (const line of lines) {
     line.stationIds.forEach((id, i) => {
       if (!memberships.has(id)) memberships.set(id, []);
       memberships.get(id).push({ line, number: i + 1 });
-      if (i === 0) return;
-      const [u, v] = [line.stationIds[i - 1], id].sort((a, b) => a - b);
-      const a = trackPoints.get(u);
-      const b = trackPoints.get(v);
-      if (!a || !b) return;
-      const key = `${u}:${v}`;
-      if (!segments.has(key)) segments.set(key, { a, b, lines: [] });
-      segments.get(key).lines.push(line);
     });
   }
-  for (const { a, b, lines: shared } of segments.values()) {
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const distance = Math.hypot(dx, dy);
-    if (!distance) continue;
-    shared.forEach((line, i) => {
-      const offset = (i - (shared.length - 1) / 2) * 4 * px;
-      const ox = -dy / distance * offset, oy = dx / distance * offset;
-      const start = { x: a.x + ox, y: a.y + oy }, end = { x: b.x + ox, y: b.y + oy };
-      const active = line.id === lineId;
-      const invalid = line.id === errorLineId;
-      strokeSegment(ctx, start, end, (active || invalid ? 6 : 4) * px,
-        invalid ? '#f87171' : active ? '#e2e8f0' : '#102338');
-      strokeSegment(ctx, start, end, (active ? 3.5 : 2.5) * px, line.color);
-    });
+  for (const { a, b, line } of segments) {
+    const active = line.id === lineId;
+    const invalid = line.id === errorLineId;
+    strokeSegment(ctx, a, b, (active || invalid ? 6 : 4) * px,
+      invalid ? '#f87171' : active ? '#e2e8f0' : '#102338');
+    strokeSegment(ctx, a, b, (active ? 3.5 : 2.5) * px, line.color);
   }
 
   for (const n of nodes.values()) {
@@ -116,6 +141,20 @@ export function drawEditorOverlay(ctx, preview, scale) {
     };
     if (homes.has(n.id)) anchor(-1, '#34d399');
     if (works.has(n.id)) anchor(1, '#fbbf24');
+  }
+
+  for (const id of pickNodes) {
+    const n = nodes.get(id);
+    if (!n) continue;
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, 10 * px, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(52,211,153,.16)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(52,211,153,.9)';
+    ctx.lineWidth = 2 * px;
+    ctx.setLineDash([3 * px, 3 * px]);
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
 
   for (const station of stations) {

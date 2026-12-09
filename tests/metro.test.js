@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { METRO_CAPACITY, M_PER_PX } from '../src/simulation/constants.js';
-import { METRO_TRANSFER_TIME } from '../src/simulation/metro.js';
+import { METRO_TRANSFER_TIME, STATION_OFFSET } from '../src/simulation/metro.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
 import { createPathLayer } from '../src/render/paths.js';
+import { metroTrackGeometry } from '../src/render/editor-overlay.js';
 
 function corridor() {
   return {
@@ -119,4 +120,35 @@ test('调整有序车站、列车与锚点可撤销，导航保留两次乘车�
   const paths = layer.build(rider).filter(leg => leg.kind === 'metro');
   assert.equal(paths.length, 2);
   assert.ok(paths.every(leg => leg.pts.length >= 2 && leg.meters > 0));
+});
+
+test('编辑器轨道几何复用：共享区段按线路偏移，反向与缺失站点不影响位置', () => {
+  const nodes = [
+    { id: 1, x: 0, y: 0 },
+    { id: 2, x: 100, y: 0 },
+    { id: 3, x: 200, y: 0 }
+  ];
+  const stations = [
+    { id: 10, nodeId: 1 },
+    { id: 20, nodeId: 2 },
+    { id: 30, nodeId: 3 }
+  ];
+  const west = { id: 0, stationIds: [10, 20] };
+  const east = { id: 1, stationIds: [20, 10] };
+  const through = { id: 2, stationIds: [10, 20, 30] };
+  const { points, segments } = metroTrackGeometry(nodes, stations, [west, east, through], 1);
+
+  assert.equal(points.get(10).y, STATION_OFFSET);
+  assert.equal(segments.filter(s => s.line === through).length, 2);
+  const shared = segments
+    .filter(s => Math.min(s.a.x, s.b.x) === 0 && Math.max(s.a.x, s.b.x) === 100)
+    .map(s => s.a.y)
+    .sort((a, b) => a - b);
+  assert.deepEqual(shared, [STATION_OFFSET - 4, STATION_OFFSET, STATION_OFFSET + 4]);
+  const solo = segments.find(s => s.line === through && Math.min(s.a.x, s.b.x) === 100);
+  assert.equal(solo.a.y, STATION_OFFSET);
+
+  const missing = metroTrackGeometry(nodes, stations, [{ id: 3, stationIds: [10, 999] }], 1);
+  assert.equal(missing.segments.length, 0);
+  assert.equal(metroTrackGeometry(nodes, stations, [{ id: 4, stationIds: [] }], 1).segments.length, 0);
 });
