@@ -1,6 +1,6 @@
 import { installGestures } from './gestures.js';
 
-export function installControls({ getSimulation, scene, editor }) {
+export function installControls({ getSimulation, scene, editor, saveGame, loadGame }) {
   const canvas = document.getElementById('canvas');
   const $ = (id) => document.getElementById(id);
 
@@ -98,6 +98,28 @@ export function installControls({ getSimulation, scene, editor }) {
     syncPath(mode);
   });
 
+  // ---------- 存档 / 读档 ----------
+  const saveBtn = $('saveGameBtn');
+  const loadBtn = $('loadGameBtn');
+  const saveStatus = $('saveStatus');
+  const saveError = $('saveError');
+
+  const runSaveAction = (action, label, prefix = '') => {
+    if (editor.isActive()) return;
+    saveStatus.textContent = '';
+    saveError.textContent = '';
+    try {
+      saveStatus.textContent = prefix + action();
+    } catch (err) {
+      saveError.textContent = prefix + (err?.message || `${label}失败`);
+    }
+    syncSimulation();
+  };
+  const autoSave = () => runSaveAction(saveGame, '自动存档', '路网已应用；');
+
+  saveBtn.addEventListener('click', () => runSaveAction(saveGame, '存档'));
+  loadBtn.addEventListener('click', () => runSaveAction(loadGame, '读档'));
+
   // ---------- 视图按钮 ----------
   $('zoomIn').addEventListener('click', () => scene.zoomBy(1.3));
   $('zoomOut').addEventListener('click', () => scene.zoomBy(1 / 1.3));
@@ -192,9 +214,10 @@ export function installControls({ getSimulation, scene, editor }) {
     syncSpeed(getSimulation().speed);
     syncPath(scene.getPathMode());
     syncFollow();
+    saveBtn.disabled = loadBtn.disabled = editor.isActive();
   }
   syncSimulation();
 
   // 每帧轻量同步：手势取消跟随时按钮要立刻灭掉
-  return { sync: syncFollow, syncSimulation };
+  return { sync: syncFollow, syncSimulation, autoSave };
 }

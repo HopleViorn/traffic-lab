@@ -181,6 +181,19 @@ kbd{
   background:rgba(148,163,184,.14);border:1px solid var(--line);color:#cbd5e1;
 }
 
+/* ---------- 存档 / 读档 ---------- */
+.save-field .row{margin-bottom:6px}
+.save-note{
+  font-size:11px;line-height:1.5;margin:0;color:var(--muted);
+  overflow-wrap:anywhere;min-height:0;
+}
+#saveStatus{color:#bae6fd}
+.save-error{color:#fca5a5}
+.save-field .btn:disabled:hover{
+  border-color:var(--line);
+  background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
+}
+
 /* ---------- 键值行 ---------- */
 .kv{
   display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;
@@ -404,6 +417,9 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #controls .panel-body{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
   #controls .row{flex:1 1 100%}
   #controls .kv,#controls .hint{display:none}
+  #controls .save-field{flex:1 1 100%}
+  #controls .save-field .row{margin-bottom:6px}
+  .save-note{font-size:10px}
   .seg-btn{font-size:11px;padding:7px 3px}
 
   #inspector .panel-body{padding:0 12px 12px}
