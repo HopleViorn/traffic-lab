@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME, M_PER_PX } from '../src/simulation/constants.js';
+import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME, M_PER_PX, CAR_LENGTH, GREEN, ALL_RED, IDM_S0 } from '../src/simulation/constants.js';
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createRouter } from '../src/simulation/routing.js';
@@ -667,7 +667,7 @@ function runCrossing(sim, people) {
   const limit = 100;
   const done = (p) => p.state === 'at_work' || p.state === 'done';
   let sameJunctionFrames = 0;
-  const entered = new Set();
+  const entered = new Map();
 
   while (sim.time < limit && people.some(p => !done(p))) {
     sim.step(0.1);
@@ -677,7 +677,7 @@ function runCrossing(sim, people) {
       if (!car.cross) continue;
       const { nodeId, fromEdgeId } = car.cross;
       if (!entered.has(car.id)) {
-        entered.add(car.id);
+        entered.set(car.id, sim.time);
         if (sim.net.nodes[nodeId].signalized) {
           const expected = sim.net.edges[fromEdgeId].axis === 'h' ? 2 : 0;
           assert.equal(sim.signalPhase(nodeId), expected, '无冲突也不能在红灯或全红时驶入');
@@ -691,6 +691,20 @@ function runCrossing(sim, people) {
     }
     for (const list of byNode.values()) {
       if (list.length > 1) sameJunctionFrames++;
+      for (let a = 0; a < list.length; a++) {
+        for (let b = a + 1; b < list.length; b++) {
+          const first = list[a].cross;
+          const second = list[b].cross;
+          if (first.conn === second.conn && first.conn.straight) {
+            assert.ok(Math.abs(first.d - second.d) >= CAR_LENGTH + IDM_S0 - 1e-6,
+              '同一直线连接线上的车辆必须留出跟驰净距');
+          } else {
+            assert.ok(first.d > sim.net.connectorClearance(first.conn, second.conn)
+              || second.d > sim.net.connectorClearance(second.conn, first.conn),
+              '两辆车不能同时保留尚未驶过的冲突区域');
+          }
+        }
+      }
     }
     for (let a = 0; a < cars.length; a++) {
       for (let b = a + 1; b < cars.length; b++) {
@@ -709,8 +723,103 @@ function runCrossing(sim, people) {
   assert.equal(stats.stuckInJunction, 0);
   assert.equal(entered.size, people.length);
   assert.ok(sim.nodeBusy.every(id => id === null), '车辆离开后必须释放预约');
-  return { sameJunctionFrames };
+  return { sameJunctionFrames, entered };
 }
+
+for (const lanes of [1, 2]) {
+  test(`绿灯放行：${lanes} 条车道各有六辆排队车，均能在一次绿灯内连续进入路口`, () => {
+    const definition = makeCrossroads(true);
+    definition.nodes[3].x = -300;
+    for (const road of definition.roads) road.lanes = lanes;
+    const sim = makeSim(1, definition);
+    const people = stageCrossing(sim, Array.from({ length: lanes * 6 }, () => [3, 4]));
+    const approach = sim.net.edgeMap.get(sim.net.key(3, 0));
+    while (sim.cars.length < people.length && sim.time < GREEN) sim.step(0.1);
+    assert.equal(sim.cars.length, people.length);
+    // 把已生成的车排成静止队列，排除生成速度和上游路长对放行时距的影响。
+    const queues = Array.from({ length: lanes }, () => []);
+    for (const [i, car] of sim.cars.entries()) {
+      assert.equal(car.edge, approach.id);
+      car.lane = i % lanes;
+      car.laneChange = null;
+      car.nextLaneChangeAt = Infinity;
+      car.s = approach.length - 4.1 - queues[car.lane].length * (CAR_LENGTH + IDM_S0);
+      car.v = 0;
+      queues[car.lane].push(car.id);
+    }
+    while (sim.signalPhase(0) !== 2 && sim.time < GREEN + ALL_RED + 1) {
+      sim.step(0.1);
+      assert.ok(sim.cars.every(car => !car.cross && car.s < approach.length), '红灯和全红必须截停整个车队');
+    }
+    assert.equal(sim.signalPhase(0), 2);
+    const greenAt = sim.time;
+    const { entered, sameJunctionFrames } = runCrossing(sim, people);
+    assert.ok(sameJunctionFrames > 0, '后车不应等前车完全驶离连接线才进入');
+    for (const queue of queues) {
+      const entries = [...entered].filter(([id]) => queue.includes(id));
+      assert.deepEqual(entries.map(([id]) => id), queue, '同一车道必须按队列顺序放行');
+      const offsets = entries.map(([, t]) => t - greenAt);
+      assert.ok(offsets.at(-1) < GREEN, `每车道六辆车应在第一轮绿灯内进入：${offsets.map(t => t.toFixed(1))}`);
+      for (let i = 1; i < offsets.length; i++) {
+        assert.ok(offsets[i] - offsets[i - 1] < 4,
+          `第 ${i + 1} 辆车的放行时距过长：${offsets.map(t => t.toFixed(1))}`);
+      }
+    }
+  });
+}
+
+test('读档恢复同一直线连接线上的车队，并拒绝车距不足的存档', () => {
+  const definition = makeCrossroads(true);
+  for (const road of definition.roads) road.lanes = 1;
+  const sim = makeSim(1, definition);
+  stageCrossing(sim, [[3, 4], [3, 4]]);
+  for (const person of sim.people) {
+    person.morningDepart = Math.min(person.morningDepart, 200);
+    person.eveningBase = 300;
+  }
+  while (sim.cars.filter(car => car.cross).length < 2 && sim.time < 85) sim.step(0.1);
+  assert.equal(sim.cars.length, 2);
+  assert.ok(sim.cars[0].cross && sim.cars[0].cross.conn === sim.cars[1].cross?.conn);
+  const snapshot = sim.createSnapshot();
+  const restored = createSimulation({ network: sim.net, snapshot });
+  assert.deepEqual(restored.createSnapshot(), snapshot);
+  for (let i = 0; i < 250; i++) {
+    sim.step(0.1);
+    restored.step(0.1);
+  }
+  assert.deepEqual(restored.createSnapshot(), sim.createSnapshot());
+
+  const [front, back] = snapshot.cars;
+  back.s = front.s;
+  back.cross.d = front.cross.d;
+  assert.throws(() => createSimulation({ network: sim.net, snapshot }), /仿真状态无效/);
+});
+
+test('出口回堵：绿灯仍在停止线外等候，出口腾开后恢复放行', () => {
+  const definition = makeCrossroads(true);
+  for (const road of definition.roads) road.lanes = 1;
+  const sim = makeSim(1, definition);
+  const [driver, blocker] = stageCrossing(sim, [[3, 4], [0, 4]]);
+  blocker.morningDepart = GREEN + ALL_RED - 2;
+  while (sim.cars.length < 2 && sim.time < GREEN + ALL_RED) sim.step(0.1);
+  const waiting = sim.cars.find(car => car.personId === driver.id);
+  const stopped = sim.cars.find(car => car.personId === blocker.id);
+  assert.ok(waiting && stopped);
+  const edge = sim.net.edges[waiting.edge];
+  waiting.s = edge.length - 4.1;
+  waiting.v = 0;
+  // 模拟出口持续排队：前车车尾已出路口，但后方空位不到一个车长。
+  for (let i = 0; i < 50; i++) {
+    stopped.s = stopped.length + stopped.length * 0.8;
+    stopped.v = 0;
+    sim.step(0.1);
+    assert.equal(waiting.cross, null);
+    assert.ok(waiting.s < edge.length);
+  }
+  assert.equal(sim.signalPhase(0), 2);
+  while (!waiting.cross && sim.time < 2 * GREEN + ALL_RED) sim.step(0.1);
+  assert.ok(waiting.cross, '出口恢复后应在本轮绿灯继续放行');
+});
 
 test('四臂路口连接线：相对直行/相对右转不冲突，正交直行冲突且矩阵对称', () => {
   const sim = makeSim(1, makeCrossroads());
@@ -743,21 +852,34 @@ test('无信号四臂路口：相对直行与相对右转可以同帧进入同�
   }
 });
 
+test('信号按两个完整绿灯和两次全红的时长循环', () => {
+  const sim = makeSim(1, makeCrossroads(true));
+  for (const [phase, duration] of [GREEN, ALL_RED, GREEN, ALL_RED].entries()) {
+    assert.equal(sim.signalPhase(0), phase);
+    sim.step(duration - 0.125);
+    assert.equal(sim.signalPhase(0), phase);
+    sim.step(0.125);
+    assert.equal(sim.signalPhase(0), (phase + 1) % 4);
+  }
+});
+
 test('信号四臂路口：相对直行只在对应绿灯时进入，且可并行', () => {
   const sim = makeSim(1, makeCrossroads(true));
   const people = stageCrossing(sim, [[3, 4], [4, 3]]);
   assert.ok(runCrossing(sim, people).sameJunctionFrames > 0);
 });
 
-test('无信号四臂路口：正交直行与共用出口互斥，依次释放后都真实到达', () => {
-  for (const [name, movements] of [
-    ['正交直行', [[1, 2], [3, 4]]],
-    ['共用西出口', [[1, 3], [2, 3]]]
-  ]) {
-    const sim = makeSim(1, makeCrossroads());
-    const people = stageCrossing(sim, movements);
-    const { sameJunctionFrames } = runCrossing(sim, people);
-    assert.equal(sameJunctionFrames, 0,
-      `${name}：冲突车辆不能同帧占用中心路口`);
-  }
+test('正交直行在先行车驶过冲突区后可交叠通行，不必等它离开整个路口', () => {
+  const sim = makeSim(1, makeCrossroads());
+  const people = stageCrossing(sim, [[1, 2], [3, 4]]);
+  assert.ok(runCrossing(sim, people).sameJunctionFrames > 0);
+});
+
+test('共用同一出口车道的转向不能提前放行', () => {
+  const sim = makeSim(1, makeCrossroads());
+  const left = crossConnector(sim.net, 2, 3, 0, 0);
+  const right = crossConnector(sim.net, 1, 3, 1, 0);
+  assert.equal(sim.net.connectorClearance(left, right), left.len + CAR_LENGTH);
+  const people = stageCrossing(sim, [[1, 3], [2, 3]]);
+  assert.equal(runCrossing(sim, people).sameJunctionFrames, 0);
 });

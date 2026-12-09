@@ -15,7 +15,7 @@ const JUNCTION_MARGIN_PX = 0.25;
 function sweptBox(a, b, ux, uy) {
   return {
     x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, ux, uy,
-    length: (CAR_BODY_PX + Math.hypot(b.x - a.x, b.y - a.y)) / 2 + JUNCTION_MARGIN_PX,
+    halfLength: (CAR_BODY_PX + Math.hypot(b.x - a.x, b.y - a.y)) / 2 + JUNCTION_MARGIN_PX,
     width: CAR_BODY_W_PX / 2 + JUNCTION_MARGIN_PX
   };
 }
@@ -25,10 +25,10 @@ function sweptBoxesOverlap(a, b) {
   const dy = b.y - a.y;
   const cos = Math.abs(a.ux * b.ux + a.uy * b.uy);
   const sin = Math.abs(a.ux * b.uy - a.uy * b.ux);
-  return Math.abs(dx * a.ux + dy * a.uy) <= a.length + b.length * cos + b.width * sin
-    && Math.abs(dy * a.ux - dx * a.uy) <= a.width + b.length * sin + b.width * cos
-    && Math.abs(dx * b.ux + dy * b.uy) <= b.length + a.length * cos + a.width * sin
-    && Math.abs(dy * b.ux - dx * b.uy) <= b.width + a.length * sin + a.width * cos;
+  return Math.abs(dx * a.ux + dy * a.uy) <= a.halfLength + b.halfLength * cos + b.width * sin
+    && Math.abs(dy * a.ux - dx * a.uy) <= a.width + b.halfLength * sin + b.width * cos
+    && Math.abs(dx * b.ux + dy * b.uy) <= b.halfLength + a.halfLength * cos + a.width * sin
+    && Math.abs(dy * b.ux - dx * b.uy) <= b.width + a.halfLength * sin + a.width * cos;
 }
 
 export function createDefaultNetworkDefinition() {
@@ -89,7 +89,7 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const incomingEdges = new Map(nodes.map(n => [n.id, []]));
   const connectors = new Map();
   const connectorSweeps = new WeakMap();
-  const connectorConflicts = new WeakMap();
+  const connectorClearances = new WeakMap();
   const homeColumns = definition.homeColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const workColumns = definition.workColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const bounds = nodes.reduce((bounds, n) => ({
@@ -422,6 +422,9 @@ function makeConnector(fromEdge, toEdge, fromLane, toLane) {
     cum,
     totalPx,
     len: totalPx * M_PER_PX,
+    // 只有没有横向偏移的直线能直接用弧长净距保证车身不重叠。
+    straight: dot > 0 && Math.abs(crs) < 1e-9
+      && Math.abs((p1.x - p0.x) * fromEdge.uy - (p1.y - p0.y) * fromEdge.ux) < 1e-9,
     vCap
   };
 }
@@ -458,7 +461,7 @@ function connPoint(conn, dMeters) {
   };
 }
 
-// 覆盖车头刚进路口到车尾完全驶离，包括两端仍在直线车道上的车身中心。
+// 每段同时记录车身扫掠范围和车头进度上界。即使车辆在冲突区停车，也不会提前解锁。
 function connectorSweep(conn) {
   let sweep = connectorSweeps.get(conn);
   if (sweep) return sweep;
@@ -468,36 +471,51 @@ function connectorSweep(conn) {
   const halfBody = CAR_BODY_PX * M_PER_PX / 2;
   const first = conn.pts[0];
   const last = conn.pts.at(-1);
-  sweep = [sweptBox(lanePointAt(from, from.length - halfBody, conn.fromLane), first, from.ux, from.uy)];
+  sweep = [{ ...sweptBox(lanePointAt(from, from.length - halfBody, conn.fromLane), first, from.ux, from.uy), end: halfBody }];
   for (let i = 1; i < conn.pts.length; i++) {
     const a = conn.pts[i - 1];
     const b = conn.pts[i];
     const angle = Math.atan2(b.y - a.y, b.x - a.x);
-    sweep.push(sweptBox(a, b, Math.cos(angle), Math.sin(angle)));
+    sweep.push({ ...sweptBox(a, b, Math.cos(angle), Math.sin(angle)), end: conn.cum[i] * M_PER_PX + halfBody });
   }
-  sweep.push(sweptBox(last, lanePointAt(to, halfBody, conn.toLane), to.ux, to.uy));
+  sweep.push({ ...sweptBox(last, lanePointAt(to, halfBody, conn.toLane), to.ux, to.uy), end: conn.len + 2 * halfBody });
   connectorSweeps.set(conn, sweep);
   return sweep;
 }
 
-function connectorsConflict(a, b) {
-  if (a === b) return true;
-  if (edges[a.fromId].to !== edges[b.fromId].to) return false;
-  let pairs = connectorConflicts.get(a);
+// a 实际驶过最后一段可能与 b 重叠的区域后，b 才能进入；不预测 a 的速度或到达时间。
+function connectorClearance(a, b) {
+  if (edges[a.fromId].to !== edges[b.fromId].to) return -Infinity;
+  let pairs = connectorClearances.get(a);
   if (pairs?.has(b)) return pairs.get(b);
-  const reverse = connectorConflicts.get(b);
-  if (reverse?.has(a)) return reverse.get(a);
 
-  const conflict = connectorSweep(a).some(boxA => connectorSweep(b).some(boxB => sweptBoxesOverlap(boxA, boxB)));
-  if (!pairs) connectorConflicts.set(a, pairs = new WeakMap());
-  pairs.set(b, conflict);
-  return conflict;
+  let clearA = -Infinity;
+  let clearB = -Infinity;
+  for (const boxA of connectorSweep(a)) {
+    for (const boxB of connectorSweep(b)) {
+      if (!sweptBoxesOverlap(boxA, boxB)) continue;
+      clearA = Math.max(clearA, boxA.end);
+      clearB = Math.max(clearB, boxB.end);
+    }
+  }
+  if (!pairs) connectorClearances.set(a, pairs = new WeakMap());
+  pairs.set(b, clearA);
+  if (a !== b) {
+    let reverse = connectorClearances.get(b);
+    if (!reverse) connectorClearances.set(b, reverse = new WeakMap());
+    reverse.set(a, clearB);
+  }
+  return clearA;
+}
+
+function connectorsConflict(a, b) {
+  return connectorClearance(a, b) !== -Infinity;
 }
 
   return {
     nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro, walk,
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     nodeId, key, pointOf, stationPoint, nearestStation,
-    lanePointAt, getConnector, connPoint, connectorsConflict
+    lanePointAt, getConnector, connPoint, connectorsConflict, connectorClearance
   };
 }
