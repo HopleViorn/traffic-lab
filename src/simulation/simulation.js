@@ -2,7 +2,7 @@ import {
   POPULATION, DAY_LENGTH, ENTRY_CLEARANCE, CAR_LENGTH, MAX_CAR_LEG_TIME,
   GREEN, ALL_RED, STOP_SIGN_WAIT, IDM_A, IDM_B, IDM_T, IDM_S0,
   METRO_CAPACITY, METRO_SPEED, METRO_DWELL, WALK_SPEED,
-  M_PER_PX, MAX_SPEED
+  M_PER_PX, MAX_SPEED, LANE_CHANGE_SECONDS
 } from './constants.js';
 import { clamp, lerp, mulberry32 } from './utils.js';
 import { createNetwork } from './network.js';
@@ -15,6 +15,22 @@ import { createMetroPlanner, METRO_TRANSFER_TIME } from './metro.js';
 const MIN_GAP = 0.6;
 // 合流进一条车道时至少要留出的净距：不能一进路口就贴着前车车尾。
 const JOIN_GAP = IDM_S0;
+const ARRIVAL_BUFFER = 0.2;
+// 排队的车头离停止线留出余量，避免贴到相邻车道转弯时外摆的车尾。
+const STOP_LINE_BUFFER = 2.5;
+const LANE_CHANGE_COOLDOWN = 4;
+const MAX_CUT_IN_BRAKE = 2.5;
+const MOBIL_POLITENESS = 0.25;
+const MOBIL_MIN_GAIN = 0.35;
+
+function idmAcceleration(v, v0, gap, leadV) {
+  const desiredGap = IDM_S0 + Math.max(0, v * IDM_T + v * (v - leadV) / (2 * Math.sqrt(IDM_A * IDM_B)));
+  return IDM_A * (1 - (v / Math.max(0.2, v0)) ** 4 - (desiredGap / Math.max(0.4, gap)) ** 2);
+}
+
+function newDrivingStats() {
+  return { arrived: 0, timedOut: 0, stuckOnRoad: 0, stuckInJunction: 0, laneChanges: 0 };
+}
 
 // 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
 export function createSimulation({
@@ -32,7 +48,7 @@ export function createSimulation({
 
   let people = [];
   let cars = [];
-  let nodeBusy = new Array(nodes.length).fill(null);
+  const junctionReservations = nodes.map(() => new Map());
   let trains = [];
   let stationQueues = metro.stations.map(() => []);
   let selectedPerson = null;
@@ -47,6 +63,7 @@ export function createSimulation({
   let morningDone = 0;
   let eveningDone = 0;
   let carLegs = 0;
+  let drivingStats = newDrivingStats();
   let metroLegs = 0;
   let walkLegs = 0;
   let nextCarId = 1;
@@ -101,11 +118,12 @@ function isGreen(nodeIndex, axis) {
     morningDone = 0;
     eveningDone = 0;
     carLegs = 0;
+    drivingStats = newDrivingStats();
     metroLegs = 0;
     walkLegs = 0;
     nextCarId = 1;
     for (const edgeCars of carsByEdge) edgeCars.length = 0;
-    nodeBusy = new Array(nodes.length).fill(null);
+    for (const reservations of junctionReservations) reservations.clear();
     initPeople();
     initTrains();
     resetSignals();
@@ -118,13 +136,14 @@ function isGreen(nodeIndex, axis) {
     dayStart = simTime;
     cars = [];
     for (const edgeCars of carsByEdge) edgeCars.length = 0;
-    nodeBusy = new Array(nodes.length).fill(null);
+    for (const reservations of junctionReservations) reservations.clear();
     selectedPerson = null;
     morningDeparted = 0;
     eveningDeparted = 0;
     morningDone = 0;
     eveningDone = 0;
     carLegs = 0;
+    drivingStats = newDrivingStats();
     metroLegs = 0;
     walkLegs = 0;
     nextCarId = 1;
@@ -293,16 +312,21 @@ function updatePeople(dt) {
 function createCar(person, route, destination, leg) {
   const firstEdge = route.edges[0];
 
-  // 起点排满时先不生成，等下一帧再试。
-  // 另外：路口里正有车要拐进这条车道（含并线车道）时也不能凭空出现，
-  // 否则会直接压到过路车上。
-  if (cars.some(c => c.cross && laneOf(c.cross.toEdgeId, firstEdge))) return false;
-  if (laneBlocked(firstEdge, CAR_LENGTH + JOIN_GAP)) return false;
+  const preferred = preferredLane(firstEdge, route.edges[1]) ?? firstEdge.lanes - 1;
+  const lane = firstEdge.laneCenters.map((_, i) => i)
+    .sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred))
+    .find(i => !cars.some(c => c.cross && laneOf(c.cross.toEdgeId, c.cross.toLane, firstEdge, i))
+      && !laneBlocked(firstEdge, i, CAR_LENGTH + JOIN_GAP));
+  if (lane === undefined) return false;
 
   const car = {
     id: nextCarId++,
     personId: person.id,
     edge: firstEdge.id,
+    lane,
+    laneChange: null,
+    nextLaneChangeAt: 0,
+    nextLane: null,
     // 车头落在 stop line 之后一个车长的位置：整台车都在路段上，不会插进路口
     s: CAR_LENGTH,
     v: Math.min(6, firstEdge.speed),
@@ -327,69 +351,132 @@ function createCar(person, route, destination, leg) {
   return true;
 }
 
-// 同车道前车：返回“最靠后的前车车尾”和它的速度。
-// 两车 s 恰好相等时用 id 决出先后，否则双方都会把对方当成自己身后而不减速。
-// edge.peers 里的路段与本路段是同一条车道（例如匝道末端压在地面车道上），
-// 它们的车要按 shift 换算到本路段的 s 一起比较。
-function laneEach(edge, visit) {
-  for (const o of carsOnEdge(edge.id)) visit(o, o.s);
-  for (const p of edge.peers) {
-    for (const o of carsOnEdge(p.edgeId)) visit(o, o.s + p.shift);
+function occupiesLane(car, lane) {
+  return car.lane === lane || car.laneChange?.to === lane;
+}
+
+function laneEach(edge, lane, visit, includeStartPeers = false) {
+  const { peers, startPeers } = edge.laneCenters[lane];
+  for (const o of carsOnEdge(edge.id)) {
+    if (occupiesLane(o, lane)) visit(o, o.s);
+  }
+  for (const p of includeStartPeers ? [...peers, ...startPeers] : peers) {
+    for (const o of carsOnEdge(p.edgeId)) {
+      if (occupiesLane(o, p.lane)) visit(o, o.s + p.shift);
+    }
   }
 }
 
-// otherId 是否用着 edge 这条车道（本身、并线车道，或从同一停止线分岔出去的路段）
-function laneOf(otherId, edge) {
-  if (otherId === edge.id) return true;
-  return edge.peers.some(p => p.edgeId === otherId)
-    || edge.startPeers.some(p => p.edgeId === otherId);
+function laneOf(otherId, otherLane, edge, lane) {
+  const { peers, startPeers } = edge.laneCenters[lane];
+  const matches = p => p.edgeId === otherId && p.lane === otherLane;
+  return (otherId === edge.id && otherLane === lane) || peers.some(matches) || startPeers.some(matches);
 }
 
-function leadOf(edge, car) {
-  let rear = Infinity;
-  let v = 0;
-  laneEach(edge, (o, s) => {
-    if (o === car) return;
-    const ahead = s > car.s || (s === car.s && o.id > car.id);
-    if (!ahead) return;
-    const r = s - o.length;
-    if (r < rear) { rear = r; v = o.v; }
-  });
-  return { rear, v };
-}
-
-// 本车道（含并线车道）上，本车车头最多能停到哪：最近的前车车尾再退一个合流净距。
-// 车头已经在本车车身范围之后的（整台车都在后面）不算障碍，免得远处的车把路口堵死。
-function joinRoom(edge, car) {
-  let room = Infinity;
-  const floor = -car.length / 2;
-  laneEach(edge, (o, s) => {
-    if (o === car || s < floor) return;
-    const r = s - o.length - JOIN_GAP;
-    if (r < room) room = r;
-  });
-  return room;
-}
-
-// 车道上 stop line 之后 clearance 米内是否已经有车。除了并线车道（合流），
-// 还要看从同一个停止线分岔出去的另一条路段：出路口那几十米抢的是同一个位置。
-function laneBlocked(edge, clearance) {
-  let blocked = false;
+function laneNeighbours(edge, lane, car) {
+  const lead = { rear: Infinity, v: 0 };
+  let follower = null;
   const visit = (o, s) => {
-    if (s > 0 && s - o.length < clearance) blocked = true;
+    if (o === car) return;
+    if (s > car.s || (s === car.s && o.id > car.id)) {
+      const rear = s - o.length;
+      if (rear < lead.rear) { lead.rear = rear; lead.v = o.v; }
+    } else if (!follower || s > follower.s) {
+      follower = { car: o, s };
+    }
   };
-  laneEach(edge, visit);
-  for (const p of edge.startPeers) {
-    for (const o of carsOnEdge(p.edgeId)) visit(o, o.s + p.shift);
+  laneEach(edge, lane, visit);
+  // 出口一旦被路口车辆预留，合流车道上的后车就应提前给它留出车身空间。
+  for (const o of cars) {
+    const cross = o.cross;
+    if (!cross || o === car) continue;
+    const s = Math.max(0, cross.d - cross.conn.len);
+    if (cross.toEdgeId === edge.id && cross.toLane === lane) visit(o, s);
+    else {
+      const peer = edge.laneCenters[lane].peers.find(p => p.edgeId === cross.toEdgeId && p.lane === cross.toLane);
+      if (peer) visit(o, s + peer.shift);
+    }
   }
+  return { lead, follower };
+}
+
+// 换算到出口车道坐标；排除入口停止线后方的远处并线车辆。
+function exitLeader(edge, lane, car, floor = -car.length / 2) {
+  const lead = { rear: Infinity, v: 0 };
+  laneEach(edge, lane, (o, s) => {
+    if (o === car || s < floor) return;
+    const rear = s - o.length;
+    if (rear < lead.rear) { lead.rear = rear; lead.v = o.v; }
+  }, true);
+  return lead;
+}
+
+function laneBlocked(edge, lane, clearance) {
+  let blocked = false;
+  laneEach(edge, lane, (o, s) => {
+    if (s > -CAR_LENGTH - JOIN_GAP && s - o.length < clearance) blocked = true;
+  }, true);
   return blocked;
+}
+
+function preferredLane(edge, next) {
+  if (!next || edge.lanes < 2) return null;
+  if (nodes[edge.to].express && next.roadClass === 'ramp') return edge.lanes - 1;
+  const turn = Math.atan2(edge.ux * next.uy - edge.uy * next.ux, edge.ux * next.ux + edge.uy * next.uy);
+  if (Math.abs(turn) < 0.35) return null;
+  return turn < 0 ? 0 : edge.lanes - 1;
+}
+
+function chooseExitLane(edge, next, afterNext, car) {
+  const preferred = preferredLane(next, afterNext)
+    ?? (edge.roadClass === 'ramp' ? next.lanes - 1 : Math.min(car.lane, next.lanes - 1));
+  if (!laneBlocked(next, preferred, ENTRY_CLEARANCE)) return preferred;
+  const available = next.laneCenters.findIndex((_, i) => i !== preferred && !laneBlocked(next, i, ENTRY_CLEARANCE));
+  return available < 0 ? preferred : available;
+}
+
+function considerLaneChange(edge, car, preferred) {
+  const remaining = edge.length - car.s;
+  if (edge.lanes < 2 || car.laneChange || simTime < car.nextLaneChangeAt
+    || car.s < car.length * 2 || remaining < Math.max(30, car.v * LANE_CHANGE_SECONDS + car.length)) return;
+
+  const origin = laneNeighbours(edge, car.lane, car);
+  const egoAcc = lead => idmAcceleration(car.v, edge.speed, lead.rear - car.s, lead.v);
+  const followerAcc = (follower, rear, v) => idmAcceleration(follower.car.v, edge.speed, rear - follower.s, v);
+  const rear = car.s - car.length;
+  const strategic = preferred !== null && remaining < 110;
+  let bestLane = null;
+  let bestGain = MOBIL_MIN_GAIN;
+  for (const lane of [car.lane - 1, car.lane + 1]) {
+    if (!edge.laneCenters[lane] || (strategic && lane !== preferred)) continue;
+    const target = laneNeighbours(edge, lane, car);
+    if (target.lead.rear - car.s < JOIN_GAP + Math.max(0, car.v - target.lead.v) * 0.8) continue;
+    let impact = 0;
+    if (target.follower) {
+      const { follower } = target;
+      if (rear - follower.s < JOIN_GAP + Math.max(0, follower.car.v - car.v) * LANE_CHANGE_SECONDS) continue;
+      const after = followerAcc(follower, rear, car.v);
+      if (after < -MAX_CUT_IN_BRAKE) continue;
+      impact += after - followerAcc(follower, target.lead.rear, target.lead.v);
+    }
+    if (origin.follower) {
+      const { follower } = origin;
+      impact += followerAcc(follower, origin.lead.rear, origin.lead.v) - followerAcc(follower, rear, car.v);
+    }
+    const gain = egoAcc(target.lead) - egoAcc(origin.lead) + MOBIL_POLITENESS * impact;
+    if (strategic || gain > bestGain) {
+      bestGain = gain;
+      bestLane = lane;
+    }
+  }
+  if (bestLane !== null) car.laneChange = { from: car.lane, to: bestLane, progress: 0 };
 }
 
 function updateCar(car, dt) {
   if (car.cross) { updateCross(car, dt); return; }
 
-  if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) { arriveCar(car); return; }
-  if (car.stuckTime > 120) { arriveCar(car); return; }
+  if (car.stuckTime > 120) { arriveCar(car, 'stuckOnRoad'); return; }
+  if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) { arriveCar(car, 'timedOut'); return; }
 
   const edge = edges[car.edge];
   const toStop = edge.length - car.s;
@@ -408,8 +495,23 @@ function updateCar(car, dt) {
   if (!isFinalEdge && car.route.length >= 2) {
     nextEdge = edgeMap.get(key(edge.to, car.route[1])) || null;
   }
+  considerLaneChange(edge, car, preferredLane(edge, nextEdge));
+  if (car.laneChange) {
+    const change = car.laneChange;
+    change.progress = Math.min(1, change.progress + dt / LANE_CHANGE_SECONDS);
+    if (change.progress >= 1) {
+      car.lane = change.to;
+      car.laneChange = null;
+      car.nextLaneChangeAt = simTime + LANE_CHANGE_COOLDOWN;
+      drivingStats.laneChanges++;
+    }
+  }
+
+  const afterNext = nextEdge && car.route.length >= 3
+    ? edgeMap.get(key(nextEdge.to, car.route[2])) : null;
   car.nextEdgeId = nextEdge ? nextEdge.id : null;
-  car.nextConn = nextEdge ? net.getConnector(edge.id, nextEdge.id) : null;
+  car.nextLane = nextEdge ? chooseExitLane(edge, nextEdge, afterNext, car) : null;
+  car.nextConn = nextEdge ? net.getConnector(edge.id, nextEdge.id, car.lane, car.nextLane) : null;
 
   // 停车标志路口（支路-支路）：提前把停止线当成必停点，停稳后再计时 1.2s
   let stopSignHold = false;
@@ -427,53 +529,50 @@ function updateCar(car, dt) {
     }
   }
 
-  // 绿灯 + 路口空闲 + 出口有净空，三者同时满足才进路口
-  let canGo = true;
-  if (!isFinalEdge) {
-    canGo = !!nextEdge
-      && !stopSignHold
-      && isGreen(edge.to, edge.axis)
-      && nodeBusy[edge.to] === null
-      && !laneBlocked(nextEdge, ENTRY_CLEARANCE);
-  }
+  // 保留信号、停牌和出口净空规则，只在无冲突预约时放行。
+  const canGo = isFinalEdge || (!!nextEdge
+    && !stopSignHold
+    && isGreen(edge.to, edge.axis)
+    && !car.laneChange
+    && !laneBlocked(nextEdge, car.nextLane, ENTRY_CLEARANCE)
+    && canReserveCross(edge.to, car.nextConn));
 
-  // 同车道前车：前保险杠到前车车尾（并线车道一起算）
-  const lead = leadOf(edge, car);
-  let gap = lead.rear - car.s;
-  let leadV = lead.v;
-  // 硬兜底：位置上限永远不超过前车车尾 - MIN_GAP，任何一帧都不可能压上去
+  const { lead } = laneNeighbours(edge, car.lane, car);
   let sLimit = lead.rear - MIN_GAP;
-
-  if (isFinalEdge || !canGo) {
-    // 停止线当作一个静止障碍物
-    const dStop = edge.length - car.s;
-    if (dStop <= gap) { gap = dStop; leadV = 0; }
-    sLimit = Math.min(sLimit, edge.length - 0.2);
-  }
-
-  // 期望速度：路段限速，接近转弯时按“过弯限速 + 舒适制动”提前减速
   let v0 = edge.speed;
-  if (car.nextConn && !isFinalEdge) {
-    const d = Math.max(0, edge.length - car.s);
-    const cap = Math.sqrt(car.nextConn.vCap * car.nextConn.vCap + 2 * 2.4 * d);
-    if (cap < v0) v0 = cap;
+  if (car.nextConn) {
+    const cap = Math.sqrt(car.nextConn.vCap ** 2 + 2 * 2.4 * Math.max(0, toStop));
+    v0 = Math.min(v0, cap);
+  }
+  let acc = idmAcceleration(car.v, v0, lead.rear - car.s, lead.v);
+
+  if (car.laneChange) {
+    const { lead: target } = laneNeighbours(edge, car.laneChange.to, car);
+    acc = Math.min(acc, idmAcceleration(car.v, v0, target.rear - car.s, target.v));
+    sLimit = Math.min(sLimit, target.rear - MIN_GAP);
+  }
+  if (canGo && car.nextConn) {
+    const exit = exitLeader(nextEdge, car.nextLane, car);
+    const rear = edge.length + car.nextConn.len + exit.rear;
+    acc = Math.min(acc, idmAcceleration(car.v, v0, rear - car.s, exit.v));
+    sLimit = Math.min(sLimit, rear - MIN_GAP);
+  }
+  if (isFinalEdge || !canGo) {
+    sLimit = Math.min(sLimit, edge.length - (isFinalEdge ? ARRIVAL_BUFFER : STOP_LINE_BUFFER));
+    if (isFinalEdge) {
+      // 到达判定在停止线前 0.3m；不能把终点当 IDM 前车，否则会停在 IDM_S0 外。
+      const arrivalSpeed = Math.sqrt(2 * IDM_B * Math.max(0, toStop - ARRIVAL_BUFFER));
+      acc = Math.min(acc, (Math.max(1, arrivalSpeed) - car.v) * 3.5);
+    } else {
+      const stopGap = toStop - (edge.lanes > 1 ? STOP_LINE_BUFFER : 0);
+      acc = Math.min(acc, idmAcceleration(car.v, v0, stopGap, 0));
+    }
   }
 
-  const gapE = Math.max(0.4, gap);
-  const sStar = IDM_S0 + Math.max(
-    0,
-    car.v * IDM_T + car.v * (car.v - leadV) / (2 * Math.sqrt(IDM_A * IDM_B))
-  );
-  let acc = IDM_A * (1 - Math.pow(car.v / Math.max(0.2, v0), 4) - Math.pow(sStar / gapE, 2));
-  acc = clamp(acc, -7, IDM_A);
-
-  car.v = clamp(car.v + acc * dt, 0, Math.min(edge.speed * 1.05, MAX_SPEED));
-  let sNew = car.s + car.v * dt;
-  if (sNew > sLimit) {
-    sNew = Math.max(car.s, sLimit);
-    car.v = Math.min(car.v, Math.max(0, leadV));
-  }
-  car.s = sNew;
+  car.v = clamp(car.v + clamp(acc, -7, IDM_A) * dt, 0, Math.min(edge.speed, MAX_SPEED));
+  const traverse = Math.min(car.v * dt, Math.max(0, sLimit - car.s));
+  car.s += traverse;
+  if (traverse < car.v * dt) car.v = traverse / dt;
 
   if (car.v < 0.25) car.stuckTime += dt;
   else car.stuckTime = 0;
@@ -483,20 +582,28 @@ function updateCar(car, dt) {
     return;
   }
 
-  if (canGo && car.s >= edge.length - 0.2) startCross(car, edge, nextEdge);
+  if (canGo && car.s >= edge.length) startCross(car, edge, nextEdge);
+}
+
+function canReserveCross(nodeId, conn) {
+  for (const { cross } of junctionReservations[nodeId].values()) {
+    if (net.connectorsConflict(conn, cross.conn)) return false;
+  }
+  return true;
 }
 
 function startCross(car, edge, nextEdge) {
-  const conn = car.nextConn || net.getConnector(edge.id, nextEdge.id);
-  nodeBusy[edge.to] = car.id;
   car.cross = {
-    conn,
-    d: Math.max(0, car.s - edge.length),   // 接上进入路口时多走的那一点，位置不跳
+    conn: car.nextConn,
+    d: car.s - edge.length,
     fromEdgeId: edge.id,
+    fromLane: car.lane,
     toEdgeId: nextEdge.id,
+    toLane: car.nextLane,
     nodeId: edge.to,
     sBase: edge.length
   };
+  junctionReservations[edge.to].set(car.id, car);
   car.stuckTime = 0;
 }
 
@@ -507,31 +614,27 @@ function updateCross(car, dt) {
 
   // 出口车道能停到哪里（toEdge 的 s 坐标，前保险杠上限）：
   // 前车车尾再退一个合流净距，所以一进路口就不会贴上前车
-  const exitRoom = Math.max(0, joinRoom(toEdge, car));
+  const exit = exitLeader(toEdge, c.toLane, car, Math.max(-car.length / 2, c.d - conn.len));
+  const exitRear = conn.len + exit.rear;
+  const v0 = Math.min(conn.vCap, toEdge.speed);
+  // 自由通过时跟踪过弯限速；有下游前车时额外约束跟驰加速度。
+  const freeAcc = (v0 - car.v) * 3.5;
+  const followingCorrection = idmAcceleration(car.v, v0, exitRear - c.d, exit.v)
+    - idmAcceleration(car.v, v0, Infinity, 0);
+  const acc = freeAcc + followingCorrection;
+  car.v = Math.max(0, car.v + clamp(acc, -7, 3) * dt);
 
-  let v0 = Math.min(conn.vCap, toEdge.speed);
-  const remain = conn.len - c.d;
-  if (remain < 6 && exitRoom < 0.5) v0 = 0;
-
-  const acc = clamp((v0 - car.v) * 3.5, -6, 3);
-  car.v = Math.max(0, car.v + acc * dt);
-
-  const maxD = conn.len + exitRoom;
-  let d = c.d + car.v * dt;
-  if (d > maxD) {
-    d = Math.max(c.d, maxD);
-    car.v = 0;
-  }
-  c.d = d;
-  car.s = c.sBase + d;
+  const traverse = Math.min(car.v * dt, Math.max(0, exitRear - JOIN_GAP - c.d));
+  c.d += traverse;
+  if (traverse < car.v * dt) car.v = traverse / dt;
+  car.s = c.sBase + c.d;
   car.stuckTime = car.v < 0.25 ? car.stuckTime + dt : 0;
 
   // 出口被别处的车堵死时兜底，避免长期占着路口
-  if (car.stuckTime > 30) { arriveCar(car); return; }
+  if (car.stuckTime > 30) { arriveCar(car, 'stuckInJunction'); return; }
 
-  // 等车身中心（而不是前保险杠）越过连接线终点再接上出口车道，位置和朝向都连续。
-  // d 已被 exitRoom 夹住，所以接上去的 s 一定落在前车车尾之后。
-  if (c.d >= conn.len + car.length / 2 - 1e-6) finishCross(car);
+  // 车尾越过连接线终点后才释放预约；此前车身中心已沿出口车道渲染。
+  if (c.d >= conn.len + car.length - 1e-6) finishCross(car);
 }
 
 function finishCross(car) {
@@ -542,12 +645,13 @@ function finishCross(car) {
   const i = fromCars.indexOf(car);
   if (i >= 0) fromCars.splice(i, 1);
 
-  // d 已经被出口净距夹住，这里只需再兜一次底，保证 s 不越过前车车尾
-  const leftover = Math.max(0, c.d - c.conn.len);
-  const room = joinRoom(toEdge, car);
-  car.s = Math.max(0, Math.min(leftover, room));
+  car.s = c.d - c.conn.len;
   car.edge = toEdge.id;
+  car.lane = c.toLane;
   car.cross = null;
+  car.nextEdgeId = null;
+  car.nextLane = null;
+  car.nextConn = null;
   car.yieldNode = null;
   car.yieldTimer = 0;
   car.v = Math.min(car.v, toEdge.speed);
@@ -556,12 +660,13 @@ function finishCross(car) {
   car.planTime = 0;
   car.stuckTime = 0;
 
-  if (nodeBusy[c.nodeId] === car.id) nodeBusy[c.nodeId] = null;
+  junctionReservations[c.nodeId].delete(car.id);
 }
 
-function arriveCar(car) {
+function arriveCar(car, reason = 'arrived') {
+  drivingStats[reason]++;
   if (car.cross) {
-    if (nodeBusy[car.cross.nodeId] === car.id) nodeBusy[car.cross.nodeId] = null;
+    junctionReservations[car.cross.nodeId].delete(car.id);
     car.cross = null;
   }
   const edgeCars = carsOnEdge(car.edge);
@@ -665,10 +770,7 @@ function update(dt) {
   updatePeople(dt);
   updateTrains(dt);
 
-  // 从前往后更新（过路口的车最先），后车用到的前车位置是本帧最新的
-  for (const edgeCars of carsByEdge) {
-    if (edgeCars.length > 1) edgeCars.sort((a, b) => b.s - a.s);
-  }
+  // 过路口的车先更新；同一路段前车先于后车更新。
   const order = [...cars].sort((a, b) => (b.cross ? 1 : 0) - (a.cross ? 1 : 0) || b.s - a.s || b.id - a.id);
   for (const car of order) updateCar(car, dt);
 }
@@ -684,6 +786,7 @@ function update(dt) {
     return structuredClone({
       simTime, dayStart, dayIndex, paused, speedMultiplier, nextCarId,
       counts: { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs, walkLegs },
+      drivingStats,
       randomState: random.getState(), selectedPersonId: selectedPerson?.id ?? null,
       signals, trains,
       people: people.map(({ metroPlan, nextDepartureTry, ...p }) => ({
@@ -706,6 +809,7 @@ function update(dt) {
       Number.isSafeInteger(value) && value >= min && value <= max
     );
     const validIndex = (value, list) => uint(value, 0, list.length - 1);
+    const validLane = (lane, edgeId) => uint(lane, 0, edges[edgeId].lanes - 1);
     const validPersonId = id => uint(id, 1, POPULATION);
     const counts = ['morningDeparted', 'eveningDeparted', 'morningDone', 'eveningDone', 'carLegs', 'metroLegs', 'walkLegs'];
 
@@ -717,6 +821,13 @@ function update(dt) {
       && (data.selectedPersonId === null || validPersonId(data.selectedPersonId))
       && Array.isArray(data.signals) && data.signals.length === nodes.length
       && Array.from(data.signals).every(s => uint(s?.phase, 0, 3) && finite(s.timer)));
+
+    if (data.drivingStats !== undefined) {
+      requireState(Object.keys(drivingStats).every(k => uint(data.drivingStats?.[k])));
+      const { arrived, timedOut, stuckOnRoad, stuckInJunction } = data.drivingStats;
+      requireState(arrived + timedOut + stuckOnRoad + stuckInJunction <= data.counts.carLegs);
+      for (const k of Object.keys(drivingStats)) drivingStats[k] = data.drivingStats[k];
+    }
 
     requireState(Array.isArray(data.people) && data.people.length === POPULATION);
     const personStates = ['home', 'at_work', 'done', 'driving', 'walking_to_station', 'walking_to_dest', 'waiting', 'on_train'];
@@ -745,23 +856,46 @@ function update(dt) {
     }
     const personById = id => validPersonId(id) ? data.people[id - 1] : null;
 
+    const legacyDrivingState = data.drivingStats === undefined;
     const carById = new Map();
     for (const car of data.cars) {
       const owner = personById(car.personId);
       requireState(uint(car.id, 1, data.nextCarId - 1) && !carById.has(car.id)
         && owner?.state === 'driving' && owner.carId === car.id && validIndex(car.edge, edges)
-        && validIndex(car.destination, nodes) && car.route.every(id => validIndex(id, nodes))
+        && validIndex(car.destination, nodes) && Array.isArray(car.route) && car.route.every(id => validIndex(id, nodes))
         && (car.nextEdgeId === null || validIndex(car.nextEdgeId, edges))
-        && finite(car.s, car.v, car.spawnTime, car.planTime, car.stuckTime, car.length, car.yieldTimer) && car.length > 0);
+        && finite(car.s, car.v, car.spawnTime, car.planTime, car.stuckTime, car.yieldTimer) && car.length === CAR_LENGTH);
+      if (legacyDrivingState) {
+        // 旧存档的唯一车道与现在的内侧车道中心线一致。
+        car.lane = 0;
+        car.laneChange = null;
+        car.nextLaneChangeAt = 0;
+        if (car.nextEdgeId !== null && edges[car.nextEdgeId].from !== edges[car.edge].to) car.nextEdgeId = null;
+        car.nextLane = car.nextEdgeId === null ? null : 0;
+      }
+      requireState(validLane(car.lane, car.edge) && finite(car.nextLaneChangeAt)
+        && (car.nextEdgeId === null ? car.nextLane === null
+          : edges[car.nextEdgeId].from === edges[car.edge].to && validLane(car.nextLane, car.nextEdgeId)));
+      if (car.laneChange !== null) {
+        const { from, to, progress } = car.laneChange ?? {};
+        requireState(car.cross === null && from === car.lane && validLane(to, car.edge)
+          && Math.abs(from - to) === 1 && finite(progress) && progress >= 0 && progress < 1);
+      }
       carById.set(car.id, car);
-      car.nextConn = null;
+      car.nextConn = car.nextEdgeId === null ? null : net.getConnector(car.edge, car.nextEdgeId, car.lane, car.nextLane);
       if (car.cross !== null) {
-        const { fromEdgeId, toEdgeId, nodeId, d, sBase } = car.cross;
-        requireState(fromEdgeId === car.edge && validIndex(toEdgeId, edges)
+        const cross = car.cross;
+        const { fromEdgeId, toEdgeId, nodeId, d, sBase } = cross;
+        const fromLane = legacyDrivingState ? 0 : cross.fromLane;
+        const toLane = legacyDrivingState ? 0 : cross.toLane;
+        requireState(fromEdgeId === car.edge && toEdgeId === car.nextEdgeId && validIndex(toEdgeId, edges)
           && nodeId === edges[fromEdgeId].to && nodeId === edges[toEdgeId].from
-          && nodeBusy[nodeId] === null && finite(d, sBase));
-        car.cross.conn = net.getConnector(fromEdgeId, toEdgeId);
-        nodeBusy[nodeId] = car.id;
+          && fromLane === car.lane && toLane === car.nextLane && finite(d, sBase) && d >= 0);
+        cross.fromLane = fromLane;
+        cross.toLane = toLane;
+        cross.conn = car.nextConn;
+        requireState(d < cross.conn.len + car.length && canReserveCross(nodeId, cross.conn));
+        junctionReservations[nodeId].set(car.id, car);
       }
     }
     const indexedCars = new Set();
@@ -829,7 +963,7 @@ function update(dt) {
     get cars() { return cars; },
     get trains() { return trains; },
     get stationQueues() { return stationQueues; },
-    get nodeBusy() { return nodeBusy; },
+    get nodeBusy() { return junctionReservations.map(r => r.keys().next().value ?? null); },
     get time() { return simTime; },
     get dayStart() { return dayStart; },
     get dayIndex() { return dayIndex; },
@@ -838,6 +972,7 @@ function update(dt) {
     get speed() { return speedMultiplier; },
     set speed(v) { speedMultiplier = v; },
     get selectedPerson() { return selectedPerson; },
+    get drivingStats() { return { ...drivingStats }; },
     get counts() {
       return { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs, walkLegs };
     },

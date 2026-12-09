@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME } from '../src/simulation/constants.js';
+import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME, M_PER_PX } from '../src/simulation/constants.js';
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createRouter } from '../src/simulation/routing.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
 import { createPathLayer } from '../src/render/paths.js';
+import { carRect, rectsOverlap } from '../tools/overlap-audit.js';
 
 function makeSim(seed = 1, definition) {
   const network = definition && buildEditedNetwork(definition);
@@ -32,6 +33,18 @@ function isolateDepartures(sim, count) {
     person.eveningBase = Infinity;
   }
   return sim.people.slice(0, count);
+}
+
+// 若干段首尾相接的直行支路：用来验证跨路段（经过路口连接线）的真实驾驶与跟驰。
+function makeStraightCorridor(segments = 2) {
+  const nodes = Array.from({ length: segments + 1 }, (_, i) => ({ id: i, x: i * 400, y: 0 }));
+  const roads = Array.from({ length: segments }, (_, i) => ({
+    id: i, from: i, to: i + 1, roadClass: 'local', speed: 40 / 3.6, walkable: true
+  }));
+  return {
+    nodes, roads, stations: [], lines: [],
+    homeColumns: [[0]], workColumns: [[segments]]
+  };
 }
 
 test('人口固定 100 人，出发前不分配交通方式', () => {
@@ -147,6 +160,74 @@ test('不能驾车和乘地铁时直接步行，往返单独计入步行趟数',
   assert.equal(sim.counts.metroLegs, 0);
 });
 
+test('单一走廊：车辆真的开到终点停止线，记入 arrived 而不是超时', () => {
+  const sim = makeSim(1, makeCorridor({ metro: false }));
+  const [driver] = isolateDepartures(sim, 1);
+  const firstEdge = sim.net.edgeMap.get(sim.net.key(driver.home, driver.work));
+  assert.ok(firstEdge, '家和公司之间应有直接路段');
+
+  let maxS = 0;
+  let sawCar = false;
+  const arrived = () => driver.state === 'at_work' || driver.state === 'done';
+  while (!arrived() && sim.time < 400) {
+    sim.step(0.1);
+    const car = sim.cars.find(c => c.personId === driver.id);
+    if (!car) continue;
+    sawCar = true;
+    maxS = Math.max(maxS, car.s);
+  }
+
+  assert.ok(sawCar, '司机应该真的生成过一辆车');
+  assert.ok(arrived(), `司机应在 400 秒内完成早晨行程，实际状态 ${driver.state}`);
+  assert.equal(driver.mode, 'car');
+  assert.ok(Number.isFinite(driver.arrivedTime) && driver.arrivedTime > driver.departTime,
+    '到达时间必须真实记录');
+  assert.ok(maxS >= firstEdge.length - 1,
+    `车头应开到终点停止线附近，最远只到 ${maxS.toFixed(2)} / ${firstEdge.length.toFixed(2)}`);
+
+  const stats = sim.drivingStats;
+  assert.equal(stats.arrived, 1);
+  assert.equal(stats.timedOut, 0);
+  assert.equal(stats.stuckOnRoad, 0);
+  assert.equal(stats.stuckInJunction, 0);
+  assert.equal(sim.counts.carLegs, 1);
+});
+
+test('跨路段跟驰：两辆车依次通过连接线，全程不重叠并真实到达', () => {
+  const sim = makeSim(1, makeStraightCorridor(2));
+  const drivers = isolateDepartures(sim, 2);
+  const deadline = 400;
+  const finished = (p) => p.state === 'at_work' || p.state === 'done';
+  let sawCross = false;
+  let sawTwoEdges = false;
+
+  while (sim.time < deadline && drivers.some(p => !finished(p))) {
+    sim.step(0.1);
+    const cars = sim.cars;
+    if (cars.some(c => c.cross)) sawCross = true;
+    const busyEdges = new Set(cars.filter(c => !c.cross).map(c => c.edge));
+    if (busyEdges.size >= 2) sawTwoEdges = true;
+
+    for (let a = 0; a < cars.length; a++) {
+      const ra = carRect(sim.net, cars[a]);
+      for (let b = a + 1; b < cars.length; b++) {
+        assert.equal(rectsOverlap(ra, carRect(sim.net, cars[b])), false,
+          `t=${sim.time.toFixed(1)} 车 ${cars[a].id}/${cars[b].id} 车身重叠`);
+      }
+    }
+  }
+
+  assert.ok(drivers.every(finished), '两辆车都应完成早晨行程');
+  assert.ok(sawCross, '应至少有一辆车走过路口连接线');
+  assert.ok(sawTwoEdges, '前车进入下一路段时后车还在上一路段，才能验证跨段跟驰');
+
+  const stats = sim.drivingStats;
+  assert.equal(stats.arrived, 2);
+  assert.equal(stats.timedOut, 0);
+  assert.equal(stats.stuckOnRoad, 0);
+  assert.equal(stats.stuckInJunction, 0);
+});
+
 test('路网几何：5×6 方格 + 3 个快速路互通', () => {
   const sim = makeSim();
   assert.equal(sim.net.nodes.length, 5 * 6 + 3);
@@ -162,6 +243,143 @@ test('路网几何：5×6 方格 + 3 个快速路互通', () => {
       assert.equal(e.walkable, true, '主干路和支路应允许步行');
     }
   }
+});
+
+test('默认路网有真实车道中心线：主干路与快速路两车道，支路单车道', () => {
+  const sim = makeSim();
+  const ofClass = (roadClass) => sim.net.edges.filter(e => e.roadClass === roadClass);
+  assert.ok(ofClass('arterial').length > 0 && ofClass('arterial').every(e => e.lanes === 2));
+  assert.ok(ofClass('expressway').length > 0 && ofClass('expressway').every(e => e.lanes === 2));
+  assert.ok(ofClass('local').length > 0 && ofClass('local').every(e => e.lanes === 1));
+  assert.ok(sim.net.edges.some(e => e.lanes >= 2), '默认路网必须真的有可换道的路段');
+
+  for (const edge of sim.net.edges) {
+    assert.equal(edge.laneCenters.length, edge.lanes,
+      `路段 ${edge.id} 的车道中心数必须等于车道数`);
+    for (const lane of edge.laneCenters) {
+      assert.ok(Array.isArray(lane.peers) && Array.isArray(lane.startPeers),
+        `路段 ${edge.id} 的每条车道都要有 peers / startPeers`);
+    }
+
+    // 路面中心线（不含 laneOff）用来判断车道中心是否真在路面内。
+    const A = sim.net.nodes[edge.from];
+    const mid = edge.length / 2;
+    const cx = A.x + edge.ux * (edge.inDist + mid / M_PER_PX);
+    const cy = A.y + edge.uy * (edge.inDist + mid / M_PER_PX);
+    const points = edge.laneCenters.map((_, lane) => sim.net.lanePointAt(edge, mid, lane));
+
+    for (const [lane, p] of points.entries()) {
+      assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.angle),
+        `路段 ${edge.id} 车道 ${lane} 的中心点无效`);
+      assert.ok(Math.abs(Math.sin(p.angle) * edge.ux - Math.cos(p.angle) * edge.uy) < 1e-9,
+        `路段 ${edge.id} 车道 ${lane} 的方向必须与路段平行`);
+      const lateral = Math.abs((p.x - cx) * -edge.uy + (p.y - cy) * edge.ux);
+      assert.ok(lateral > 0.5 && lateral < edge.halfWidth,
+        `路段 ${edge.id} 车道 ${lane} 偏离路面（横向 ${lateral.toFixed(2)}px）`);
+    }
+
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const dx = points[j].x - points[i].x;
+        const dy = points[j].y - points[i].y;
+        assert.ok(Math.abs(dx * edge.ux + dy * edge.uy) < 0.01,
+          `路段 ${edge.id} 的车道中心必须对齐在同一个 s 上`);
+        assert.ok(Math.abs(dx * -edge.uy + dy * edge.ux) > 1,
+          `路段 ${edge.id} 的车道 ${i}/${j} 中心必须真正分开`);
+      }
+    }
+
+    // lane 参数默认值 0 不能把旧调用点全部钉在最左车道上。
+    assert.deepEqual(sim.net.lanePointAt(edge, mid, 0), sim.net.lanePointAt(edge, mid));
+  }
+});
+
+test('路口连接线按车道生成：两端落在源/目标车道中心线上', () => {
+  const sim = makeSim();
+  let pair = null;
+  for (const from of sim.net.edges) {
+    if (from.lanes < 2) continue;
+    for (const to of sim.net.outgoing.get(from.to) ?? []) {
+      if (to.lanes >= 2 && from.ux * to.ux + from.uy * to.uy > 0.999) {
+        pair = { from, to };
+        break;
+      }
+    }
+    if (pair) break;
+  }
+  assert.ok(pair, '默认路网应存在两车道直行衔接');
+  const { from, to } = pair;
+
+  const endpoints = new Map();
+  for (let fl = 0; fl < from.lanes; fl++) {
+    for (let tl = 0; tl < to.lanes; tl++) {
+      const conn = sim.net.getConnector(from.id, to.id, fl, tl);
+      assert.equal(conn.fromLane, fl, '连接线必须记录源车道');
+      assert.equal(conn.toLane, tl, '连接线必须记录目标车道');
+      assert.ok(conn.len > 0);
+
+      const start = sim.net.lanePointAt(from, from.length, fl);
+      const end = sim.net.lanePointAt(to, 0, tl);
+      assert.ok(Math.hypot(conn.pts[0].x - start.x, conn.pts[0].y - start.y) < 0.05,
+        `连接线起点必须落在源路段车道 ${fl} 的中心线上`);
+      const last = conn.pts[conn.pts.length - 1];
+      assert.ok(Math.hypot(last.x - end.x, last.y - end.y) < 0.05,
+        `连接线终点必须落在目标路段车道 ${tl} 的中心线上`);
+      endpoints.set(`${fl}>${tl}`, last);
+    }
+  }
+  for (let tl = 1; tl < to.lanes; tl++) {
+    const a = endpoints.get(`0>${tl - 1}`);
+    const b = endpoints.get(`0>${tl}`);
+    assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 1,
+      '不同目标车道必须接到不同的位置，不能共用一条连接线');
+  }
+
+  const defaults = sim.net.getConnector(from.id, to.id);
+  assert.equal(defaults.fromLane, 0);
+  assert.equal(defaults.toLane, 0);
+});
+
+test('固定种子下车辆真的会换道，并且两车道路段两条车道都被使用', () => {
+  const sim = makeSim(2024);
+  const lanesUsed = new Map();
+  const changing = new Map();
+  let starts = 0;
+  let sawChanging = false;
+
+  while (sim.time < 300) {
+    sim.step(0.1);
+    for (const car of sim.cars) {
+      if (car.cross) continue;
+      const edge = sim.net.edges[car.edge];
+      assert.ok(Number.isInteger(car.lane) && car.lane >= 0 && car.lane < edge.lanes,
+        `车 ${car.id} 的车道 ${car.lane} 超出路段 ${edge.id} 的 ${edge.lanes} 条车道`);
+
+      if (edge.lanes > 1) {
+        let used = lanesUsed.get(edge.id);
+        if (!used) lanesUsed.set(edge.id, (used = new Set()));
+        used.add(car.lane);
+      }
+
+      if (car.laneChange) {
+        sawChanging = true;
+        assert.equal(car.lane, car.laneChange.from, '换道过程中 car.lane 仍是源车道');
+        assert.ok(car.laneChange.progress >= 0 && car.laneChange.progress <= 1);
+        if (!changing.has(car.id)) starts++;
+        changing.set(car.id, car.laneChange.to);
+      } else if (changing.has(car.id)) {
+        const target = changing.get(car.id);
+        assert.equal(car.lane, target, `车 ${car.id} 换道完成后应留在目标车道 ${target}`);
+        changing.delete(car.id);
+      }
+    }
+  }
+
+  assert.ok(starts > 0, '固定种子 2024 的早高峰应出现真实换道');
+  assert.ok(sawChanging);
+  assert.ok(sim.drivingStats.laneChanges > 0);
+  const bothLanes = [...lanesUsed.entries()].filter(([, used]) => used.size >= 2);
+  assert.ok(bothLanes.length > 0, '至少一条两车道路段的两条车道都被真实使用');
 });
 
 test('步行路径只经过可步行路段，且从街角接入而不经过路口中心', () => {
@@ -197,6 +415,19 @@ test('同一种子产生完全相同的仿真结果', () => {
   const digest = (sim) => JSON.stringify({
     time: sim.time,
     counts: sim.counts,
+    drivingStats: sim.drivingStats,
+    cars: sim.cars.map(c => [
+      c.id, c.edge, c.lane,
+      c.laneChange
+        ? [c.laneChange.from, c.laneChange.to, Math.round(c.laneChange.progress * 1e6)]
+        : null,
+      Math.round(c.s * 1e6),
+      Math.round(c.v * 1e6),
+      c.cross
+        ? [c.cross.fromEdgeId, c.cross.toEdgeId, c.cross.fromLane, c.cross.toLane,
+          Math.round(c.cross.d * 1e6), Math.round(c.cross.conn.len * 1e6)]
+        : null
+    ]),
     people: sim.people.map(p => [p.id, p.state, p.mode, Math.round(p.x * 1e6), Math.round(p.y * 1e6)]),
     trains: sim.trains.map(t => [t.id, Math.round(t.pos * 1e6), t.load.length])
   });
@@ -208,6 +439,7 @@ test('同一种子产生完全相同的仿真结果', () => {
     b.step(0.1);
   }
   assert.equal(digest(a), digest(b));
+  assert.ok(a.drivingStats.laneChanges > 0, '可复现性样本里应真的发生过换道');
 });
 
 test('存读档保留编辑路网、在途状态、站台队列顺序和随机流，可精确续跑至次日', () => {
@@ -232,9 +464,9 @@ test('存读档保留编辑路网、在途状态、站台队列顺序和随机�
     for (const person of queue) assert.equal(person, restored.findPerson(person.id));
   }
   for (const car of restored.cars.filter(c => c.cross)) {
-    const { fromEdgeId, toEdgeId, nodeId, conn } = car.cross;
-    assert.equal(conn, restored.net.getConnector(fromEdgeId, toEdgeId));
-    assert.equal(restored.nodeBusy[nodeId], car.id);
+    const { fromEdgeId, toEdgeId, fromLane, toLane, nodeId, conn } = car.cross;
+    assert.equal(conn, restored.net.getConnector(fromEdgeId, toEdgeId, fromLane, toLane));
+    assert.ok(restored.nodeBusy[nodeId] !== null);
   }
   assert.notEqual(restored.selectedPerson, archive.snapshot.people[restored.selectedPerson.id - 1]);
   sim.paused = restored.paused = false;
@@ -259,6 +491,38 @@ test('存档保留不再重试的通勤者，并拒绝无效引用', () => {
   assert.deepEqual(sim.createSnapshot(), snapshot);
 });
 
+test('存读档恢复换道、同一路口的并行预约和驾驶统计，并拒绝冲突预约', () => {
+  const sim = makeSim(2024);
+  let parallelCars;
+  while (sim.time < 180) {
+    sim.step(0.1);
+    const crossing = sim.cars.filter(c => c.cross);
+    const first = crossing.find((c, i) => crossing.slice(i + 1).some(other => other.cross.nodeId === c.cross.nodeId));
+    if (first && sim.cars.some(c => c.laneChange) && sim.drivingStats.arrived > 0) {
+      parallelCars = crossing.filter(c => c.cross.nodeId === first.cross.nodeId);
+      break;
+    }
+  }
+  assert.ok(parallelCars?.length > 1);
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  const restored = createSimulation({ snapshot });
+  assert.deepEqual(restored.createSnapshot(), snapshot);
+  assert.deepEqual(restored.cars.map(c => carRect(restored.net, c)), sim.cars.map(c => carRect(sim.net, c)));
+  for (let i = 0; i < 300; i++) {
+    restored.step(0.1);
+    sim.step(0.1);
+  }
+  assert.deepEqual(restored.createSnapshot(), sim.createSnapshot());
+
+  const invalid = structuredClone(snapshot);
+  const [first, second] = parallelCars.map(c => invalid.cars.find(saved => saved.id === c.id));
+  invalid.carsByEdge[second.edge] = invalid.carsByEdge[second.edge].filter(id => id !== second.id);
+  invalid.carsByEdge[first.edge].push(second.id);
+  Object.assign(second, { edge: first.edge, lane: first.lane, nextLane: first.nextLane, nextEdgeId: first.nextEdgeId,
+    cross: { ...first.cross } });
+  assert.throws(() => createSimulation({ snapshot: invalid }), /仿真状态无效/);
+});
+
 test('运行一天：地铁不超载，所有人完成往返，位置有效', () => {
   const sim = makeSim(7);
   const steps = Math.floor((DAY_LENGTH - 1) / 0.1);
@@ -278,6 +542,17 @@ test('运行一天：地铁不超载，所有人完成往返，位置有效', ()
   assert.ok(carLegs > 0 && metroLegs > 0);
   assert.equal(walkLegs, 0, '默认路网有驾车或地铁可用，无需步行兜底');
 
+  // 驾车趟数不能再靠“超时也算到达”凑出来：到达 / 超时 / 卡死必须能对上账，
+  // 并且确实有车是开到终点停止线才算到达的。
+  const stats = sim.drivingStats;
+  assert.ok(stats.arrived > 0, '一天里应有车辆真实到达');
+  assert.equal(
+    stats.arrived + stats.timedOut + stats.stuckOnRoad + stats.stuckInJunction,
+    carLegs,
+    `到达 ${stats.arrived} + 超时 ${stats.timedOut} + 路上卡死 ${stats.stuckOnRoad}`
+    + ` + 路口卡死 ${stats.stuckInJunction} 应等于驾车趟数 ${carLegs}`
+  );
+
   for (const p of sim.people) {
     assert.equal(p.state, 'done');
     assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y), `P${p.id} 坐标无效`);
@@ -293,4 +568,142 @@ test('跨日：600 秒后进入第 2 天并重置人口状态', () => {
   assert.equal(sim.counts.morningDone, 0);
   assert.equal(sim.counts.eveningDone, 0);
   assert.equal(sim.people.every(p => p.state === 'home' && p.mode === null), true);
+});
+
+// 四臂十字小场景：中心 0，北 1、南 2、西 3、东 4，各臂等长。
+// 默认不设信号灯，路口只保留停牌时间，让冲突与并行使用同一套规则。
+function makeCrossroads(signalized = false) {
+  const reach = 120;
+  const nodes = [
+    { id: 0, x: 0, y: 0, signalized },
+    { id: 1, x: 0, y: -reach },
+    { id: 2, x: 0, y: reach },
+    { id: 3, x: -reach, y: 0 },
+    { id: 4, x: reach, y: 0 }
+  ];
+  return {
+    nodes,
+    roads: nodes.slice(1).map((node, id) => ({
+      id, from: 0, to: node.id, roadClass: 'arterial', speed: 40 / 3.6, walkable: true, lanes: 2
+    })),
+    stations: [], lines: [],
+    homeColumns: [[1, 2, 3, 4]], workColumns: [[1, 2, 3, 4]]
+  };
+}
+
+function crossConnector(net, from, to, fromLane = 0, toLane = 0) {
+  const fromEdge = net.edgeMap.get(net.key(from, 0));
+  const toEdge = net.edgeMap.get(net.key(0, to));
+  assert.ok(fromEdge && toEdge, `缺少 ${from} -> 0 -> ${to} 的路段`);
+  return net.getConnector(fromEdge.id, toEdge.id, fromLane, toLane);
+}
+
+function stageCrossing(sim, movements) {
+  const drivers = isolateDepartures(sim, movements.length);
+  drivers.forEach((person, i) => {
+    person.home = movements[i][0];
+    person.work = movements[i][1];
+    person.morningDepart = 0.1;
+  });
+  return drivers;
+}
+
+// 逐帧驾驶直到全部到达：同时检查车身不重叠，并统计同一路口同帧有几辆车。
+function runCrossing(sim, people) {
+  const limit = 100;
+  const done = (p) => p.state === 'at_work' || p.state === 'done';
+  let sameJunctionFrames = 0;
+  const entered = new Set();
+
+  while (sim.time < limit && people.some(p => !done(p))) {
+    sim.step(0.1);
+    const cars = sim.cars;
+    const byNode = new Map();
+    for (const car of cars) {
+      if (!car.cross) continue;
+      const { nodeId, fromEdgeId } = car.cross;
+      if (!entered.has(car.id)) {
+        entered.add(car.id);
+        if (sim.net.nodes[nodeId].signalized) {
+          const expected = sim.net.edges[fromEdgeId].axis === 'h' ? 2 : 0;
+          assert.equal(sim.signalPhase(nodeId), expected, '无冲突也不能在红灯或全红时驶入');
+        } else {
+          assert.equal(car.yieldTimer, 0, '驶入前必须完成停牌等待');
+        }
+      }
+      const list = byNode.get(car.cross.nodeId) ?? [];
+      list.push(car);
+      byNode.set(car.cross.nodeId, list);
+    }
+    for (const list of byNode.values()) {
+      if (list.length > 1) sameJunctionFrames++;
+    }
+    for (let a = 0; a < cars.length; a++) {
+      for (let b = a + 1; b < cars.length; b++) {
+        assert.equal(rectsOverlap(carRect(sim.net, cars[a]), carRect(sim.net, cars[b])), false,
+          `t=${sim.time.toFixed(1)} 车 ${cars[a].id}/${cars[b].id} 车身重叠`);
+      }
+    }
+  }
+
+  assert.ok(people.every(done),
+    `车辆应在 ${limit}s 内全部到达，实际 ${people.map(p => p.state).join(',')}`);
+  const stats = sim.drivingStats;
+  assert.equal(stats.arrived, people.length, '两辆车都必须真实到达，不能靠超时凑数');
+  assert.equal(stats.timedOut, 0);
+  assert.equal(stats.stuckOnRoad, 0);
+  assert.equal(stats.stuckInJunction, 0);
+  assert.equal(entered.size, people.length);
+  assert.ok(sim.nodeBusy.every(id => id === null), '车辆离开后必须释放预约');
+  return { sameJunctionFrames };
+}
+
+test('四臂路口连接线：相对直行/相对右转不冲突，正交直行冲突且矩阵对称', () => {
+  const sim = makeSim(1, makeCrossroads());
+  const { net } = sim;
+  const conn = (from, to, fromLane = 0, toLane = 0) =>
+    crossConnector(net, from, to, fromLane, toLane);
+  const cases = [
+    ['相对方向直行', conn(1, 2), conn(2, 1), false],
+    ['相对方向右转', conn(1, 3), conn(2, 4), false],
+    ['正交直行', conn(1, 2), conn(3, 4), true],
+    ['同向不同车道直行', conn(1, 2, 0, 0), conn(1, 2, 1, 1), false]
+  ];
+
+  for (const [name, a, b, expected] of cases) {
+    assert.equal(net.connectorsConflict(a, b), expected, `${name}：冲突判定不符合车身扫掠几何`);
+    assert.equal(net.connectorsConflict(b, a), expected, `${name}：冲突矩阵必须对称`);
+  }
+});
+
+test('无信号四臂路口：相对直行与相对右转可以同帧进入同一路口', () => {
+  for (const [name, movements] of [
+    ['相对直行', [[1, 2], [2, 1]]],
+    ['相对右转', [[1, 3], [2, 4]]]
+  ]) {
+    const sim = makeSim(1, makeCrossroads());
+    const people = stageCrossing(sim, movements);
+    const { sameJunctionFrames } = runCrossing(sim, people);
+    assert.ok(sameJunctionFrames > 0,
+      `${name}：两车车身互不冲突，应能同帧进入中心路口`);
+  }
+});
+
+test('信号四臂路口：相对直行只在对应绿灯时进入，且可并行', () => {
+  const sim = makeSim(1, makeCrossroads(true));
+  const people = stageCrossing(sim, [[3, 4], [4, 3]]);
+  assert.ok(runCrossing(sim, people).sameJunctionFrames > 0);
+});
+
+test('无信号四臂路口：正交直行与共用出口互斥，依次释放后都真实到达', () => {
+  for (const [name, movements] of [
+    ['正交直行', [[1, 2], [3, 4]]],
+    ['共用西出口', [[1, 3], [2, 3]]]
+  ]) {
+    const sim = makeSim(1, makeCrossroads());
+    const people = stageCrossing(sim, movements);
+    const { sameJunctionFrames } = runCrossing(sim, people);
+    assert.equal(sameJunctionFrames, 0,
+      `${name}：冲突车辆不能同帧占用中心路口`);
+  }
 });
