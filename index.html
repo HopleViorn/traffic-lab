@@ -354,13 +354,27 @@
   const DAY_LENGTH = 600;
   const WALK_SPEED = 7;
   const SIDEWALK_OFFSET = 10;
-  const CAR_LENGTH = 8;
-  const CAR_GAP = 16;
-  const STOP_SETBACK = 16;
-  const ENTRY_CLEARANCE = 14;
-  const TURN_START = 3;
-  const TURN_END = 9;
+  const CAR_LENGTH = 8;          // 车身长度（米），s 以“前保险杠”为基准
+  const ENTRY_CLEARANCE = 10;    // 出口 stop line 之后至少留这么长，前车车尾过线才进路口
   const MAX_CAR_LEG_TIME = 220;
+
+  // 道路横断面（像素）。laneOff = 车道中心相对道路中线的偏移，右侧通行。
+  const ROAD_SPEC = {
+    expressway: { width: 34, lanes: 2, laneOff: 4.8, fill: '#465a74', casing: '#151d2a' },
+    ramp:       { width: 16, lanes: 1, laneOff: 4.0, fill: '#34475e', casing: '#151d2a' },
+    arterial:   { width: 26, lanes: 2, laneOff: 4.1, fill: '#3a4c63', casing: '#1b2433' },
+    local:      { width: 18, lanes: 1, laneOff: 4.4, fill: '#2b3748', casing: '#1b2433' }
+  };
+  const CROSSWALK_W = 3.6;   // 斑马线宽度（像素）
+  const STOP_GAP = 1.8;      // 斑马线到停止线的距离（像素）
+  const CURB_PAD = 2;        // 路口铺装比路面多盖的宽度（吃掉路面描边）
+  const PLAZA_R = 17;        // 快速路互通铺装半径
+
+  // IDM 跟驰参数
+  const IDM_A = 2.2;
+  const IDM_B = 3.2;
+  const IDM_T = 1.0;
+  const IDM_S0 = 1.6;
 
   // 东西向高架快速路：3 个互通，跨过中间竖向道路
   const EXPRESS_NODES = [
@@ -383,6 +397,7 @@
   let people = [];
   let cars = [];
   let nodeBusy = [];
+  let connectors = new Map();
   let trains = [];
   let stationQueues = [[], [], []];
   let selectedPerson = null;
@@ -411,6 +426,19 @@
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const lerp = (a, b, t) => a + (b - a) * t;
 
+  function blendHex(list) {
+    if (!list.length) return ROAD_SPEC.local.fill;
+    let r = 0, g = 0, b = 0;
+    for (const c of list) {
+      r += parseInt(c.slice(1, 3), 16);
+      g += parseInt(c.slice(3, 5), 16);
+      b += parseInt(c.slice(5, 7), 16);
+    }
+    const n = list.length;
+    const h = (v) => Math.round(v / n).toString(16).padStart(2, '0');
+    return '#' + h(r) + h(g) + h(b);
+  }
+
   function gridRoadOptions(a, b) {
     const horizontal = a.gy === b.gy;
     const arterial = horizontal
@@ -427,16 +455,27 @@
   function addRoad(a, b, options = {}) {
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    const length = Math.hypot(dx, dy) * M_PER_PX;
+    const lenPx = Math.hypot(dx, dy);
+    const ux = dx / lenPx;
+    const uy = dy / lenPx;
     const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
     const roadClass = options.roadClass || 'local';
+    const spec = ROAD_SPEC[roadClass];
     const speed = options.speed || LOCAL_SPEED;
-    const lanes = options.lanes || 1;
+    const lanes = options.lanes || spec.lanes;
     const walkable = options.walkable !== false;
 
-    const props = { length, speed, axis, roadClass, lanes, walkable };
+    const props = {
+      length: lenPx * M_PER_PX,   // finalizeGeometry 会用箱体边界重算
+      lenPx,
+      ux, uy,
+      speed, axis, roadClass, lanes, walkable,
+      halfWidth: spec.width / 2,
+      laneOff: spec.laneOff,
+      spec
+    };
     const e1 = { id: edges.length, from: a.id, to: b.id, ...props, cars: [] };
-    const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, cars: [] };
+    const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, ux: -ux, uy: -uy, cars: [] };
 
     edges.push(e1, e2);
     edgeMap.set(key(a.id, b.id), e1);
@@ -445,6 +484,82 @@
     outgoing.get(b.id).push(e2);
     incomingEdges.get(b.id).push(e1);
     incomingEdges.get(a.id).push(e2);
+  }
+
+  // 从路口中心沿着 (ux,uy) 走到路口铺装边缘的距离（像素）
+  function boxExitDistance(node, ux, uy) {
+    const ax = Math.abs(ux);
+    const ay = Math.abs(uy);
+    if (ax < 1e-4) return node.by;
+    if (ay < 1e-4) return node.bx;
+    return Math.min(node.bx / ax, node.by / ay);
+  }
+
+  // 停止线到路口中心的距离：铺装边缘 + 斑马线 + 间隙
+  function stopDistance(node, ux, uy) {
+    if (node.express) return PLAZA_R + 1.5;
+    const m = node.signalized ? CROSSWALK_W + STOP_GAP : 2.0;
+    return boxExitDistance(node, ux, uy) + CURB_PAD + m;
+  }
+
+  /**
+   * 所有道路建好后统一计算：
+   *  - 每个路口的铺装尺寸 bx/by（横向/纵向道路半宽）
+   *  - 每条有向路段的车道起终点、停止线位置、可行驶长度
+   * 这样 s=0 是入口停止线，s=length 是出口停止线，路口内部完全交给连接线。
+   */
+  function finalizeGeometry() {
+    for (const n of nodes) {
+      n.bx = 0;
+      n.by = 0;
+      n.arms = {};
+    }
+
+    for (const n of nodes) {
+      if (n.express) { n.bx = PLAZA_R; n.by = PLAZA_R; }
+    }
+
+    for (const e of edges) {
+      const n = nodes[e.from];
+      if (n.express) continue;
+      const ax = Math.abs(e.ux);
+      const ay = Math.abs(e.uy);
+      if (ax > ay + 1e-6) n.by = Math.max(n.by, e.halfWidth);
+      else if (ay > ax + 1e-6) n.bx = Math.max(n.bx, e.halfWidth);
+    }
+
+    for (const n of nodes) {
+      if (n.express) continue;
+      for (const e of outgoing.get(n.id)) {
+        const ax = Math.abs(e.ux);
+        const ay = Math.abs(e.uy);
+        if (Math.abs(ax - ay) < 0.02) continue;      // 斜向匝道不参与正交铺装
+        const dir = ax > ay ? (e.ux > 0 ? 'E' : 'W') : (e.uy > 0 ? 'S' : 'N');
+        if (!n.arms[dir]) n.arms[dir] = e;
+      }
+      const cols = new Set();
+      for (const d of ['N', 'E', 'S', 'W']) {
+        if (n.arms[d]) cols.add(ROAD_SPEC[n.arms[d].roadClass].fill);
+      }
+      n.fill = blendHex([...cols]);
+    }
+
+    for (const e of edges) {
+      const A = nodes[e.from];
+      const B = nodes[e.to];
+      const dA = stopDistance(A, e.ux, e.uy);
+      const dB = stopDistance(B, e.ux, e.uy);
+      e.inDist = dA;
+      e.outDist = dB;
+      e.length = Math.max(8, e.lenPx - dA - dB) * M_PER_PX;
+      // 右侧通行：右法线 = (-uy, ux)
+      e.ax = A.x + e.ux * dA - e.uy * e.laneOff;
+      e.ay = A.y + e.uy * dA + e.ux * e.laneOff;
+      e.ex = B.x - e.ux * dB - e.uy * e.laneOff;
+      e.ey = B.y - e.uy * dB + e.ux * e.laneOff;
+    }
+
+    connectors.clear();
   }
 
   function initWorld() {
@@ -522,7 +637,9 @@
     stationNodes = STATION_COLS.map(c => nodeId(c, LINE_ROW));
     stationPositions = STATION_COLS.map(c => c * SPACING * M_PER_PX);
     lineLength = stationPositions[stationPositions.length - 1];
-    lineY = nodes[stationNodes[0]].y - 22;
+    lineY = nodes[stationNodes[0]].y + 40;
+
+    finalizeGeometry();
   }
 
   function pointOf(nodeIndex) {
@@ -769,6 +886,11 @@
 
       for (const nxt of outgoing.get(e.to)) {
         if (nxt.to === e.from) continue;
+        // 路口不允许掉头：两个路段夹角超过 150° 的方向不作为可行转向
+        const da = angleOf(e);
+        const db = angleOf(nxt);
+        let diff = Math.abs((db - da + Math.PI * 3) % (Math.PI * 2) - Math.PI);
+        if (diff > 2.62) continue;
         const tentative = g.get(cur.id) + edgeCost(nxt, mode, e);
         if (tentative < (g.get(nxt.id) ?? Infinity)) {
           g.set(nxt.id, tentative);
@@ -1009,6 +1131,127 @@
   }
 
   // ---------- 汽车 ----------
+  // 车辆状态：edge + s（前保险杠沿车道线的位置，单位米）。
+  // 过路口时改走 cross（连接线），d 是沿连接线的弧长；位置和朝向都按弧长插值，
+  // 所以从“进入路口”到“驶出路口”是同一根曲线上的连续运动，不会瞬移或瞬间转向。
+
+  function lanePointAt(edge, sMeters) {
+    const px = sMeters / M_PER_PX;
+    return {
+      x: edge.ax + edge.ux * px,
+      y: edge.ay + edge.uy * px,
+      angle: Math.atan2(edge.uy, edge.ux)
+    };
+  }
+
+  function bezier3(p0, c1, c2, p1, t) {
+    const u = 1 - t;
+    return {
+      x: u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p1.x,
+      y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p1.y
+    };
+  }
+
+  /**
+   * 生成 fromEdge 出口停止线 → toEdge 入口停止线的连接线。
+   * 两端分别落在两条车道的中心线上、切线分别与两条路段平行，
+   * 因此车身的位置和朝向在两端都是连续的；直行时就是一条直线。
+   */
+  function makeConnector(fromEdge, toEdge) {
+    const p0 = { x: fromEdge.ex, y: fromEdge.ey };
+    const p1 = { x: toEdge.ax, y: toEdge.ay };
+    const crs = fromEdge.ux * toEdge.uy - fromEdge.uy * toEdge.ux;
+    const dot = fromEdge.ux * toEdge.ux + fromEdge.uy * toEdge.uy;
+    const chord = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+
+    let c1, c2;
+    if (Math.abs(crs) < 0.02 && dot > 0) {
+      // 同向（直行）：控制点沿切线，横向偏移用 S 形缓过来
+      const d = Math.max(2, chord * 0.5);
+      c1 = { x: p0.x + fromEdge.ux * d, y: p0.y + fromEdge.uy * d };
+      c2 = { x: p1.x - toEdge.ux * d, y: p1.y - toEdge.uy * d };
+    } else {
+      // 转弯：控制点放在两条切线的交点上，曲线会自然外摆，半径接近真实转弯轨迹
+      let t = chord * 0.5;
+      const rx = toEdge.ux;
+      const ry = toEdge.uy;
+      const den = fromEdge.ux * (-ry) - fromEdge.uy * (-rx);
+      if (Math.abs(den) > 1e-6) {
+        t = ((p1.x - p0.x) * (-ry) - (p1.y - p0.y) * (-rx)) / den;
+      }
+      const T = { x: p0.x + fromEdge.ux * t, y: p0.y + fromEdge.uy * t };
+      const armIn = Math.max(1.5, Math.hypot(T.x - p0.x, T.y - p0.y));
+      const armOut = Math.max(1.5, Math.hypot(T.x - p1.x, T.y - p1.y));
+      c1 = { x: p0.x + fromEdge.ux * armIn * 0.62, y: p0.y + fromEdge.uy * armIn * 0.62 };
+      c2 = { x: p1.x - toEdge.ux * armOut * 0.62, y: p1.y - toEdge.uy * armOut * 0.62 };
+    }
+
+    const N = 40;
+    const pts = [];
+    for (let i = 0; i <= N; i++) pts.push(bezier3(p0, c1, c2, p1, i / N));
+
+    const cum = [0];
+    for (let i = 1; i <= N; i++) {
+      cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+    }
+    const totalPx = cum[N];
+
+    // 用三点外接圆估计半径，取 25 分位作为“这个转弯有多急”，换算成过弯限速
+    const radii = [];
+    for (let i = 1; i < N; i++) {
+      const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+      const area2 = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+      if (area2 < 1e-9) { radii.push(1e4); continue; }
+      const ab = Math.hypot(b.x - a.x, b.y - a.y);
+      const bc = Math.hypot(c.x - b.x, c.y - b.y);
+      const ca = Math.hypot(a.x - c.x, a.y - c.y);
+      radii.push((ab * bc * ca) / (2 * area2));
+    }
+    radii.sort((a, b) => a - b);
+    const rPx = radii.length ? radii[Math.floor(radii.length * 0.25)] : 1e4;
+    const vCap = clamp(Math.sqrt(2.0 * rPx * M_PER_PX), 4.2, MAX_SPEED);
+
+    return {
+      fromId: fromEdge.id,
+      toId: toEdge.id,
+      pts,
+      cum,
+      totalPx,
+      len: totalPx * M_PER_PX,
+      vCap
+    };
+  }
+
+  function getConnector(fromEdgeId, toEdgeId) {
+    const k = fromEdgeId + '>' + toEdgeId;
+    let c = connectors.get(k);
+    if (!c) {
+      c = makeConnector(edges[fromEdgeId], edges[toEdgeId]);
+      connectors.set(k, c);
+    }
+    return c;
+  }
+
+  function connPoint(conn, dMeters) {
+    const d = clamp(dMeters, 0, conn.len) / M_PER_PX;
+    const cum = conn.cum;
+    let lo = 0;
+    let hi = cum.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (cum[mid] <= d) lo = mid; else hi = mid;
+    }
+    const seg = cum[hi] - cum[lo];
+    const t = seg > 1e-9 ? clamp((d - cum[lo]) / seg, 0, 1) : 0;
+    const a = conn.pts[lo];
+    const b = conn.pts[hi];
+    return {
+      x: lerp(a.x, b.x, t),
+      y: lerp(a.y, b.y, t),
+      angle: Math.atan2(b.y - a.y, b.x - a.x)
+    };
+  }
+
   function createCar(person) {
     const route = findRoute(person.origin, person.destination, 'congestion');
     if (!route || route.nodes.length < 2) return false;
@@ -1016,10 +1259,8 @@
     const firstEdge = edgeMap.get(key(route.nodes[0], route.nodes[1]));
     if (!firstEdge) return false;
 
-    // 起点已经挤满时先不生成，等下一帧再试
-    if (firstEdge.cars.some(c => c.s < ENTRY_CLEARANCE + CAR_LENGTH + 8)) {
-      return false;
-    }
+    // 起点排满时先不生成，等下一帧再试
+    if (firstEdge.cars.some(c => c.s - c.length < ENTRY_CLEARANCE + 8)) return false;
 
     const car = {
       id: nextCarId++,
@@ -1027,16 +1268,19 @@
       edge: firstEdge.id,
       s: 0,
       v: Math.min(6, firstEdge.speed),
-      route: route.nodes,
-      routeIndex: 1,
+      route: route.nodes.slice(1),   // route[0] = 当前路段的终点
       destination: person.destination,
       leg: person.leg,
       spawnTime: simTime,
+      planTime: 0,
       stuckTime: 0,
-      yieldNode: null,
-      yieldTimer: 0,
       length: CAR_LENGTH,
-      color: '#fbbf24'
+      color: '#fbbf24',
+      cross: null,
+      nextEdgeId: null,
+      nextConn: null,
+      yieldNode: null,
+      yieldTimer: 0
     };
 
     firstEdge.cars.push(car);
@@ -1045,259 +1289,197 @@
     return true;
   }
 
-  function peekNextEdge(car, edge) {
-    let nextNode;
-    if (car.route[0] === edge.to) nextNode = car.route[1];
-    else nextNode = car.route[car.routeIndex + 1];
-    return nextNode !== undefined ? edgeMap.get(key(edge.to, nextNode)) : null;
-  }
-
   function updateCar(car, dt) {
-    if (car.turn) {
-      updateTurn(car, dt);
-      return;
-    }
+    if (car.cross) { updateCross(car, dt); return; }
 
-    if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) {
-      arriveCar(car);
-      return;
-    }
-
-    if (car.v < 0.15) car.stuckTime += dt;
-    else car.stuckTime = 0;
-
-    if (car.stuckTime > 60) {
-      arriveCar(car);
-      return;
-    }
+    if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) { arriveCar(car); return; }
+    if (car.stuckTime > 120) { arriveCar(car); return; }
 
     const edge = edges[car.edge];
-    if (car.s >= edge.length - 0.2) {
-      handleCarNode(car);
-      return;
-    }
+    const toStop = edge.length - car.s;
+    const isFinalEdge = edge.to === car.destination;
 
-    let gap = Infinity;
-    let leadV = 0;
-    for (const other of edge.cars) {
-      if (other === car) continue;
-      if (other.s > car.s) {
-        const g = other.s - car.s - other.length;
-        if (g < gap) {
-          gap = g;
-          leadV = other.v;
-        }
+    // 快到路口时重新规划一次：连接线、过弯限速和最终走向保持一致
+    if (toStop < 70 && !isFinalEdge && simTime - car.planTime > 1.0) {
+      const r = findRouteFromEdge(edge, car.destination, 'congestion');
+      if (r && r.nodes.length >= 1) {
+        car.route = r.nodes;
+        car.planTime = simTime;
       }
     }
 
-    const stopLine = edge.length - STOP_SETBACK;
-    const green = isGreen(edge.to, edge.axis);
-    const approaching = car.s < stopLine - 0.1;
-    const nodeBlocked = nodeBusy[edge.to] !== null;
-
-    let entryBlocked = false;
-    if (green && !nodeBlocked && car.s > stopLine - 50) {
-      const ne = peekNextEdge(car, edge);
-      if (ne && ne.cars.some(c => c.s < ENTRY_CLEARANCE + CAR_LENGTH + 8)) {
-        entryBlocked = true;
-      }
+    let nextEdge = null;
+    if (!isFinalEdge && car.route.length >= 2) {
+      nextEdge = edgeMap.get(key(edge.to, car.route[1])) || null;
     }
+    car.nextEdgeId = nextEdge ? nextEdge.id : null;
+    car.nextConn = nextEdge ? getConnector(edge.id, nextEdge.id) : null;
 
+    // 停车标志路口（支路-支路）：提前把停止线当成必停点，停稳后再计时 1.2s
     let stopSignHold = false;
-    const targetNode = nodes[edge.to];
-    if (!targetNode.signalized && car.s > stopLine - car.length - 2) {
-      if (car.yieldNode !== edge.to) {
+    if (!isFinalEdge && !nodes[edge.to].signalized && !nodes[edge.to].express) {
+      if (car.yieldNode !== edge.to && edge.length - car.s < 45) {
         car.yieldNode = edge.to;
         car.yieldTimer = 1.2;
       }
-      if (car.yieldTimer > 0) {
-        car.yieldTimer = Math.max(0, car.yieldTimer - dt);
+      if (car.yieldNode === edge.to && car.yieldTimer > 0) {
+        // 车停稳在停止线附近才开始计时（IDM 稳态会停在 1.6m 左右，不能按精确距离判断）
+        if (car.v < 0.6 && edge.length - car.s < 6) {
+          car.yieldTimer = Math.max(0, car.yieldTimer - dt);
+        }
         stopSignHold = true;
       }
     }
 
-    const mustStop = !green || nodeBlocked || entryBlocked || stopSignHold;
-
-    if ((nodeBlocked || stopSignHold) && car.s > stopLine - car.length) {
-      car.s = stopLine - car.length;
-      car.v = 0;
-      return;
+    // 绿灯 + 路口空闲 + 出口有净空，三者同时满足才进路口
+    let canGo = true;
+    if (!isFinalEdge) {
+      canGo = !!nextEdge
+        && !stopSignHold
+        && isGreen(edge.to, edge.axis)
+        && nodeBusy[edge.to] === null
+        && !nextEdge.cars.some(c => c.s - c.length < ENTRY_CLEARANCE);
     }
 
-    if (mustStop && approaching) {
-      const g = stopLine - car.s - car.length;
-      if (g < gap) {
-        gap = Math.max(0.1, g);
-        leadV = 0;
-      }
+    // 同车道前车：前保险杠到前车车尾
+    let leadRear = Infinity;
+    let leadV = 0;
+    for (const o of edge.cars) {
+      if (o === car || o.s <= car.s) continue;
+      const rear = o.s - o.length;
+      if (rear < leadRear) { leadRear = rear; leadV = o.v; }
     }
 
-    const v0 = edge.speed;
-    const sStar = CAR_GAP + Math.max(
+    let gap = leadRear - car.s;
+    let sLimit = leadRear - 0.5;
+
+    if (isFinalEdge || !canGo) {
+      // 停止线当作一个静止障碍物
+      const dStop = edge.length - car.s;
+      if (dStop <= gap) { gap = dStop; leadV = 0; }
+      sLimit = Math.min(sLimit, edge.length - 0.2);
+    }
+
+    // 期望速度：路段限速，接近转弯时按“过弯限速 + 舒适制动”提前减速
+    let v0 = edge.speed;
+    if (car.nextConn && !isFinalEdge) {
+      const d = Math.max(0, edge.length - car.s);
+      const cap = Math.sqrt(car.nextConn.vCap * car.nextConn.vCap + 2 * 2.4 * d);
+      if (cap < v0) v0 = cap;
+    }
+
+    const gapE = Math.max(0.4, gap);
+    const sStar = IDM_S0 + Math.max(
       0,
-      car.v * 1.2 + car.v * (car.v - leadV) / (2 * Math.sqrt(2 * 3))
+      car.v * IDM_T + car.v * (car.v - leadV) / (2 * Math.sqrt(IDM_A * IDM_B))
     );
-    let acc = 2 * (
-      1 -
-      Math.pow(car.v / v0, 4) -
-      Math.pow(sStar / Math.max(gap, 0.1), 2)
-    );
-    acc = Math.max(-6, Math.min(2, acc));
+    let acc = IDM_A * (1 - Math.pow(car.v / Math.max(0.2, v0), 4) - Math.pow(sStar / gapE, 2));
+    acc = clamp(acc, -7, IDM_A);
 
+    car.v = clamp(car.v + acc * dt, 0, Math.min(edge.speed * 1.05, MAX_SPEED));
+    let sNew = car.s + car.v * dt;
+    if (sNew > sLimit) {
+      sNew = Math.max(car.s, sLimit);
+      car.v = Math.min(car.v, Math.max(0, leadV));
+    }
+    car.s = sNew;
+
+    if (car.v < 0.25) car.stuckTime += dt;
+    else car.stuckTime = 0;
+
+    if (isFinalEdge) {
+      if (car.s >= edge.length - 0.3) arriveCar(car);
+      return;
+    }
+
+    if (canGo && car.s >= edge.length - 0.2) startCross(car, edge, nextEdge);
+  }
+
+  function startCross(car, edge, nextEdge) {
+    const conn = car.nextConn || getConnector(edge.id, nextEdge.id);
+    nodeBusy[edge.to] = car.id;
+    car.cross = {
+      conn,
+      d: Math.max(0, car.s - edge.length),   // 接上进入路口时多走的那一点，位置不跳
+      fromEdgeId: edge.id,
+      toEdgeId: nextEdge.id,
+      nodeId: edge.to,
+      sBase: edge.length
+    };
+    car.stuckTime = 0;
+  }
+
+  function updateCross(car, dt) {
+    const c = car.cross;
+    const conn = c.conn;
+    const toEdge = edges[c.toEdgeId];
+
+    // 出口能停到哪里（toEdge 的 s 坐标，前保险杠上限）
+    let leadRear = Infinity;
+    for (const o of toEdge.cars) {
+      const rear = o.s - o.length;
+      if (rear < leadRear) leadRear = rear;
+    }
+    const exitRoom = Math.max(0, leadRear - 0.4);
+
+    let v0 = Math.min(conn.vCap, toEdge.speed);
+    const remain = conn.len - c.d;
+    if (remain < 6 && exitRoom < 0.5) v0 = 0;
+
+    const acc = clamp((v0 - car.v) * 3.5, -6, 3);
     car.v = Math.max(0, car.v + acc * dt);
-    car.s += car.v * dt;
 
-    if (mustStop && approaching && car.s > stopLine - car.length) {
-      car.s = stopLine - car.length;
+    const maxD = conn.len + exitRoom;
+    let d = c.d + car.v * dt;
+    if (d > maxD) {
+      d = Math.max(c.d, maxD);
       car.v = 0;
     }
+    c.d = d;
+    car.s = c.sBase + d;
+    car.stuckTime = car.v < 0.25 ? car.stuckTime + dt : 0;
 
-    if (car.s >= edge.length - 0.2) handleCarNode(car);
+    // 出口被别处的车堵死时兜底，避免长期占着路口
+    if (car.stuckTime > 30) { arriveCar(car); return; }
+
+    // 等车身中心（而不是前保险杠）越过连接线终点再接上出口车道，位置和朝向都连续
+    if (c.d >= conn.len + car.length / 2 - 1e-6 && exitRoom > 0.5) finishCross(car);
   }
 
-  function holdAtStop(car, edge) {
-    const holdS = edge.length - STOP_SETBACK - CAR_LENGTH;
-    car.s = Math.min(car.s, holdS);
-    car.v = 0;
-  }
+  function finishCross(car) {
+    const c = car.cross;
+    const toEdge = edges[c.toEdgeId];
+    const fromEdge = edges[c.fromEdgeId];
 
-  function canReserveNode(nodeIndex, car) {
-    for (const e of incomingEdges.get(nodeIndex)) {
-      for (const c of e.cars) {
-        if (c !== car && c.s > e.length - STOP_SETBACK) return false;
-      }
-    }
-    return true;
-  }
+    const i = fromEdge.cars.indexOf(car);
+    if (i >= 0) fromEdge.cars.splice(i, 1);
 
-  function handleCarNode(car) {
-    const edge = edges[car.edge];
-    const atNode = edge.to;
-
-    if (atNode === car.destination) {
-      arriveCar(car);
-      return;
+    let leadRear = Infinity;
+    for (const o of toEdge.cars) {
+      const rear = o.s - o.length;
+      if (rear < leadRear) leadRear = rear;
     }
 
-    if (!isGreen(atNode, edge.axis)) {
-      holdAtStop(car, edge);
-      return;
-    }
-
-    if (nodeBusy[atNode] !== null) {
-      holdAtStop(car, edge);
-      return;
-    }
-
-    let remaining = null;
-    const r = findRouteFromEdge(edge, car.destination, 'congestion');
-    if (r && r.nodes.length >= 2) remaining = r.nodes;
-
-    if (!remaining) {
-      const idx = car.route.indexOf(atNode, Math.max(0, car.routeIndex - 1));
-      if (idx >= 0) remaining = car.route.slice(idx);
-    }
-
-    if (!remaining || remaining.length < 2) {
-      arriveCar(car);
-      return;
-    }
-
-    const nextNode = remaining[1];
-    const nextEdge = edgeMap.get(key(atNode, nextNode));
-    if (!nextEdge) {
-      holdAtStop(car, edge);
-      return;
-    }
-
-    // 下一段入口没有车才允许进入；配合 nodeBusy 保证路口一次一辆
-    if (nextEdge.cars.some(c => c.s < ENTRY_CLEARANCE + CAR_LENGTH + 8)) {
-      holdAtStop(car, edge);
-      return;
-    }
-
-    if (!canReserveNode(atNode, car)) {
-      holdAtStop(car, edge);
-      return;
-    }
-
-    startTurn(car, edge, nextEdge, atNode, remaining);
-  }
-
-  function startTurn(car, fromEdge, toEdge, atNode, remaining) {
-    const node = nodes[atNode];
-    const a = nodes[fromEdge.from];
-    const b = nodes[fromEdge.to];
-    const inAngle = Math.atan2(b.y - a.y, b.x - a.x);
-    const c = nodes[toEdge.to];
-    const outAngle = Math.atan2(c.y - node.y, c.x - node.x);
-
-    const p0 = {
-      x: node.x - Math.cos(inAngle) * TURN_START,
-      y: node.y - Math.sin(inAngle) * TURN_START
-    };
-    const p1 = { x: node.x, y: node.y };
-    const p2 = {
-      x: node.x + Math.cos(outAngle) * TURN_END,
-      y: node.y + Math.sin(outAngle) * TURN_END
-    };
-
-    const idx = fromEdge.cars.indexOf(car);
-    if (idx >= 0) fromEdge.cars.splice(idx, 1);
-
-    nodeBusy[atNode] = car.id;
-    car.route = remaining;
-    car.routeIndex = 1;
-    car.v = Math.min(car.v, toEdge.speed);
-    car.stuckTime = 0;
-    car.turn = {
-      nodeId: atNode,
-      toEdgeId: toEdge.id,
-      t: 0,
-      duration: 0.5 + Math.abs(((outAngle - inAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI) / Math.PI * 0.85,
-      p0, p1, p2
-    };
-  }
-
-  function updateTurn(car, dt) {
-    const turn = car.turn;
-    turn.t += dt / turn.duration;
-
-    if (turn.t >= 1) {
-      finishTurn(car);
-    }
-  }
-
-  function finishTurn(car) {
-    const turn = car.turn;
-    if (!turn) return;
-
-    const edge = edges[turn.toEdgeId];
-    car.edge = edge.id;
-    car.s = ENTRY_CLEARANCE;
+    const leftover = Math.max(0, c.d - c.conn.len);
+    car.s = Math.min(leftover, Math.max(0, leadRear - 0.4));
+    car.edge = toEdge.id;
+    car.cross = null;
     car.yieldNode = null;
     car.yieldTimer = 0;
-    car.turn = null;
-    edge.cars.push(car);
+    car.v = Math.min(car.v, toEdge.speed);
+    toEdge.cars.push(car);
+    if (car.route.length > 1) car.route.shift();
+    car.planTime = 0;
+    car.stuckTime = 0;
 
-    if (nodeBusy[turn.nodeId] === car.id) nodeBusy[turn.nodeId] = null;
-  }
-
-  function bezierPoint(p0, p1, p2, t) {
-    const u = 1 - t;
-    return {
-      x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
-      y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y
-    };
-  }
-
-  function bezierAngle(p0, p1, p2, t) {
-    const dx = 2 * (1 - t) * (p1.x - p0.x) + 2 * t * (p2.x - p1.x);
-    const dy = 2 * (1 - t) * (p1.y - p0.y) + 2 * t * (p2.y - p1.y);
-    return Math.atan2(dy, dx);
+    if (nodeBusy[c.nodeId] === car.id) nodeBusy[c.nodeId] = null;
   }
 
   function arriveCar(car) {
+    if (car.cross) {
+      if (nodeBusy[car.cross.nodeId] === car.id) nodeBusy[car.cross.nodeId] = null;
+      car.cross = null;
+    }
     const edge = edges[car.edge];
     const i = edge.cars.indexOf(car);
     if (i >= 0) edge.cars.splice(i, 1);
@@ -1310,7 +1492,6 @@
       finishLeg(person);
     }
   }
-
   // ---------- 地铁 ----------
   function updateTrains(dt) {
     for (const t of trains) {
@@ -1419,21 +1600,6 @@
     return n.phase === 0;
   }
 
-  function resolveEdgeSpacing(edge) {
-    if (edge.cars.length < 2) return;
-    const list = edge.cars.slice().sort((a, b) => b.s - a.s);
-    for (let i = 1; i < list.length; i++) {
-      const leader = list[i - 1];
-      const car = list[i];
-      const minCenter = (leader.length + car.length) / 2 + 6;
-      const maxS = leader.s - minCenter;
-      if (car.s > maxS) {
-        car.s = Math.max(0, maxS);
-        car.v = Math.min(car.v, leader.v);
-      }
-    }
-  }
-
   // ---------- 主循环 ----------
   function update(dt) {
     simTime += dt;
@@ -1449,8 +1615,11 @@
     updatePeople(dt);
     updateTrains(dt);
 
+    // 从前往后更新，后车用到的前车位置是本帧最新的
+    for (const e of edges) {
+      if (e.cars.length > 1) e.cars.sort((a, b) => b.s - a.s);
+    }
     for (const car of [...cars]) updateCar(car, dt);
-    for (const e of edges) resolveEdgeSpacing(e);
 
     updateHUD();
   }
@@ -1466,31 +1635,25 @@
     ctx.closePath();
   }
 
+  // 车身中心点：s 是前保险杠位置，所以往后退半个车长取点。
+  // 在路口内时沿连接线取点，出路口后由 toEdge 的 s=0 接上，位置天然连续。
   function carPos(car) {
-    if (car.turn) {
-      const raw = clamp(car.turn.t, 0, 1);
-      const t = raw * raw * (3 - 2 * raw);
-      const pos = bezierPoint(car.turn.p0, car.turn.p1, car.turn.p2, t);
-      const angle = bezierAngle(car.turn.p0, car.turn.p1, car.turn.p2, t);
-      const off = 4;
-      return {
-        x: pos.x + Math.cos(angle + Math.PI / 2) * off,
-        y: pos.y + Math.sin(angle + Math.PI / 2) * off,
-        angle
-      };
+    const half = car.length / 2;
+    if (car.cross) {
+      const c = car.cross;
+      const bodyD = c.d - half;
+      if (bodyD < 0) {
+        // 车身中心还在进入段上
+        const from = edges[c.fromEdgeId];
+        return lanePointAt(from, from.length + bodyD);
+      }
+      if (bodyD > c.conn.len) {
+        // 车身中心已经越过出口停止线
+        return lanePointAt(edges[c.toEdgeId], bodyD - c.conn.len);
+      }
+      return connPoint(c.conn, bodyD);
     }
-
-    const e = edges[car.edge];
-    const a = nodes[e.from];
-    const b = nodes[e.to];
-    const t = clamp(car.s / e.length, 0, 1);
-    const angle = Math.atan2(b.y - a.y, b.x - a.x);
-    const off = 4;
-    return {
-      x: a.x + (b.x - a.x) * t + Math.cos(angle + Math.PI / 2) * off,
-      y: a.y + (b.y - a.y) * t + Math.sin(angle + Math.PI / 2) * off,
-      angle
-    };
+    return lanePointAt(edges[car.edge], car.s - half);
   }
 
   function personPosition(person) {
@@ -1509,8 +1672,8 @@
     if (person.state === 'waiting') {
       return stationPoint(person.originStation);
     }
-    if (person.state === 'at_work') return pointOf(person.work);
-    if (person.state === 'home' || person.state === 'done') return pointOf(person.home);
+    if (person.state === 'at_work') return personAnchor(person);
+    if (person.state === 'home' || person.state === 'done') return personAnchor(person);
     return { x: person.x, y: person.y };
   }
 
@@ -1611,18 +1774,29 @@
     }
   }
 
+  // 夜间路口照明：用一张预渲染的光晕贴图，避免每帧建径向渐变
+  const glowSprite = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const rg = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    rg.addColorStop(0, 'rgba(251,191,36,1)');
+    rg.addColorStop(1, 'rgba(251,191,36,0)');
+    g.fillStyle = rg;
+    g.fillRect(0, 0, 64, 64);
+    return c;
+  })();
+
   function drawStreetlights() {
     if (!isNight()) return;
+    const night = 1 - daylightAmount();
+    ctx.globalAlpha = 0.2 * night;
     for (const n of nodes) {
       if (n.express) continue;
-      ctx.fillStyle = 'rgba(251,191,36,.35)';
-      ctx.shadowColor = 'rgba(251,191,36,.8)';
-      ctx.shadowBlur = 10;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y - 14, 2.2, 0, Math.PI * 2);
-      ctx.fill();
+      const r = Math.max(n.bx, n.by) + 9;
+      ctx.drawImage(glowSprite, n.x - r, n.y - r, r * 2, r * 2);
     }
-    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
   }
 
   // ---------- 绘制 ----------
@@ -1646,52 +1820,53 @@
     ctx.fillText('工作区', right1.x - 36, right0.y - pad - 8);
   }
 
+  function strokeSeg(x1, y1, x2, y2, width, color) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+
   function drawRoads() {
-    ctx.lineCap = 'round';
+    ctx.lineCap = 'butt';
     for (const e of edges) {
       if (e.roadClass === 'expressway' || e.roadClass === 'ramp') continue;
       if (e.from > e.to) continue;
 
       const a = nodes[e.from];
       const b = nodes[e.to];
+      const spec = e.spec;
+      const width = spec.width;
       const arterial = e.roadClass === 'arterial';
-      const width = arterial ? 26 : 18;
 
-      ctx.strokeStyle = '#1b2433';
-      ctx.lineWidth = width + 4;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      // 路缘 + 路面：画到路口中心，交叉口铺装由 drawIntersections 统一盖住
+      strokeSeg(a.x, a.y, b.x, b.y, width + 4, spec.casing);
+      strokeSeg(a.x, a.y, b.x, b.y, width, spec.fill);
 
-      ctx.strokeStyle = arterial ? '#3a4c63' : '#2b3748';
-      ctx.lineWidth = width;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      // 中线只画在两个停止线之间，不穿过路口
+      const ux = e.ux, uy = e.uy;
+      const x0 = a.x + ux * e.inDist, y0 = a.y + uy * e.inDist;
+      const x1 = b.x - ux * e.outDist, y1 = b.y - uy * e.outDist;
+      const rx = -uy, ry = ux;
 
-      ctx.strokeStyle = 'rgba(226,232,240,.35)';
-      ctx.lineWidth = 1.2;
       ctx.setLineDash(arterial ? [9, 9] : [6, 8]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      strokeSeg(x0, y0, x1, y1, 1.2, 'rgba(226,232,240,.3)');
       ctx.setLineDash([]);
 
+      // 主干路：每个方向两条车道，画内侧车道线
       if (arterial) {
-        const ang = Math.atan2(b.y - a.y, b.x - a.x);
-        const nx = -Math.sin(ang) * width * 0.28;
-        const ny = Math.cos(ang) * width * 0.28;
-        ctx.strokeStyle = 'rgba(226,232,240,.16)';
-        ctx.lineWidth = 1;
+        const off = width * 0.25;
+        ctx.setLineDash([5, 9]);
         for (const sgn of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(a.x + nx * sgn, a.y + ny * sgn);
-          ctx.lineTo(b.x + nx * sgn, b.y + ny * sgn);
-          ctx.stroke();
+          strokeSeg(
+            x0 + rx * off * sgn, y0 + ry * off * sgn,
+            x1 + rx * off * sgn, y1 + ry * off * sgn,
+            1, 'rgba(226,232,240,.14)'
+          );
         }
+        ctx.setLineDash([]);
       }
     }
   }
@@ -1825,50 +2000,141 @@
 
       ctx.fillStyle = '#7dd3fc';
       ctx.font = '8px ui-monospace, monospace';
-      ctx.fillText('S' + i, n.x - 6, lineY + 18);
+      ctx.fillText('S' + i, n.x - 5, lineY + 16);
     }
   }
 
+  // 路口铺装：横/纵两条路带的真实交集 + 四角转弯半径。
+  // 铺装比路面多盖 CURB_PAD（路缘线宽），这样路面描边不会在路口里切出一个黑框。
   function drawIntersections() {
     for (const n of nodes) {
-      if (n.express) continue;
-      ctx.fillStyle = '#111a28';
-      ctx.strokeStyle = '#4b5d75';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, 14, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      if (n.express) {
+        // 快速路互通：环形铺装
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, PLAZA_R, 0, Math.PI * 2);
+        ctx.fillStyle = ROAD_SPEC.expressway.fill;
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(186,230,253,.35)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, PLAZA_R - 4, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(226,232,240,.12)';
+        ctx.stroke();
+        continue;
+      }
+
+      const arms = n.arms;
+      if (!arms.E && !arms.W && !arms.N && !arms.S) continue;
+
+      const fill = n.fill || ROAD_SPEC.local.fill;
+      const bx = n.bx + CURB_PAD;
+      const by = n.by + CURB_PAD;
+
+      // 用四个路口矩形求并集：丁字路口 / 转角路口不会多铺一块
+      const path = new Path2D();
+      if (arms.E) path.rect(n.x, n.y - arms.E.halfWidth - CURB_PAD, bx, (arms.E.halfWidth + CURB_PAD) * 2);
+      if (arms.W) path.rect(n.x - bx, n.y - arms.W.halfWidth - CURB_PAD, bx, (arms.W.halfWidth + CURB_PAD) * 2);
+      if (arms.S) path.rect(n.x - arms.S.halfWidth - CURB_PAD, n.y, (arms.S.halfWidth + CURB_PAD) * 2, by);
+      if (arms.N) path.rect(n.x - arms.N.halfWidth - CURB_PAD, n.y - by, (arms.N.halfWidth + CURB_PAD) * 2, by);
+
+      // 四角：以角落里侧为圆心补一块 1/4 圆，缘石就是这段弧
+      const cornerArcs = [];
+      const corner = (aH, aV, sx, sy) => {
+        if (!aH || !aV) return;
+        const cx = n.x + sx * (aV.halfWidth + CURB_PAD);
+        const cy = n.y + sy * (aH.halfWidth + CURB_PAD);
+        const r = Math.min(4.2, Math.min(aH.halfWidth, aV.halfWidth) * 0.5);
+        const ox = cx + sx * r;
+        const oy = cy + sy * r;
+        const a0 = Math.atan2(0, -sx);
+        const a1 = Math.atan2(-sy, 0);
+        let d = a1 - a0;
+        while (d <= -Math.PI) d += Math.PI * 2;
+        while (d > Math.PI) d -= Math.PI * 2;
+        path.moveTo(cx, cy);
+        path.lineTo(cx, cy + sy * r);
+        path.arc(ox, oy, r, a0, a1, d < 0);
+        path.closePath();
+        cornerArcs.push({ ox, oy, r, a0, a1, ccw: d < 0 });
+      };
+
+      corner(arms.E, arms.N, 1, -1);
+      corner(arms.E, arms.S, 1, 1);
+      corner(arms.W, arms.S, -1, 1);
+      corner(arms.W, arms.N, -1, -1);
+
+      ctx.fillStyle = fill;
+      ctx.fill(path);
+
+      // 缘石：颜色跟路面描边一致，读起来就是“路缘拐了个弯”
+      ctx.strokeStyle = '#1b2433';
+      ctx.lineWidth = 1.8;
+      for (const a of cornerArcs) {
+        ctx.beginPath();
+        ctx.arc(a.ox, a.oy, a.r, a.a0, a.a1, a.ccw);
+        ctx.stroke();
+      }
     }
   }
 
   function drawCrosswalks() {
-    ctx.strokeStyle = 'rgba(226,232,240,.42)';
-    ctx.lineWidth = 1.1;
-
     for (const n of nodes) {
       if (n.express || !n.signalized) continue;
-      const r = 11;
+      for (const dir of ['N', 'E', 'S', 'W']) {
+        const e = n.arms[dir];
+        if (!e) continue;
+        const hw = e.halfWidth;
+        const ux = e.ux, uy = e.uy;
+        const rx = -uy, ry = ux;
+        const dStop = e.inDist;
+        const dNear = dStop - STOP_GAP;
+        const dFar = dNear - CROSSWALK_W;
+        const cx = n.x + ux * (dNear + dFar) / 2;
+        const cy = n.y + uy * (dNear + dFar) / 2;
 
-      for (let side = 0; side < 4; side++) {
-        for (let k = -2; k <= 2; k++) {
-          let x1, y1, x2, y2;
-          if (side < 2) {
-            const y = n.y + (side === 0 ? -r : r);
-            const x = n.x + k * 4;
-            x1 = x - 1.4; y1 = y - 2.8;
-            x2 = x + 1.4; y2 = y + 2.8;
-          } else {
-            const x = n.x + (side === 2 ? -r : r);
-            const y = n.y + k * 4;
-            x1 = x - 2.8; y1 = y - 1.4;
-            x2 = x + 2.8; y2 = y + 1.4;
-          }
+        // 斑马线底
+        ctx.strokeStyle = 'rgba(226,232,240,.07)';
+        ctx.lineWidth = CROSSWALK_W;
+        ctx.beginPath();
+        ctx.moveTo(n.x + ux * dNear, n.y + uy * dNear);
+        ctx.lineTo(n.x + ux * dFar, n.y + uy * dFar);
+        ctx.stroke();
+
+        // 条纹
+        const stripes = Math.max(3, Math.floor((hw * 2) / 3.1));
+        const step = (hw * 2 - 1.2) / stripes;
+        ctx.strokeStyle = 'rgba(226,232,240,.34)';
+        ctx.lineWidth = 1.2;
+        for (let i = 0; i <= stripes; i++) {
+          const o = -hw + 0.6 + i * step;
           ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
+          ctx.moveTo(cx + rx * o - ux * CROSSWALK_W / 2, cy + ry * o - uy * CROSSWALK_W / 2);
+          ctx.lineTo(cx + rx * o + ux * CROSSWALK_W / 2, cy + ry * o + uy * CROSSWALK_W / 2);
           ctx.stroke();
         }
+      }
+    }
+  }
+
+  // 停止线：只画在进口方向那一半路幅上
+  function drawStopLines() {
+    for (const n of nodes) {
+      if (n.express) continue;
+      for (const dir of ['N', 'E', 'S', 'W']) {
+        const e = n.arms[dir];
+        if (!e) continue;
+        const hw = e.halfWidth;
+        const ux = e.ux, uy = e.uy;
+        const rx = uy, ry = -ux;          // 驶向路口的车辆（-d）的右侧
+        const x = n.x + ux * e.inDist;
+        const y = n.y + uy * e.inDist;
+        ctx.strokeStyle = n.signalized ? 'rgba(226,232,240,.46)' : 'rgba(226,232,240,.26)';
+        ctx.lineWidth = n.signalized ? 1.5 : 1.1;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + rx * hw, y + ry * hw);
+        ctx.stroke();
       }
     }
   }
@@ -1878,11 +2144,14 @@
       if (n.express) continue;
 
       if (!n.signalized) {
-        ctx.fillStyle = 'rgba(226,232,240,.75)';
-        ctx.strokeStyle = 'rgba(248,113,113,.8)';
+        // 停车标志：放在路口外角
+        const x = n.x + n.bx + 2.6;
+        const y = n.y - n.by - 2.6;
+        ctx.fillStyle = 'rgba(15,23,42,.9)';
+        ctx.strokeStyle = 'rgba(248,113,113,.85)';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.rect(n.x + 6, n.y - 18, 5, 5);
+        ctx.rect(x - 2.5, y - 2.5, 5, 5);
         ctx.fill();
         ctx.stroke();
         continue;
@@ -1890,22 +2159,36 @@
 
       const ns = n.phase === 0;
       const ew = n.phase === 2;
-
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = ns ? 'rgba(52,211,153,.8)' : 'rgba(248,113,113,.55)';
-      ctx.fillStyle = ns ? '#34d399' : '#f87171';
-      ctx.beginPath();
-      ctx.arc(n.x - 9, n.y - 9, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.shadowColor = ew ? 'rgba(52,211,153,.8)' : 'rgba(248,113,113,.55)';
-      ctx.fillStyle = ew ? '#34d399' : '#f87171';
-      ctx.beginPath();
-      ctx.arc(n.x + 9, n.y + 9, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.shadowBlur = 0;
+      const lamp = (x, y, green) => {
+        ctx.fillStyle = '#0b1220';
+        ctx.beginPath();
+        ctx.arc(x, y, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 7;
+        ctx.shadowColor = green ? 'rgba(52,211,153,.85)' : 'rgba(248,113,113,.6)';
+        ctx.fillStyle = green ? '#34d399' : '#f87171';
+        ctx.beginPath();
+        ctx.arc(x, y, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+      };
+      // 一组管南北，一组管东西，放在对角的路缘外
+      lamp(n.x + n.bx + 3.4, n.y - n.by - 3.4, ew);
+      lamp(n.x - n.bx - 3.4, n.y + n.by + 3.4, ns);
     }
+  }
+
+  // 居住/工作标记放在路口铺装外，避免压在斑马线和车道上
+  function homeAnchor(n) {
+    return { x: n.x - n.bx - 11, y: n.y - n.by - 11 };
+  }
+
+  function workAnchor(n) {
+    return { x: n.x + n.bx + 11, y: n.y + n.by + 11 };
+  }
+
+  function personAnchor(p) {
+    return p.state === 'at_work' ? workAnchor(nodes[p.work]) : homeAnchor(nodes[p.home]);
   }
 
   function drawHomeWorkMarkers() {
@@ -1917,34 +2200,39 @@
       works.set(p.work, (works.get(p.work) || 0) + 1);
     }
 
+    ctx.font = '8px ui-monospace, monospace';
     for (const [id, count] of homes) {
       const n = nodes[id];
-      ctx.fillStyle = 'rgba(52,211,153,.16)';
-      ctx.strokeStyle = 'rgba(52,211,153,.55)';
-      ctx.lineWidth = 1.2;
+      const a = homeAnchor(n);
+      ctx.fillStyle = 'rgba(52,211,153,.14)';
+      ctx.strokeStyle = 'rgba(52,211,153,.5)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.arc(n.x, n.y - 22, 9, 0, Math.PI * 2);
+      ctx.arc(a.x, a.y, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = '#34d399';
-      ctx.font = '8px ui-monospace, monospace';
-      ctx.fillText(count, n.x - 3, n.y - 19);
+      ctx.textAlign = 'center';
+      ctx.fillText(count, a.x, a.y + 3);
+      ctx.textAlign = 'left';
     }
 
     for (const [id, count] of works) {
       const n = nodes[id];
-      ctx.fillStyle = 'rgba(251,191,36,.16)';
-      ctx.strokeStyle = 'rgba(251,191,36,.55)';
-      ctx.lineWidth = 1.2;
+      const a = workAnchor(n);
+      ctx.fillStyle = 'rgba(251,191,36,.14)';
+      ctx.strokeStyle = 'rgba(251,191,36,.5)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.arc(n.x + 22, n.y, 9, 0, Math.PI * 2);
+      ctx.arc(a.x, a.y, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = '#fbbf24';
-      ctx.font = '8px ui-monospace, monospace';
-      ctx.fillText(count, n.x + 19, n.y + 3);
+      ctx.textAlign = 'center';
+      ctx.fillText(count, a.x, a.y + 3);
+      ctx.textAlign = 'left';
     }
   }
 
@@ -1958,11 +2246,11 @@
       let y = p.y;
 
       if (p.state === 'home' || p.state === 'done' || p.state === 'at_work') {
-        const n = nodes[p.state === 'at_work' ? p.work : p.home];
+        const a = personAnchor(p);
         const angle = (p.id * 2.399) % (Math.PI * 2);
-        const radius = 14 + (p.id % 3) * 4;
-        x = n.x + Math.cos(angle) * radius;
-        y = n.y + Math.sin(angle) * radius;
+        const radius = 8 + (p.id % 3) * 2.5;
+        x = a.x + Math.cos(angle) * radius;
+        y = a.y + Math.sin(angle) * radius;
       }
 
       ctx.fillStyle = p.mode === 'car' ? '#fbbf24' : '#38bdf8';
@@ -1980,13 +2268,13 @@
 
       ctx.fillStyle = '#7dd3fc';
       ctx.font = '8px ui-monospace, monospace';
-      ctx.fillText('候车 ' + q.length, n.x - 14, n.y + 28);
+      ctx.fillText('候车 ' + q.length, n.x + 12, lineY + 16);
 
       const shown = Math.min(q.length, 10);
       for (let j = 0; j < shown; j++) {
         ctx.fillStyle = '#38bdf8';
         ctx.beginPath();
-        ctx.arc(n.x - 14 + j * 3.2, n.y + 34, 1.3, 0, Math.PI * 2);
+        ctx.arc(n.x + 12 + j * 3.2, lineY + 23, 1.3, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -2106,10 +2394,11 @@
 
     drawZones();
     drawRoads();
-    drawMetroLine();
     drawExpressway();
     drawIntersections();
     drawCrosswalks();
+    drawStopLines();
+    drawMetroLine();
     drawSignals();
     drawStreetlights();
     drawHomeWorkMarkers();
@@ -2236,7 +2525,7 @@
       const car = cars.find(c => c.id === p.carId);
       if (car) {
         const edge = edges[car.edge];
-        detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 车辆 #${car.id} · 当前 (${nodes[edge.from].gx},${nodes[edge.from].gy}) → (${nodes[edge.to].gx},${nodes[edge.to].gy}) · ${(car.v * 3.6).toFixed(0)} km/h · 剩余 ${Math.max(0, car.route.length - car.routeIndex - 1)} 段`;
+        detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 车辆 #${car.id} · 当前 (${nodes[edge.from].gx},${nodes[edge.from].gy}) → (${nodes[edge.to].gx},${nodes[edge.to].gy}) · ${(car.v * 3.6).toFixed(0)} km/h · 剩余 ${Math.max(0, car.route.length - 1)} 段`;
       } else {
         detail = '车辆正在进入/离开路网…';
       }
@@ -2324,11 +2613,11 @@
       let x = p.x;
       let y = p.y;
       if (p.state === 'home' || p.state === 'done' || p.state === 'at_work') {
-        const n = nodes[p.state === 'at_work' ? p.work : p.home];
+        const a = personAnchor(p);
         const angle = (p.id * 2.399) % (Math.PI * 2);
-        const radius = 14 + (p.id % 3) * 4;
-        x = n.x + Math.cos(angle) * radius;
-        y = n.y + Math.sin(angle) * radius;
+        const radius = 8 + (p.id % 3) * 2.5;
+        x = a.x + Math.cos(angle) * radius;
+        y = a.y + Math.sin(angle) * radius;
       }
       const d = Math.hypot(x - wx, y - wy);
       if (d < bestD) {
@@ -2423,8 +2712,9 @@
         edgeLength: edges[c.edge].length,
         s: c.s,
         v: c.v,
-        turning: !!c.turn,
-        turnNode: c.turn ? c.turn.nodeId : null,
+        crossing: !!c.cross,
+        crossingNode: c.cross ? c.cross.nodeId : null,
+        nextEdge: c.nextEdgeId,
         x: p.x,
         y: p.y,
         angle: p.angle
@@ -2460,6 +2750,53 @@
       draw();
       updateHUD(true);
       return simTime;
+    },
+    zoomTo: (x, y, scale = 1.6) => {
+      view.scale = scale;
+      view.ox = W / 2 - x * scale;
+      view.oy = H / 2 - y * scale;
+      draw();
+      return { scale, ox: view.ox, oy: view.oy };
+    },
+    getGeometry: () => nodes.map(n => ({
+      id: n.id, gx: n.gx, gy: n.gy, x: n.x, y: n.y,
+      bx: n.bx, by: n.by, signalized: n.signalized,
+      arms: Object.fromEntries(Object.entries(n.arms || {}).map(([k, e]) => [k, e.halfWidth]))
+    })),
+    getConnectors: () => [...connectors.values()].map(c => ({
+      from: c.fromId, to: c.toId, len: c.len, vCap: c.vCap, pts: c.pts
+    })),
+    getEdges: () => edges.map(e => ({
+      id: e.id, from: e.from, to: e.to, roadClass: e.roadClass,
+      length: e.length, inDist: e.inDist, outDist: e.outDist,
+      ax: e.ax, ay: e.ay, ex: e.ex, ey: e.ey
+    })),
+    // 逐帧跟踪车辆位移，专门用来抓“路口瞬移”
+    checkContinuity: (seconds = 60, step = 0.05) => {
+      const prev = new Map();
+      let worst = { over: 0, d: 0, allowed: 0, carId: null, at: 0 };
+      let worstAngle = { dTheta: 0, carId: null, at: 0 };
+      for (let t = 0; t < seconds; t += step) {
+        update(step);
+        for (const car of cars) {
+          const p = carPos(car);
+          const q = prev.get(car.id);
+          if (q) {
+            const d = Math.hypot(p.x - q.x, p.y - q.y);
+            const allowed = car.v * step / M_PER_PX + 0.75;
+            if (d - allowed > worst.over) worst = { over: d - allowed, d, allowed, carId: car.id, at: simTime };
+            let dth = p.angle - q.angle;
+            while (dth > Math.PI) dth -= Math.PI * 2;
+            while (dth < -Math.PI) dth += Math.PI * 2;
+            const rate = Math.abs(dth) / step;
+            if (rate > worstAngle.dTheta) worstAngle = { dTheta: rate, carId: car.id, at: simTime };
+          }
+          prev.set(car.id, p);
+        }
+      }
+      draw();
+      updateHUD(true);
+      return { worst, worstAngle, seconds, simTime };
     },
     screenOfPerson: (id) => {
       const p = people.find(x => x.id === id);
