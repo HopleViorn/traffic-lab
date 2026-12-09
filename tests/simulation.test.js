@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME } from '../src/simulation/constants.js';
+import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createRouter } from '../src/simulation/routing.js';
 import { createSimulation } from '../src/simulation/simulation.js';
@@ -207,6 +208,55 @@ test('同一种子产生完全相同的仿真结果', () => {
     b.step(0.1);
   }
   assert.equal(digest(a), digest(b));
+});
+
+test('存读档保留编辑路网、在途状态、站台队列顺序和随机流，可精确续跑至次日', () => {
+  const definition = createDefaultNetworkDefinition();
+  definition.stations[0].name = '改建站';
+  const sim = makeSim(2024, definition);
+  while (sim.time < 180) {
+    sim.step(0.1);
+    if (sim.cars.some(c => c.cross) && sim.stationQueues.some(q => q.length > 1)
+      && sim.trains.some(t => t.load.length) && sim.people.some(p => p.state === 'walking_to_station')) break;
+  }
+  assert.ok(sim.time < 180, '快照应同时覆盖驾车过路口、步行、等车和乘车');
+  sim.speed = 3;
+  sim.paused = true;
+  sim.selectPerson(sim.stationQueues.find(q => q.length > 1)[0]);
+  const archive = JSON.parse(JSON.stringify({ definition, snapshot: sim.createSnapshot() }));
+  const restored = createSimulation({ network: buildEditedNetwork(archive.definition), snapshot: archive.snapshot });
+  assert.equal(restored.net.metro.stations[0].name, '改建站');
+  assert.deepEqual(restored.createSnapshot(), archive.snapshot);
+  assert.equal(restored.selectedPerson, restored.findPerson(sim.selectedPerson.id));
+  for (const queue of restored.stationQueues) {
+    for (const person of queue) assert.equal(person, restored.findPerson(person.id));
+  }
+  for (const car of restored.cars.filter(c => c.cross)) {
+    const { fromEdgeId, toEdgeId, nodeId, conn } = car.cross;
+    assert.equal(conn, restored.net.getConnector(fromEdgeId, toEdgeId));
+    assert.equal(restored.nodeBusy[nodeId], car.id);
+  }
+  assert.notEqual(restored.selectedPerson, archive.snapshot.people[restored.selectedPerson.id - 1]);
+  sim.paused = restored.paused = false;
+  for (let i = 0; i < 7500; i++) {
+    sim.step(0.1);
+    restored.step(0.1);
+    if (i % 250 === 0) assert.deepEqual(restored.createSnapshot(), sim.createSnapshot());
+  }
+  assert.ok(restored.dayIndex > archive.snapshot.dayIndex);
+  assert.deepEqual(restored.createSnapshot(), sim.createSnapshot());
+});
+
+test('存档保留不再重试的通勤者，并拒绝无效引用', () => {
+  const sim = makeSim();
+  sim.people[0].nextDepartureTry = Infinity;
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  assert.equal(snapshot.people[0].nextDepartureTry, null);
+  const restored = createSimulation({ snapshot });
+  assert.equal(restored.people[0].nextDepartureTry, Infinity);
+  assert.throws(() => createSimulation({ snapshot: { ...snapshot, selectedPersonId: POPULATION + 1 } }), /仿真状态无效/);
+  assert.throws(() => createSimulation({ snapshot: { ...snapshot, stationQueues: [[1], [], []] } }), /仿真状态无效/);
+  assert.deepEqual(sim.createSnapshot(), snapshot);
 });
 
 test('运行一天：地铁不超载，所有人完成往返，位置有效', () => {

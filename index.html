@@ -63,6 +63,16 @@
             </div>
           </div>
 
+          <div class="field save-field">
+            <label id="saveLabel">存档（当前浏览器）</label>
+            <div class="row" role="group" aria-labelledby="saveLabel">
+              <button id="saveGameBtn" class="btn" type="button">存档</button>
+              <button id="loadGameBtn" class="btn" type="button">读档</button>
+            </div>
+            <p id="saveStatus" class="save-note" role="status" aria-live="polite"></p>
+            <p id="saveError" class="save-note save-error" role="alert"></p>
+          </div>
+
           <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
           <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">0/100</span> · <span id="statEvening">0/100</span></b></div>
 
