@@ -1,5 +1,6 @@
 import {
-  CAR_LENGTH, ENTRY_CLEARANCE, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_SPEC
+  CAR_LENGTH, ENTRY_CLEARANCE, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_SPEC,
+  isGroundRoadClass
 } from './constants.js';
 import { createMetroPlanner } from './metro.js';
 import { createNetwork } from './network.js';
@@ -8,7 +9,7 @@ import { createRouter } from './routing.js';
 export const MIN_EDIT_SPEED = 10 / 3.6;
 export const MAX_EDIT_TRAINS = 12;
 const GEOMETRY_EPSILON = 1e-7;
-const isGround = ({ roadClass }) => roadClass === 'local' || roadClass === 'arterial';
+const isGround = ({ roadClass }) => isGroundRoadClass(roadClass);
 const validId = (id) => Number.isSafeInteger(id) && id >= 0;
 const samePair = (road, a, b) => (road.from === a && road.to === b) || (road.from === b && road.to === a);
 const validSpeed = (speed) => Number.isFinite(speed) && speed >= MIN_EDIT_SPEED && speed <= MAX_SPEED;
@@ -284,6 +285,14 @@ function validateDemand(net) {
 }
 
 export function buildEditedNetwork(definition) {
+  if (definition.river !== undefined && (!Array.isArray(definition.river) || definition.river.length < 2
+    || definition.river.some(p => !Array.isArray(p) || p.length !== 2 || !p.every(Number.isFinite)))) {
+    fail('河道坐标无效。');
+  }
+  if (definition.parkingSeconds !== undefined
+    && (!Number.isFinite(definition.parkingSeconds) || definition.parkingSeconds < 0)) {
+    fail('停车接驳用时无效。');
+  }
   const nodes = new Map();
   const positions = new Set();
   for (const n of definition.nodes) {

@@ -54,8 +54,9 @@ test('既有场景锚点和快速路可以修改，非法操作和无变更不�
   editor.updateRoad(local.id, { speed: local.speed });
   assert.equal(editor.canUndo, false);
 
-  editor.moveNode(station.nodeId, 68, 470);
-  assert.equal(buildEditedNetwork(editor.draft).metro.stationById.get(station.id).x, 68);
+  const anchor = editor.draft.nodes.find(n => n.id === station.nodeId);
+  editor.moveNode(anchor.id, anchor.x - 10, anchor.y);
+  assert.equal(buildEditedNetwork(editor.draft).metro.stationById.get(station.id).x, anchor.x - 10);
   editor.updateRoad(express.id, { speed: 80 / 3.6, walkable: true });
   assert.equal(editor.draft.roads.find(r => r.id === express.id).walkable, true);
   editor.removeRoad(express.id);
@@ -70,7 +71,8 @@ test('既有场景锚点和快速路可以修改，非法操作和无变更不�
 
 test('支持斜向道路，应用时拒绝过短、重叠和无共用路口的地面道路', () => {
   const short = makeEditor();
-  short.addRoad(0, short.addNode(78, 69));
+  const anchor = short.draft.nodes[0];
+  short.addRoad(anchor.id, short.addNode(anchor.x - 9, anchor.y - 9));
   assert.throws(() => buildEditedNetwork(short.draft), /道路太短/);
 
   const diagonal = makeEditor();
@@ -84,7 +86,10 @@ test('支持斜向道路，应用时拒绝过短、重叠和无共用路口的�
   assert.ok(Math.hypot(last.x - edge.ex, last.y - edge.ey) < 1e-7);
 
   const overlapping = makeEditor();
-  overlapping.addRoad(0, 2);
+  const [a, b, c] = [0, 1, 2].map(i => overlapping.draft.nodes[i]);
+  assert.equal(a.y, b.y);
+  assert.equal(b.y, c.y);
+  overlapping.addRoad(a.id, c.id);
   assert.throws(() => buildEditedNetwork(overlapping.draft), /重叠/);
 
   const crossing = makeEditor();
@@ -149,12 +154,16 @@ test('地铁站有街角接驳时可跨越不相连的道路网，无出口时�
 
 test('删除节点并应用后按稳定编号重建，多个仿真实例不共享车辆和信号', () => {
   const editor = makeEditor();
-  editor.removeNode(0);
-  const node = editor.addNode(206, -30);
-  const road = editor.addRoad(1, node);
+  const removed = editor.draft.nodes.find(n => n.x === 425 && n.y === 150);
+  const retained = editor.draft.nodes.find(n => n.x === 330 && n.y === 150);
+  editor.removeNode(removed.id);
+  const node = editor.addNode(retained.x, -30);
+  const road = editor.addRoad(retained.id, node);
   const network = buildEditedNetwork(editor.draft);
-  assert.equal(network.nodes.some(n => n.sourceId === 0), false);
-  assert.equal(network.nodes[network.nodeId(1, 0)].sourceId, 1);
+  assert.equal(network.nodes.some(n => n.sourceId === removed.id), false);
+  const target = network.nodes.find(n => n.sourceId === retained.id);
+  assert.ok(target);
+  assert.equal(network.edges.find(e => e.roadId === road).from, target.id);
   assert.equal(network.edges.filter(e => e.roadId === road).length, 2);
   assert.ok(network.bounds.minY < -30);
 

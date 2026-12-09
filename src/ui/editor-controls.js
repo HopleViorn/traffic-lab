@@ -13,7 +13,7 @@ const HINTS = {
 };
 
 const ROAD_LABELS = {
-  local: '支路', arterial: '主干路', expressway: '快速路', ramp: '匝道'
+  local: '支路', collector: '次干路', arterial: '主干路', expressway: '快速路', ramp: '匝道'
 };
 
 export function installEditorControls({ canvas, scene, getDefinition, onEnter, onApply, onClose }) {
@@ -159,7 +159,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     // 出口只在草稿发布时算一次，和运行图的街角几何共用同一套算法。
     const stationExits = draftStationExitsForStations(nodes, draft.roads, draft.stations);
     scene.setEditorPreview({
-      nodes, bounds, roads: draft.roads, stations: draft.stations, lines: draft.lines, linkFrom,
+      nodes, bounds, roads: draft.roads, stations: draft.stations, lines: draft.lines, river: draft.river, linkFrom,
       stationExits,
       pickNodes: new Set(pick && tool === 'station' ? nodeCandidates(draft, pickStation).map(n => n.id) : []),
       homes: new Set(draft.homeColumns.flat()), works: new Set(draft.workColumns.flat()), tool,

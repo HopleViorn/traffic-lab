@@ -8,12 +8,23 @@ function randNode(columns, random) {
 export function createPeople(net, random = Math.random, dayStart = 0) {
   const { nodes, homeColumns, workColumns } = net;
   const people = [];
+  const distance = (a, b) => Math.hypot(nodes[a].x - nodes[b].x, nodes[a].y - nodes[b].y);
+  const peakOffset = (fraction, width) => width * (fraction < 0.5
+    ? Math.sqrt(fraction / 2)
+    : 1 - Math.sqrt((1 - fraction) / 2));
 
   for (let i = 0; i < POPULATION; i++) {
     const home = randNode(homeColumns, random);
-    const work = randNode(workColumns, random);
-    const morningDepart = dayStart + 6 + (i / POPULATION) * 70 + random() * 6;
-    const eveningBase = dayStart + 280 + (i / POPULATION) * 60 + random() * 8;
+    let work = randNode(workColumns, random);
+    // 就业选择偏向附近的中心，但保留跨区通勤以及较远的目的地。
+    if (workColumns.length > 1 && random() < 0.7) {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const nearby = randNode(workColumns, random);
+        if (distance(home, nearby) < distance(home, work)) work = nearby;
+      }
+    }
+    const morningDepart = dayStart + 6 + peakOffset(i / POPULATION, 172) + random() * 6;
+    const eveningBase = dayStart + 420 + peakOffset(random(), 128) + random() * 8;
     people.push({
       id: i + 1,
       home,

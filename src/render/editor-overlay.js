@@ -26,7 +26,25 @@ function strokeSegment(ctx, a, b, width, color) {
   ctx.stroke();
 }
 
-const EDITOR_ROAD_COLORS = { local: '#35526d', arterial: '#4b7794', expressway: '#626fa2', ramp: '#514f7a' };
+export function drawRiver(ctx, river = []) {
+  if (river.length < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(...river[0]);
+  for (let i = 1; i < river.length; i++) ctx.lineTo(...river[i]);
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 152;
+  ctx.strokeStyle = '#18364a';
+  ctx.stroke();
+  ctx.lineWidth = 136;
+  ctx.strokeStyle = '#102c44';
+  ctx.stroke();
+  ctx.restore();
+}
+
+const EDITOR_ROAD_COLORS = {
+  local: '#35526d', collector: '#405e7c', arterial: '#4b7794', expressway: '#626fa2', ramp: '#514f7a'
+};
 
 // 编辑器预览和点选命中共用同一套轨道位置：共享区段按线路顺序向两侧偏移。
 export function metroTrackGeometry(nodes, stations, lines, unit = 0) {
@@ -72,7 +90,7 @@ export function metroTrackGeometry(nodes, stations, lines, unit = 0) {
 
 export function drawEditorOverlay(ctx, preview, scale) {
   const {
-    nodes, roads, stations = [], lines = [], homes = new Set(), works = new Set(),
+    nodes, roads, stations = [], lines = [], river, homes = new Set(), works = new Set(),
     roadId, nodeId, stationId, lineId, linkFrom, errorRoadId, errorNodeId, errorStationId, errorLineId, tool,
     pickNodes = new Set(), stationExits = new Map()
   } = preview;
@@ -92,6 +110,7 @@ export function drawEditorOverlay(ctx, preview, scale) {
     ctx.setLineDash([]);
   };
 
+  drawRiver(ctx, river);
   ctx.save();
   ctx.lineCap = 'round';
   for (const road of roads) if (road.id !== roadId && road.id !== errorRoadId) drawRoad(road);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CAR_LENGTH, CAR_BODY_PX, DAY_LENGTH, IDM_S0, M_PER_PX } from '../src/simulation/constants.js';
+import { CAR_LENGTH, CAR_BODY_PX, DAY_LENGTH, IDM_S0, M_PER_PX, POPULATION } from '../src/simulation/constants.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
 import { carRect, rectsOverlap } from '../tools/overlap-audit.js';
@@ -138,7 +138,7 @@ test('同一条车道（含并线车道与换道双占用）上的车全程不�
       const bad = laneViolations(sim);
       assert.deepEqual(bad, [], `seed ${seed} t=${sim.time.toFixed(1)} 出现同车道重叠`);
     }
-    assert.equal(sim.counts.eveningDone, 100);
+    assert.equal(sim.counts.eveningDone, POPULATION);
   }
 });
 
@@ -171,24 +171,21 @@ test('车身在世界坐标里只会与高架上的车重叠（桥面压在地�
   const offenders = [];
   for (let i = 0; i < Math.floor((DAY_LENGTH - 1) / 0.1) && offenders.length === 0; i++) {
     sim.step(0.1);
-    const cars = sim.cars;
+    const cars = sim.cars.filter(c => !ELEVATED.has(roadClassOf(sim, c)));
+    const rectangles = cars.map(c => carRect(sim.net, c));
     for (let a = 0; a < cars.length && offenders.length === 0; a++) {
-      const A = cars[a];
-      const ra = carRect(sim.net, A);
+      const ra = rectangles[a];
       for (let b = a + 1; b < cars.length; b++) {
-        const B = cars[b];
-        const rb = carRect(sim.net, B);
+        const rb = rectangles[b];
         if (Math.hypot(ra.x - rb.x, ra.y - rb.y) > ra.hl + rb.hl + 1) continue;
         if (!rectsOverlap(ra, rb)) continue;
-        const elevated = [A, B].some(c => ELEVATED.has(roadClassOf(sim, c)));
-        if (!elevated) {
-          offenders.push({
-            t: +sim.time.toFixed(1),
-            a: { id: A.id, edge: A.edge, lane: A.lane, s: +A.s.toFixed(2), cross: !!A.cross },
-            b: { id: B.id, edge: B.edge, lane: B.lane, s: +B.s.toFixed(2), cross: !!B.cross }
-          });
-          break;
-        }
+        const A = cars[a], B = cars[b];
+        offenders.push({
+          t: +sim.time.toFixed(1),
+          a: { id: A.id, edge: A.edge, lane: A.lane, s: +A.s.toFixed(2), cross: !!A.cross },
+          b: { id: B.id, edge: B.edge, lane: B.lane, s: +B.s.toFixed(2), cross: !!B.cross }
+        });
+        break;
       }
     }
   }

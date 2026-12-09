@@ -12,7 +12,7 @@ import { installNavigationControls } from './ui/navigation-controls.js';
 import { installDebugApi } from './debug.js';
 
 const SAVE_KEY = 'traffic-lab:save';
-const SAVE_VERSION = 1;
+const SAVE_VERSION = 2;
 
 const canvas = document.getElementById('canvas');
 const errorBox = document.getElementById('error');

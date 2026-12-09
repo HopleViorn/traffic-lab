@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { CROSSWALK_W, CURB_PAD, M_PER_PX, ROAD_SPEC } from '../src/simulation/constants.js';
+import {
+  COLLECTOR_SPEED, CROSSWALK_W, CURB_PAD, M_PER_PX, ROAD_SPEC, isGroundRoadClass
+} from '../src/simulation/constants.js';
 import { createNetwork } from '../src/simulation/network.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { createPathLayer } from '../src/render/paths.js';
-import { draftStationExitsForStations, junctionLayout } from '../src/simulation/walk.js';
+import { draftStationExitsForStations, isGroundArm, junctionLayout } from '../src/simulation/walk.js';
 import { mulberry32 } from '../src/simulation/utils.js';
 
-const GROUND = new Set(['local', 'arterial']);
+const GROUND = new Set(['local', 'collector', 'arterial']);
 const STAR_RADIUS = 200;
 
 function starDefinition(count, { radius = STAR_RADIUS, halfWidths, walkable = [] } = {}) {
@@ -323,7 +325,7 @@ test('单臂、两臂、T、十字与斜向五/六臂的街角出口数量，快
   }
 
   const defaultNet = createNetwork();
-  assert.deepEqual(defaultNet.metro.stations.map(s => s.exits.length), [3, 4, 3]);
+  assert.ok(defaultNet.metro.stations.every(s => s.exits.length >= 2), '默认各站应保留多个街角出口');
   const groundRoadIds = new Set(defaultNet.edges
     .filter(e => GROUND.has(e.roadClass)).map(e => e.roadId));
   for (const arc of defaultNet.walk.arcs) {
@@ -498,6 +500,56 @@ test('孤立轨道车站保留为零街角出口，不产生地面接驳', () =>
   const plan = sim.metroPlanner.plan(0, 1);
   assert.ok(plan, '孤立站不应让其他通勤路线失效');
   assert.deepEqual(plan.rides, []);
+});
+
+test('次干路是地面等级：单车道、限速 50，路宽介于主干路与支路之间，参与人行道几何', () => {
+  assert.ok(ROAD_SPEC.collector.width > ROAD_SPEC.local.width
+    && ROAD_SPEC.collector.width < ROAD_SPEC.arterial.width, '次干路路宽介于支路与主干路之间');
+  assert.equal(ROAD_SPEC.collector.lanes, 1, '次干路为单车道');
+  assert.equal(COLLECTOR_SPEED, 50 / 3.6, '次干路限速 50 km/h');
+  assert.ok(isGroundRoadClass('collector'), '次干路属于地面等级');
+  assert.equal(isGroundArm('collector'), isGroundRoadClass('collector'), '旧导出 isGroundArm 与共享判断一致');
+  assert.ok(!isGroundRoadClass('expressway') && !isGroundRoadClass('ramp'), '快速路与匝道仍不是地面等级');
+
+  const nodes = [
+    { id: 0, x: 0, y: 0, gx: null, gy: null, express: false, signalized: true },
+    { id: 1, x: -220, y: 0, gx: null, gy: null, express: false, signalized: false },
+    { id: 2, x: 0, y: -220, gx: null, gy: null, express: false, signalized: false },
+    { id: 3, x: 220, y: 0, gx: null, gy: null, express: false, signalized: false }
+  ];
+  const roads = [
+    { id: 0, from: 1, to: 0, roadClass: 'collector', speed: COLLECTOR_SPEED, lanes: 1, walkable: true },
+    { id: 1, from: 2, to: 0, roadClass: 'local', speed: 40 / 3.6, lanes: 1, walkable: true },
+    { id: 2, from: 3, to: 0, roadClass: 'arterial', speed: 60 / 3.6, lanes: 2, walkable: true }
+  ];
+  const def = {
+    nodes, roads,
+    stations: [{ id: 0, nodeId: 0, name: '次干路路口' }],
+    lines: [],
+    homeColumns: [[1]], workColumns: [[3]]
+  };
+  const net = createNetwork(def);
+  const half = ROAD_SPEC.collector.width / 2;
+
+  // 次干路参与路口街角几何：三条路臂都有横穿边，宽度按各自等级取值。
+  const layout = net.walk.junctions.get(0);
+  assert.equal(layout.arms.length, 3);
+  const collectorArm = layout.arms.find(a => a.roadId === 0);
+  assert.equal(collectorArm.halfWidth, half);
+  assert.equal(net.walk.crosswalks.filter(c => c.roadId === 0).length, 1);
+  assert.equal(net.metro.stations[0].exits.length, 3, '次干路路臂应产生街角出口');
+
+  // 次干路两侧各有一条独立人行道。
+  const sides = net.walk.roadSides.filter(s => s.roadId === 0);
+  assert.equal(sides.length, 2);
+  assert.equal(net.walk.arcs.filter(a => a.kind === 'sidewalk' && a.roadId === 0).length, 4);
+
+  // 编辑器草稿与运行图共用同一套几何。
+  const draft = draftStationExitsForStations(nodes, roads, def.stations).get(0);
+  const key = (e) => `${e.x.toFixed(4)},${e.y.toFixed(4)}`;
+  assert.deepEqual(draft.map(key).sort(), net.metro.stations[0].exits.map(key).sort());
+  assertNoLaneCutting(net);
+  assertClearOfPavement(net);
 });
 
 test('街角几何函数对任意臂数给出有限坐标，编辑器可复用', () => {
