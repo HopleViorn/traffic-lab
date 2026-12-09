@@ -12,7 +12,15 @@ const fmtDuration = (seconds) => {
   return m < 60 ? `${m} 分钟` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
 };
 
-export function installNavigationControls({ canvas, scene, getSimulation }) {
+export function installNavigationControls({
+  canvas,
+  scene,
+  getSimulation,
+  // 面板开合由 sheets 负责：导航只关心“面板开着时收起摘要条 / 开始点选时让出地图”
+  isNavPanelOpen = () => false,
+  openNavPanel = () => {},
+  closePanel = () => {}
+}) {
   const $ = (id) => document.getElementById(id);
   const toggle = $('navToggle');
   const panel = $('navPanel');
@@ -32,6 +40,7 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
   const quickOriginBtn = $('navQuickOrigin');
   const quickDestBtn = $('navQuickDest');
   const statusEl = $('navStatus');
+  const pickHintEl = $('navPickHint');
   const candidateEl = $('navCandidate');
   const clockEl = $('navClock');
   const etaEl = $('navEta');
@@ -50,8 +59,6 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
   let hover = null;             // 指针下的候选路口 id
   let notice = null;            // 一次性提示（例如点空了）
   let lastHeight = 0;
-  // 移动端把完整面板折成一行摘要（桌面 CSS 忽略这两个 class）
-  let expanded = false;
 
   // ---------- 读数 ----------
   function setText(el, text) {
@@ -153,7 +160,9 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
   function syncStatus() {
     const a = setText(statusEl, statusText());
     const b = setText(candidateEl, candidateText());
-    return a || b;
+    // 点选时面板已让出地图，提示改由悬浮条承担
+    const c = setText(pickHintEl, picking ? statusText() : '');
+    return a || b || c;
   }
 
   function syncControls() {
@@ -163,8 +172,8 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
       toggle.disabled = editing;
     }
     if (panel) panel.hidden = !enabled || editing;   // 编辑中暂隐藏，enabled 与已选点保留
-    // 移动端：点选起终点时把控制台收成一行，避免面板压住地图、
-    // 也避免点地图时误触下拉框。桌面端这条 class 不起作用。
+    document.body.classList.toggle('nav-on', enabled && !editing);
+    // 点选起终点时收起面板、把地图让出来；悬浮条换成“提示 + 取消”。
     document.body.classList.toggle('nav-picking', enabled && !editing && !!picking);
     if (cancelPickBtn) cancelPickBtn.hidden = !picking;
     if (pickOriginBtn) {
@@ -235,19 +244,19 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
     render(true);
   }
 
-  // 移动端摘要条：折叠后仍要能一眼看到“起→终、行程、到达”
+  // 悬浮摘要条：图层开着但面板收起时，仍能一眼看到“起→终、行程、到达”
   function syncSummary() {
+    const live = enabled && !editing;
+    const panelOpen = isNavPanelOpen();
     if (navFieldEl) {
-      navFieldEl.classList.toggle('is-open', enabled && !editing);
-      navFieldEl.classList.toggle('is-expanded', enabled && !editing && expanded);
+      navFieldEl.classList.toggle('is-open', live);
       navFieldEl.classList.toggle('has-route', !!route);
+      // 面板开着或正在点选时不需要摘要条
+      navFieldEl.classList.toggle('is-compact', live && !panelOpen && !picking);
     }
-    document.body.classList.toggle('nav-expanded', enabled && !editing && expanded);
-    // 移动端摘要态：把底部控制台收成一条，只看导航读数（桌面无此规则）
-    document.body.classList.toggle('nav-compact', enabled && !editing && !expanded);
     if (expandBtn) {
-      setText(expandBtn, expanded ? '收起' : '展开');
-      expandBtn.setAttribute('aria-expanded', String(expanded));
+      setText(expandBtn, panelOpen ? '收起' : '调整');
+      expandBtn.setAttribute('aria-expanded', String(panelOpen));
     }
     if (!summaryRouteEl) return;
     if (quickOriginBtn) quickOriginBtn.hidden = origin != null;
@@ -275,7 +284,6 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
   // ---------- 交互 ----------
   toggle?.addEventListener('click', () => {
     enabled = !enabled;
-    expanded = false;          // 手机上先给一条摘要，要改再展开
     picking = null;
     hover = null;
     notice = null;
@@ -285,16 +293,15 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
   quickOriginBtn?.addEventListener('click', () => setPicking('origin'));
   quickDestBtn?.addEventListener('click', () => setPicking('destination'));
 
-  // 摘要条的“调整 / 收起”：移动端在完整面板与一行摘要之间切换
+  // 摘要条上的“调整 / 收起”：在悬浮条与完整面板之间切换
   expandBtn?.addEventListener('click', () => {
-    expanded = !expanded;
-    render(true);
+    if (isNavPanelOpen()) closePanel();
+    else openNavPanel();
   });
 
   // 摘要条上的 ×：直接关掉导航图层，不用先展开
   closeNavBtn?.addEventListener('click', () => {
     enabled = false;
-    expanded = false;
     picking = null;
     hover = null;
     notice = null;
@@ -306,6 +313,8 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
     picking = picking === kind ? null : kind;
     hover = null;
     notice = null;
+    // 开始点选就收起面板，把地图让给点选
+    if (picking) closePanel();
     render();
   };
   pickOriginBtn?.addEventListener('click', () => setPicking('origin'));
@@ -322,14 +331,12 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
     origin = readSelect(originSelect);
     if (picking === 'origin') picking = null;
     notice = null;
-    if (origin != null && destination != null) expanded = false;   // 两端齐了就折成摘要
     render(true);
   });
   destinationSelect?.addEventListener('change', () => {
     destination = readSelect(destinationSelect);
     if (picking === 'destination') picking = null;
     notice = null;
-    if (origin != null && destination != null) expanded = false;
     render(true);
   });
 
@@ -405,8 +412,7 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
       destination = node.id;
       picking = null;
     }
-    // 两端都定好后自动折成摘要，把地图让出来
-    if (origin != null && destination != null) expanded = false;
+    // 两端都定好后不再需要点选提示
     render(true);
     return true;
   }
@@ -439,6 +445,16 @@ export function installNavigationControls({ canvas, scene, getSimulation }) {
     handleMapTap,
     setEditing,
     resetSelection,
+    // 面板开合等外部变化后重画一次摘要条与读数
+    refresh: () => render(true),
+    // 面板被打开时点选必须让位（取消按钮在悬浮条上，不能被面板盖住）
+    cancelPicking: () => {
+      if (!picking) return;
+      picking = null;
+      hover = null;
+      notice = null;
+      render();
+    },
     isPicking: () => enabled && !editing && !!picking
   };
 }

@@ -6,60 +6,126 @@ export function trafficLevel(edge, delay) {
   return ratio >= 0.75 ? 2 : ratio >= 0.25 ? 1 : 0;
 }
 
+// 没有采样（或快照里缺这条路段）时返回 null，由调用方决定用中性色或跳过，
+// 不能把“无数据”当成畅通的绿色。
+export function trafficLevelFor(edge, traffic) {
+  const delay = traffic?.delays?.[edge.id];
+  return Number.isFinite(delay) ? trafficLevel(edge, delay) : null;
+}
+
+/**
+ * 路况条沿本方向车行道的右侧边缘走，而不是压在道路中线上。
+ * laneCenters[0] 是最内侧车道中心，halfWidth 是路缘；把中心线按右法线
+ * (-uy, ux) 外移到“路缘内退半个条宽”的位置，条带就贴着路缘且不越出路面。
+ */
+export function trafficStrip(edge, width) {
+  const lane = edge.laneCenters?.[0];
+  if (!lane) return null;
+  const half = edge.halfWidth ?? Math.abs(lane.offset ?? 0) + width / 2;
+  const inset = Math.max(0, half - width / 2);
+  const shift = inset - (lane.offset ?? 0);
+  return {
+    x0: lane.ax - edge.uy * shift,
+    y0: lane.ay + edge.ux * shift,
+    x1: lane.ex - edge.uy * shift,
+    y1: lane.ey + edge.ux * shift
+  };
+}
+
 export function drawRoadTraffic(ctx, net, traffic, scale, elevated) {
   if (!traffic) return;
   ctx.save();
   ctx.lineCap = 'round';
   ctx.globalAlpha = 0.84;
+  const width = Math.min(6, Math.max(1.5, 3 / scale));
   const groups = [[], [], []];
   for (const edge of net.edges) {
     if ((edge.roadClass === 'expressway' || edge.roadClass === 'ramp') !== elevated) continue;
-    groups[trafficLevel(edge, traffic.delays[edge.id])].push(edge);
+    const level = trafficLevelFor(edge, traffic);
+    if (level == null) continue;
+    groups[level].push(edge);
   }
-  ctx.lineWidth = Math.min(6, Math.max(1.5, 3 / scale));
+  ctx.lineWidth = width;
   for (const [level, group] of groups.entries()) {
     if (!group.length) continue;
     ctx.strokeStyle = TRAFFIC_COLORS[level];
     ctx.beginPath();
     for (const edge of group) {
-      const lanes = edge.laneCenters;
-      const first = lanes[0];
-      const last = lanes[lanes.length - 1];
-      ctx.moveTo((first.ax + last.ax) / 2, (first.ay + last.ay) / 2);
-      ctx.lineTo((first.ex + last.ex) / 2, (first.ey + last.ey) / 2);
+      const strip = trafficStrip(edge, width);
+      if (!strip) continue;
+      ctx.moveTo(strip.x0, strip.y0);
+      ctx.lineTo(strip.x1, strip.y1);
     }
     ctx.stroke();
   }
   ctx.restore();
 }
 
+function pushPoint(points, point) {
+  const last = points[points.length - 1];
+  if (last && Math.abs(last.x - point.x) < 0.01 && Math.abs(last.y - point.y) < 0.01) return;
+  points.push({ x: point.x, y: point.y });
+}
+
+/**
+ * 手动导航路线按路段切块：每块包含进入该路段的连接线和路段本身，
+ * 颜色使用与路况图层相同的最新快照。无数据时 level 为 null，保持中性路线色。
+ */
+export function routeTrafficChunks(net, route, traffic) {
+  const edges = route?.edges ?? [];
+  if (!edges.length) return [];
+  const chunks = [];
+  for (const [index, edge] of edges.entries()) {
+    const points = [];
+    if (index === 0) {
+      const start = net.nodes[route.nodes?.[0]];
+      if (start) pushPoint(points, start);
+    } else {
+      const conn = net.getConnector(edges[index - 1].id, edge.id);
+      for (const p of conn?.pts ?? []) pushPoint(points, p);
+    }
+    pushPoint(points, { x: edge.ax, y: edge.ay });
+    pushPoint(points, { x: edge.ex, y: edge.ey });
+    if (index === edges.length - 1) {
+      const end = net.nodes[route.nodes?.at(-1)];
+      if (end) pushPoint(points, end);
+    }
+    chunks.push({ level: trafficLevelFor(edge, traffic), points });
+  }
+  return chunks;
+}
+
 export function drawNavigationRoute(ctx, net, overlay, scale) {
   if (!overlay) return;
-  const { route, origin, destination, picking } = overlay;
+  const { route, origin, destination, picking, traffic } = overlay;
   ctx.save();
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
   if (route?.edges.length) {
-    const a = net.nodes[origin];
-    const b = net.nodes[destination];
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    for (const [index, edge] of route.edges.entries()) {
-      if (index) {
-        const conn = net.getConnector(route.edges[index - 1].id, edge.id);
-        for (const p of conn.pts) ctx.lineTo(p.x, p.y);
-      }
-      ctx.lineTo(edge.ax, edge.ay);
-      ctx.lineTo(edge.ex, edge.ey);
+    const chunks = routeTrafficChunks(net, route, traffic);
+    const full = [];
+    for (const chunk of chunks) {
+      for (const p of chunk.points) pushPoint(full, p);
     }
-    ctx.lineTo(b.x, b.y);
+
+    // 先铺一层深色外描边，分段颜色接缝处才不会露出路面。
+    ctx.beginPath();
+    ctx.moveTo(full[0].x, full[0].y);
+    for (let i = 1; i < full.length; i++) ctx.lineTo(full[i].x, full[i].y);
     ctx.lineWidth = 8 / scale;
     ctx.strokeStyle = '#082338';
     ctx.stroke();
+
     ctx.lineWidth = 4 / scale;
-    ctx.strokeStyle = ROUTE_COLOR;
-    ctx.stroke();
+    for (const chunk of chunks) {
+      if (chunk.points.length < 2) continue;
+      ctx.beginPath();
+      ctx.moveTo(chunk.points[0].x, chunk.points[0].y);
+      for (let i = 1; i < chunk.points.length; i++) ctx.lineTo(chunk.points[i].x, chunk.points[i].y);
+      ctx.strokeStyle = chunk.level == null ? ROUTE_COLOR : TRAFFIC_COLORS[chunk.level];
+      ctx.stroke();
+    }
   }
 
   if (picking) {

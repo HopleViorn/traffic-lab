@@ -6,7 +6,7 @@ import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createNavigation } from '../src/simulation/navigation.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
-import { trafficLevel } from '../src/render/navigation-overlay.js';
+import { trafficLevel, trafficLevelFor, trafficStrip, routeTrafficChunks } from '../src/render/navigation-overlay.js';
 
 const SPEED = 40 / 3.6;
 
@@ -96,6 +96,44 @@ test('拥堵图层按相对自由流的延迟分级', () => {
   assert.equal(trafficLevel(edge, 2.5), 1);
   assert.equal(trafficLevel(edge, 7.49), 1);
   assert.equal(trafficLevel(edge, 7.5), 2);
+});
+
+test('没有实时采样时路况分级返回空值，不能误判成绿色畅通', () => {
+  const edge = { id: 3, length: 100, speed: 10 };
+  assert.equal(trafficLevelFor(edge, null), null);
+  assert.equal(trafficLevelFor(edge, { delays: [] }), null);
+  assert.equal(trafficLevelFor(edge, { delays: [0, 0, 0, 1.5] }), 0);
+});
+
+test('路况条贴着本方向车行道右缘，不会压在道路中心', () => {
+  const net = buildEditedNetwork(twoRoutes());
+  const edge = edgeOf(net, 0, 1);
+  const width = 3;
+  const lane = edge.laneCenters[0];
+  const strip = trafficStrip(edge, width);
+  // 内车道中心回退车道偏移得到道路中线，再量条带中线的横向偏移。
+  const center = { x: lane.ax + edge.uy * lane.offset, y: lane.ay - edge.ux * lane.offset };
+  const lateral = (strip.x0 - center.x) * -edge.uy + (strip.y0 - center.y) * edge.ux;
+  close(lateral, edge.halfWidth - width / 2);
+  assert.ok(lateral > lane.offset, '条带必须在外侧车道之外');
+  const stripLength = Math.hypot(strip.x1 - strip.x0, strip.y1 - strip.y0);
+  const laneLength = Math.hypot(lane.ex - lane.ax, lane.ey - lane.ay);
+  close(stripLength, laneLength);
+});
+
+test('手动导航路线按路段和同一实时路况快照分段染色，无数据保持中性', () => {
+  const net = buildEditedNetwork(twoRoutes());
+  const nav = createNavigation(net);
+  const route = nav.plan(0, 2);
+  assert.equal(route.edges.length, 2);
+  const [first, second] = route.edges;
+  const delays = new Array(net.edges.length).fill(0);
+  delays[first.id] = first.length / first.speed * 0.5;
+  delays[second.id] = second.length / second.speed;
+  const chunks = routeTrafficChunks(net, route, { delays });
+  assert.deepEqual(chunks.map(chunk => chunk.level), [1, 2]);
+  assert.deepEqual(chunks[0].points.at(-1), chunks[1].points[0], '相邻染色段必须共点');
+  assert.deepEqual(routeTrafficChunks(net, route, null).map(chunk => chunk.level), [null, null]);
 });
 
 test('双路线自由流走较短路线，排队后改走备选，排队消失后恢复', () => {

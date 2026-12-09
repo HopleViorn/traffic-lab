@@ -279,9 +279,17 @@ test('地铁计划、导航与实际推进共用同一路段和选中的出口',
   assert.equal(rider.metroPlan, plan);
   const legs = layer.build(rider);
   const walks = legs.filter(l => l.kind === 'walk');
+  const metros = legs.filter(l => l.kind === 'metro');
+  const destStation = sim.net.metro.stationById.get(plan.rides.at(-1).to);
   assert.equal(walks.length, 2);
-  assert.deepEqual(walks[0].pts.at(-1), { x: plan.accessExit.x, y: plan.accessExit.y });
-  assert.deepEqual(walks[1].pts[0], { x: plan.egressExit.x, y: plan.egressExit.y });
+  // 步行段在街角出口之后补上站厅连接，和地铁段端点是同一点；地铁段本身不被并入步行。
+  assert.deepEqual(walks[0].pts.at(-2), { x: plan.accessExit.x, y: plan.accessExit.y });
+  assert.deepEqual(walks[0].pts.at(-1), { x: station.x, y: station.y });
+  assert.deepEqual(walks[1].pts[0], { x: destStation.x, y: destStation.y });
+  assert.deepEqual(legs[0].pts.at(-1), metros[0].pts[0], '进站步行终点应接上地铁起点');
+  assert.deepEqual(metros.at(-1).pts.at(-1), legs.at(-1).pts[0], '地铁终点应接上出站步行起点');
+  assert.ok(Math.hypot(walks[0].pts.at(-1).x - walks[1].pts[0].x,
+    walks[0].pts.at(-1).y - walks[1].pts[0].y) > 1, '两段步行不应被误连在一起');
 
   let queued = false;
   let egressStart = null;
@@ -297,6 +305,13 @@ test('地铁计划、导航与实际推进共用同一路段和选中的出口',
       egressStart = { x: rider.x, y: rider.y };
       assert.ok(Math.hypot(rider.walk.pts[0].x - plan.egressExit.x,
         rider.walk.pts[0].y - plan.egressExit.y) < 1e-6);
+      assert.deepEqual(layer.build(rider)[0].pts.slice(0, 2), [
+        { x: destStation.x, y: destStation.y }, egressStart
+      ]);
+      sim.step(0.1);
+      if (rider.state === 'walking_to_dest') {
+        assert.deepEqual(layer.build(rider)[0].pts[0], { x: rider.x, y: rider.y });
+      }
     }
     if (rider.state === 'done') break;
   }

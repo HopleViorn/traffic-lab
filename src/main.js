@@ -6,7 +6,7 @@ import { clockText } from './ui/format.js';
 import { createScene } from './render/scene.js';
 import { createInspector } from './ui/inspector.js';
 import { createHud } from './ui/hud.js';
-import { installControls } from './ui/controls.js';
+import { installControls, installSheets } from './ui/controls.js';
 import { installEditorControls } from './ui/editor-controls.js';
 import { installNavigationControls } from './ui/navigation-controls.js';
 import { installDebugApi } from './debug.js';
@@ -25,9 +25,29 @@ window.addEventListener('error', (e) => {
 let definition = createDefaultNetworkDefinition();
 let sim = createSimulation({ network: createNetwork(definition) });
 const scene = createScene(canvas, sim);
-const navigation = installNavigationControls({ canvas, scene, getSimulation: () => sim });
+// 悬浮面板先装好：导航与控制台都要读它的开合状态
+const sheets = installSheets({ scene, isEditing: () => editor.isActive() });
+const navigation = installNavigationControls({
+  canvas,
+  scene,
+  getSimulation: () => sim,
+  isNavPanelOpen: () => sheets.isNavPanelOpen(),
+  openNavPanel: () => sheets.open('controls', 'nav', { focus: true }),
+  closePanel: () => sheets.close('controls')
+});
+// 面板开合会改变导航悬浮条的形态（摘要条 / 点选提示）；面板打开时点选必须让位
+sheets.onChange(() => {
+  if (sheets.isOpen('controls') || sheets.isOpen('inspector')) navigation.cancelPicking();
+  navigation.refresh();
+});
 let hud;
 let editState = null;
+
+// 个体观察面板完全由选中状态驱动：换人、被 Esc / 别的面板收起后重选，都会重新展开。
+function syncInspectorSheet() {
+  if (sim.selectedPerson) sheets.open('inspector');
+  else sheets.close('inspector');
+}
 
 function bindSimulation() {
   const inspector = createInspector(sim, scene);
@@ -35,13 +55,17 @@ function bindSimulation() {
   sim.onSelectionChange = () => {
     if (scene.isFollowing()) scene.setFollow(sim.selectedPerson);
     inspector.update();
+    syncInspectorSheet();
   };
   sim.onDayChange = () => hud.update(true);
   sim.onReset = () => {
     navigation.resetSelection();
     scene.resize();
     hud.update(true);
+    syncInspectorSheet();
   };
+  // 换实例（应用路网 / 读档）后按新实例的选中状态同步一次
+  syncInspectorSheet();
 }
 
 function replaceSimulation(nextDefinition, next) {
@@ -107,6 +131,7 @@ const editor = installEditorControls({
   getDefinition: () => definition,
   onEnter() {
     navigation.setEditing(true);
+    sheets.closeAll();
     editState = { paused: sim.paused, follow: scene.getFollow() };
     sim.paused = true;
     scene.setFollow(null);
@@ -136,7 +161,7 @@ const editor = installEditorControls({
     controls.syncSimulation();
   }
 });
-const controls = installControls({ getSimulation: () => sim, scene, editor, navigation, saveGame, loadGame });
+const controls = installControls({ getSimulation: () => sim, scene, editor, navigation, sheets, saveGame, loadGame });
 // 调试 API 安装一次，按调用时的实例取状态；编辑中禁止手动推进和选人。
 const debugSim = new Proxy({}, {
   get(_target, key) {

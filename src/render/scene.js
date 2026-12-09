@@ -1408,20 +1408,19 @@ function insets() {
   const tb = rectOf('topbar');
   if (tb) top = Math.max(top, tb.bottom + 10);
 
-  if (isMobileLayout()) {
-    let dockTop = Infinity;
-    for (const id of ['inspector', 'controls', 'networkEditor']) {
-      const r = rectOf(id);
-      if (r) dockTop = Math.min(dockTop, r.top);
-    }
-    if (dockTop < Infinity) bottom = Math.max(bottom, H - dockTop + 10);
-    if (editorPreview) {
-      const z = rectOf('zoomControls');
-      if (z) right = Math.max(right, W - z.left + 8);
-    }
-  } else {
-    const lg = rectOf('legend');
-    if (lg) bottom = Math.max(bottom, H - lg.top + 8);
+  const mobile = isMobileLayout();
+  const bottomControls = ['dock', 'navField'];
+  if (mobile) bottomControls.push('inspector', 'controls', 'networkEditor');
+  for (const id of bottomControls) {
+    const r = rectOf(id);
+    if (r) bottom = Math.max(bottom, H - r.top + 8);
+  }
+
+  if (!mobile || editorPreview) {
+    const z = rectOf('zoomControls');
+    if (z) right = Math.max(right, W - z.left + 8);
+  }
+  if (!mobile) {
     const c = rectOf(editorPreview ? 'networkEditor' : 'controls');
     if (c) left = Math.max(left, c.right + 12);
     const i = rectOf('inspector');

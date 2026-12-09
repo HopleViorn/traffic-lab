@@ -1,7 +1,7 @@
 :root{
   --bg:#08111f;
   --panel:rgba(13,23,42,.86);
-  --panel-strong:rgba(9,16,30,.92);
+  --panel-strong:rgba(9,16,30,.94);
   --line:rgba(148,163,184,.18);
   --line-strong:rgba(148,163,184,.32);
   --text:#e2e8f0;
@@ -17,6 +17,9 @@
   --safe-b:env(safe-area-inset-bottom,0px);
   --safe-l:env(safe-area-inset-left,0px);
   --safe-r:env(safe-area-inset-right,0px);
+  /* 悬浮件尺寸：sheet / 导航条都靠它避开底部主菜单 */
+  --dock-h:60px;
+  --rail-w:48px;
 }
 
 *{box-sizing:border-box}
@@ -43,11 +46,19 @@ canvas{
 }
 canvas.dragging{cursor:grabbing}
 
-/* ---------- 顶栏 ---------- */
+/* ---------- 图标 ---------- */
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+.ico{
+  width:20px;height:20px;flex:none;
+  fill:none;stroke:currentColor;stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round;
+}
+
+/* ---------- 顶栏：悬浮信息条 ---------- */
 #topbar{
   position:absolute;top:0;left:0;right:0;z-index:20;
   display:flex;align-items:center;justify-content:space-between;gap:16px;
-  padding:calc(12px + var(--safe-t)) calc(18px + var(--safe-r)) 12px calc(18px + var(--safe-l));
+  padding:calc(12px + var(--safe-t)) calc(18px + var(--safe-r)) 0 calc(18px + var(--safe-l));
   pointer-events:none;
 }
 .brand{display:flex;align-items:center;gap:10px;pointer-events:auto}
@@ -84,54 +95,83 @@ canvas.dragging{cursor:grabbing}
 }
 .stat small{font-size:10px;color:var(--muted);letter-spacing:.06em}
 
-/* ---------- 面板通用 ---------- */
-#panels{display:contents}
-
-#controls,#inspector{
-  position:absolute;z-index:15;
-  background:linear-gradient(180deg,rgba(15,23,42,.9),rgba(9,16,30,.88));
-  border:1px solid var(--line);border-radius:var(--radius);
-  box-shadow:var(--shadow);
-  backdrop-filter:blur(14px) saturate(140%);
-  -webkit-backdrop-filter:blur(14px) saturate(140%);
-  pointer-events:auto;
-  animation:panel-in .45s var(--ease) both;
+/* ---------- 右侧工具条 ---------- */
+#zoomControls{
+  position:absolute;z-index:16;
+  right:calc(18px + var(--safe-r));top:96px;
+  display:flex;flex-direction:column;gap:4px;
+  background:var(--panel);border:1px solid var(--line);border-radius:16px;
+  padding:4px;backdrop-filter:blur(14px) saturate(140%);box-shadow:var(--shadow);
 }
-#controls{left:calc(18px + var(--safe-l));top:88px;width:236px}
-#inspector{
-  right:calc(18px + var(--safe-r));top:88px;width:284px;
-  max-height:calc(100vh - 260px);max-height:calc(100dvh - 260px);
+.rail-btn{
+  appearance:none;border:1px solid transparent;background:transparent;color:var(--text);
+  width:38px;height:38px;border-radius:12px;cursor:pointer;
+  display:flex;align-items:center;justify-content:center;
+  transition:background .18s var(--ease),color .18s var(--ease),transform .14s var(--ease);
+}
+.rail-btn:hover{background:rgba(56,189,248,.16);color:#bae6fd}
+.rail-btn:active{transform:scale(.93)}
+.rail-btn.active{background:rgba(251,191,36,.2);color:var(--amber);border-color:rgba(251,191,36,.4)}
+
+/* ---------- 悬浮面板（二级菜单） ---------- */
+.sheet{
+  position:absolute;z-index:18;
   display:flex;flex-direction:column;overflow:hidden;
+  background:linear-gradient(180deg,rgba(15,23,42,.95),rgba(9,16,30,.93));
+  border:1px solid var(--line);border-radius:18px;
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(16px) saturate(140%);
+  -webkit-backdrop-filter:blur(16px) saturate(140%);
+  pointer-events:auto;
+  animation:sheet-in .22s var(--ease) both;
 }
-#inspector .panel-body{overflow:auto;overscroll-behavior:contain}
-
-@keyframes panel-in{
-  from{opacity:0;transform:translateY(8px) scale(.985)}
+.sheet[hidden]{display:none}
+.sheet:focus{outline:none}
+@keyframes sheet-in{
+  from{opacity:0;transform:translateY(10px) scale(.985)}
   to{opacity:1;transform:none}
 }
 
-.panel-head{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding:12px 14px 8px;
+.sheet-head{
+  flex:none;display:flex;align-items:center;gap:8px;
+  padding:8px 8px 8px 10px;border-bottom:1px solid var(--line);
 }
-#controls h2,#inspector h2{
+.sheet-head h2{
   font-size:11px;letter-spacing:.14em;text-transform:uppercase;
-  color:var(--muted);margin:0;
+  color:var(--muted);margin:0;flex:1;min-width:0;
 }
-.head-actions{display:flex;gap:6px}
-.panel-body{padding:0 14px 14px}
-.collapsed .panel-body{display:none}
-.collapsed .panel-head{padding-bottom:12px}
+.head-actions{display:flex;gap:6px;margin-left:auto}
+.sheet-body{
+  padding:12px;min-height:0;
+  overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  scrollbar-color:#465a74 transparent;
+}
+.sheet-close{margin-left:auto;flex:none}
+
+/* 标签页：面板里的二级菜单 */
+.sheet-tabs{display:flex;gap:4px;flex:1;min-width:0}
+.tab-btn{
+  appearance:none;border:1px solid transparent;background:transparent;color:var(--muted);
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  flex:1 1 0;min-width:0;min-height:38px;padding:6px 8px;border-radius:11px;
+  font:inherit;font-size:12px;font-weight:600;cursor:pointer;
+  transition:color .18s var(--ease),background .18s var(--ease),border-color .18s var(--ease);
+}
+.tab-btn .ico{width:18px;height:18px}
+.tab-btn:hover{color:var(--text);background:rgba(148,163,184,.1)}
+.tab-btn[aria-selected="true"]{
+  color:#bae6fd;background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.35);
+}
+.tab-panel[hidden]{display:none}
 
 .icon-btn{
   appearance:none;border:1px solid var(--line);background:rgba(30,41,59,.6);
-  color:var(--muted);width:24px;height:24px;border-radius:8px;
-  font-size:14px;line-height:1;cursor:pointer;
-  display:inline-flex;align-items:center;justify-content:center;
+  color:var(--muted);width:28px;height:28px;border-radius:9px;
+  cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
   transition:color .18s var(--ease),border-color .18s var(--ease),background .18s var(--ease);
 }
+.icon-btn .ico{width:16px;height:16px}
 .icon-btn:hover{color:var(--text);border-color:var(--accent);background:rgba(56,189,248,.12)}
-.mobile-only{display:none}
 
 /* ---------- 按钮 / 表单 ---------- */
 .btn{
@@ -139,32 +179,39 @@ canvas.dragging{cursor:grabbing}
   background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
   color:var(--text);border-radius:11px;padding:9px 10px;font-size:12px;
   font-weight:600;cursor:pointer;width:100%;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
   transition:transform .14s var(--ease),border-color .18s var(--ease),background .18s var(--ease),box-shadow .18s var(--ease);
 }
+.btn .ico{width:16px;height:16px}
 .btn:hover{border-color:var(--accent);background:linear-gradient(180deg,rgba(56,189,248,.2),rgba(56,189,248,.1))}
 .btn:active{transform:scale(.97)}
 .btn.primary{
   background:linear-gradient(180deg,rgba(56,189,248,.26),rgba(56,189,248,.14));
   border-color:rgba(56,189,248,.45);color:#bae6fd;
 }
-.btn:focus-visible,.seg-btn:focus-visible,.icon-btn:focus-visible,.zoom-btn:focus-visible{
+.btn:disabled{opacity:.42;cursor:default}
+.btn:focus-visible,.seg-btn:focus-visible,.icon-btn:focus-visible,.rail-btn:focus-visible,
+.tab-btn:focus-visible,.dock-btn:focus-visible{
   outline:2px solid rgba(56,189,248,.75);outline-offset:2px;
 }
 .row{display:flex;gap:8px;margin-bottom:10px}
 .row .btn{flex:1;padding:9px 4px;font-size:11px;white-space:nowrap}
 
 .field{margin:12px 0 0}
+.field:first-child{margin-top:0}
 .field label{
-  display:block;font-size:11px;color:var(--muted);margin-bottom:6px;
+  display:flex;align-items:center;gap:6px;
+  font-size:11px;color:var(--muted);margin-bottom:6px;
   letter-spacing:.04em;
 }
+.field label .ico{width:14px;height:14px}
 .segmented{
   display:flex;border:1px solid var(--line);border-radius:11px;
   overflow:hidden;background:rgba(15,23,42,.9);padding:2px;gap:2px;
 }
 .seg-btn{
   flex:1;appearance:none;border:0;background:transparent;color:var(--muted);
-  font-size:11px;font-weight:600;padding:7px 4px;border-radius:8px;cursor:pointer;
+  font:inherit;font-size:11px;font-weight:600;padding:7px 4px;border-radius:8px;cursor:pointer;
   transition:color .18s var(--ease),background .18s var(--ease);
   white-space:nowrap;
 }
@@ -193,7 +240,7 @@ kbd{
 /* ---------- Agent 数量 ---------- */
 .population-row{margin-bottom:6px;align-items:stretch}
 .population-row input{
-  flex:1;min-width:0;height:34px;padding:4px 8px;
+  flex:1;min-width:0;height:36px;padding:4px 8px;
   border:1px solid var(--line-strong);border-radius:8px;
   background:#131f34;color:var(--text);font:inherit;font-size:12px;color-scheme:dark;
 }
@@ -206,6 +253,7 @@ kbd{
 #populationStatus{color:#bae6fd}
 
 /* ---------- 键值行 ---------- */
+.kv-list{margin-top:12px;padding-top:4px;border-top:1px solid var(--line)}
 .kv{
   display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;
   padding:6px 0;border-bottom:1px dotted rgba(148,163,184,.16);
@@ -242,45 +290,178 @@ kbd{
   color:#cbd5e1;word-break:break-word;
 }
 
-/* ---------- 视图控制 ---------- */
-#zoomControls{
-  position:absolute;z-index:16;
-  right:calc(18px + var(--safe-r));bottom:calc(18px + var(--safe-b));
-  display:flex;flex-direction:column;gap:6px;
-  background:var(--panel);border:1px solid var(--line);border-radius:14px;
-  padding:5px;backdrop-filter:blur(14px) saturate(140%);box-shadow:var(--shadow);
-  animation:panel-in .45s var(--ease) both;
-}
-.zoom-btn{
-  appearance:none;border:1px solid transparent;background:transparent;color:var(--text);
-  width:34px;height:34px;border-radius:10px;font-size:16px;line-height:1;cursor:pointer;
-  display:flex;align-items:center;justify-content:center;
-  transition:background .18s var(--ease),color .18s var(--ease),transform .14s var(--ease);
-}
-.zoom-btn:hover{background:rgba(56,189,248,.16);color:#bae6fd}
-.zoom-btn:active{transform:scale(.93)}
-.zoom-btn.active{background:rgba(251,191,36,.2);color:var(--amber);border-color:rgba(251,191,36,.4)}
-
-/* ---------- 图例 / 提示 / 错误 ---------- */
+/* ---------- 图例（收进“图层”标签页） ---------- */
 #legend{
-  position:absolute;left:calc(18px + var(--safe-l));bottom:calc(14px + var(--safe-b));z-index:12;
-  display:flex;gap:14px;flex-wrap:wrap;max-width:calc(100vw - 80px);
-  font-size:10px;color:var(--muted);pointer-events:none;
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;
+  font-size:11px;color:var(--muted);
 }
+#legend span{display:flex;align-items:center;gap:6px;min-width:0}
 #legend i{
+  display:inline-block;width:9px;height:9px;border-radius:2px;flex:none;
+}
+
+/* ---------- 导航悬浮条 ---------- */
+.nav-bar{
+  position:absolute;z-index:17;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--dock-h) + 26px + var(--safe-b));
+  width:min(520px,calc(100vw - 24px));
+  display:none;pointer-events:none;
+}
+.nav-bar.is-compact{display:block}
+body.nav-picking .nav-bar{display:block}
+.nav-summary{
+  display:none;align-items:center;gap:8px;justify-content:space-between;
+  padding:6px 8px 6px 12px;border:1px solid var(--line);border-radius:16px;
+  background:var(--panel-strong);box-shadow:var(--shadow);
+  backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);
+  pointer-events:auto;
+}
+.nav-bar.is-compact .nav-summary{display:flex}
+body.nav-picking .nav-summary{display:none}
+.nav-summary-main{display:grid;gap:2px;min-width:0;flex:1 1 auto}
+.nav-summary-main b{
+  font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+/* 一个小圆点，表示导航图层正开着 */
+.nav-summary-main b::before{
+  content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
+  background:#38bdf8;margin-right:6px;vertical-align:1px;
+  box-shadow:0 0 6px rgba(56,189,248,.9);
+}
+.nav-summary-main small{
+  font-size:10.5px;color:var(--muted);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;
+}
+.nav-bar:not(.has-route) .nav-summary-main small{display:none}
+.chip-btn{flex:0 0 auto;width:auto;min-height:36px;padding:0 12px;font-size:12px}
+.nav-summary .icon-btn{flex:none;width:34px;height:34px}
+
+.nav-pickbar{
+  display:none;align-items:center;gap:10px;
+  padding:8px 8px 8px 14px;border-radius:16px;
+  border:1px solid rgba(56,189,248,.4);background:var(--panel-strong);
+  box-shadow:var(--shadow);pointer-events:auto;
+}
+body.nav-picking .nav-pickbar{display:flex}
+.nav-pick-hint{margin:0;flex:1 1 auto;min-width:0;font-size:12px;line-height:1.45;color:#e0f2fe}
+#navCancelPick{
+  color:#fecdd3;background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.5);
+}
+
+/* ---------- 导航面板（“导航”标签页内） ---------- */
+.nav-panel[hidden]{display:none}
+.nav-panel:not([hidden]){display:grid;gap:8px;margin-top:10px}
+.nav-panel .row{margin:0}
+.nav-intro{margin-top:8px}
+.nav-selects{display:grid;gap:6px}
+.nav-point{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
+.nav-point label{margin:0;font-size:11px;color:var(--muted);white-space:nowrap}
+.nav-point select{
+  min-width:0;width:100%;height:34px;padding:4px 6px;
+  border:1px solid var(--line-strong);border-radius:8px;
+  background:#131f34;color:var(--text);font:inherit;font-size:12px;color-scheme:dark;
+}
+.nav-point select:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.nav-actions{display:flex;gap:8px}
+.nav-actions .btn{flex:1}
+.nav-note{font-size:11px;line-height:1.5;margin:0;color:var(--muted);overflow-wrap:anywhere}
+#navStatus{color:#bae6fd}
+/* 候选提示固定占一行，指针移动时面板高度不抖 */
+.nav-candidate{min-height:1.5em;color:var(--text)}
+.nav-readouts{display:contents}
+.nav-kv{
+  display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;
+  padding:4px 0;border-bottom:1px dotted rgba(148,163,184,.16);
+}
+.nav-kv span{color:var(--muted);white-space:nowrap}
+.nav-kv b{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500;
+  text-align:right;font-variant-numeric:tabular-nums;
+}
+.nav-legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10px;color:var(--muted)}
+.nav-legend i{
   display:inline-block;width:8px;height:8px;border-radius:2px;
   margin-right:5px;vertical-align:middle;
 }
+/* 推荐路线与道路同样按路况分段着色，外加深色描边 */
+.nav-legend .nav-route{
+  width:18px;height:5px;border-radius:3px;
+  background:linear-gradient(90deg,#34d399 0 33.3%,#facc15 33.3% 66.6%,#fb7185 66.6% 100%);
+  box-shadow:0 0 0 1.5px #082338;
+}
+/* 桌面宽度足够，说明文字直接展开，不显示折叠标题 */
+.nav-help summary{display:none}
+@media (min-width:821px){
+  .nav-help:not([open]) > .nav-note{display:block}
+}
+
+/* 导航图层开关 */
+.toggle-btn{justify-content:flex-start;gap:8px;padding:9px 12px}
+.toggle-btn .switch{
+  margin-left:auto;flex:none;position:relative;
+  width:36px;height:21px;border-radius:999px;background:rgba(148,163,184,.3);
+  transition:background .18s var(--ease);
+}
+.toggle-btn .switch::after{
+  content:'';position:absolute;top:2.5px;left:2.5px;width:16px;height:16px;border-radius:50%;
+  background:#e2e8f0;transition:transform .18s var(--ease);
+}
+.toggle-btn[aria-pressed="true"] .switch{background:rgba(56,189,248,.8)}
+.toggle-btn[aria-pressed="true"] .switch::after{transform:translateX(15px)}
+
+/* ---------- 底部主菜单（一级分类） ---------- */
+.dock{
+  position:absolute;z-index:19;left:50%;transform:translateX(-50%);
+  bottom:calc(16px + var(--safe-b));
+  display:flex;align-items:center;gap:4px;padding:5px;
+  background:var(--panel);border:1px solid var(--line);border-radius:20px;
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);
+  pointer-events:auto;
+}
+.dock-btn{
+  position:relative;appearance:none;border:1px solid transparent;background:transparent;
+  color:var(--muted);width:58px;min-height:48px;padding:6px 2px;border-radius:15px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  font:inherit;font-size:10.5px;font-weight:600;letter-spacing:.02em;cursor:pointer;
+  transition:color .18s var(--ease),background .18s var(--ease),border-color .18s var(--ease),transform .14s var(--ease);
+}
+.dock-btn .ico{width:22px;height:22px}
+.dock-btn:hover{color:var(--text);background:rgba(148,163,184,.1)}
+.dock-btn:active{transform:scale(.94)}
+.dock-btn.is-active{
+  color:#bae6fd;background:rgba(56,189,248,.18);border-color:rgba(56,189,248,.4);
+}
+/* 导航图层开着时，dock 上留一个小圆点 */
+body.nav-on .dock-btn[data-tab="nav"]::after{
+  content:'';position:absolute;top:6px;right:10px;width:6px;height:6px;border-radius:50%;
+  background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,.9);
+}
+.dock-play{
+  color:#bae6fd;
+  background:linear-gradient(180deg,rgba(56,189,248,.28),rgba(56,189,248,.14));
+  border-color:rgba(56,189,248,.45);
+}
+.dock-play .ico-play{display:none}
+.dock-play.is-paused{
+  color:#fde68a;background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.45);
+}
+.dock-play.is-paused .ico-play{display:block}
+.dock-play.is-paused .ico-pause{display:none}
+
+/* ---------- 错误提示 ---------- */
 #error{
-  position:absolute;left:50%;bottom:12px;transform:translateX(-50%);
+  position:absolute;left:50%;bottom:calc(var(--dock-h) + 30px + var(--safe-b));
+  transform:translateX(-50%);
   background:#7f1d1d;color:#fecaca;padding:8px 12px;border-radius:8px;
   font-size:11px;display:none;z-index:99;max-width:90vw;
 }
 
 /* ---------- 路网编辑 ---------- */
 #networkEditor{
-  position:absolute;z-index:15;left:calc(18px + var(--safe-l));top:88px;width:296px;
-  max-height:calc(100dvh - 108px - var(--safe-b));overflow:hidden;
+  position:absolute;z-index:20;left:calc(18px + var(--safe-l));top:96px;width:296px;
+  max-height:calc(100dvh - 116px - var(--safe-b));overflow:hidden;
   background:var(--panel-strong);border:1px solid var(--line-strong);border-radius:var(--radius);
   box-shadow:var(--shadow);
 }
@@ -288,8 +469,13 @@ kbd{
 #networkEditor .panel-head{flex:none}
 #editorBody{overflow:auto;overscroll-behavior:contain;padding-bottom:8px}
 #networkEditor h2{font-size:13px;margin:0}
-#editorTools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:visible}
-#editorTools .seg-btn{min-height:34px;white-space:normal}
+#editorTools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible}
+#editorTools .seg-btn{
+  min-height:46px;white-space:normal;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  padding:5px 2px;font-size:10.5px;
+}
+#editorTools .ico{width:18px;height:18px}
 .editor-note{font-size:11px;line-height:1.5;margin:8px 0;color:var(--muted);overflow-wrap:anywhere}
 #editorSelection{color:var(--text)}
 #editorError{color:#fca5a5}
@@ -359,8 +545,9 @@ kbd{
 #networkEditor.collapsed .panel-head{padding-bottom:12px}
 #networkEditor.collapsed .editor-actions{display:none}
 .editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
-.btn:disabled{opacity:.42;cursor:default}
-body.is-editing :is(#controls,#inspector,#legend,#followBtn){display:none}
+
+/* 编辑态：只留编辑器与视图工具条 */
+body.is-editing :is(#dock,#controls,#inspector,#navField,#legend,#followBtn){display:none}
 body.is-editing canvas[data-tool]:not([data-tool="select"]){cursor:crosshair}
 body.is-editing canvas.dragging{cursor:grabbing}
 
@@ -368,10 +555,24 @@ body.is-editing canvas.dragging{cursor:grabbing}
   *{animation-duration:.01ms !important;transition-duration:.01ms !important}
 }
 
+/* ---------- 桌面：面板悬浮在地图两侧 ---------- */
+@media (min-width:821px){
+  /* 左上卡片：与右侧观察面板对称，也避开底部主菜单与导航悬浮条 */
+  #controls{
+    left:calc(18px + var(--safe-l));top:96px;
+    width:320px;max-height:calc(100dvh - 96px - var(--dock-h) - 56px);
+  }
+  #inspector{
+    /* 让开右侧工具条 */
+    right:calc(var(--rail-w) + 30px + var(--safe-r));top:96px;
+    width:300px;max-height:calc(100dvh - 96px - var(--dock-h) - 56px);
+  }
+}
+
 /* ================= 移动端 ================= */
 @media (max-width:820px){
   #topbar{
-    padding:calc(8px + var(--safe-t)) calc(10px + var(--safe-r)) 6px calc(10px + var(--safe-l));
+    padding:calc(8px + var(--safe-t)) calc(10px + var(--safe-r)) 0 calc(10px + var(--safe-l));
     gap:0;
   }
   .brand{display:none}
@@ -379,176 +580,32 @@ body.is-editing canvas.dragging{cursor:grabbing}
   .stat{min-width:0;flex:1;align-items:center;padding:4px 2px}
   .stat b{font-size:12px}
   .stat small{font-size:8px;letter-spacing:0;white-space:nowrap}
-
-  /* 底部堆叠：个体面板 → 控制台 */
-  #panels{
-    position:absolute;z-index:15;
-    left:calc(10px + var(--safe-l));right:calc(10px + var(--safe-r));
-    bottom:calc(10px + var(--safe-b));
-    display:flex;flex-direction:column;gap:8px;pointer-events:none;
-  }
-  #controls,#inspector{
-    position:static;width:auto;max-height:none;
-    pointer-events:auto;animation:none;
-  }
-  #inspector{order:1;display:none;max-height:36vh}
-  body.has-selection:not(.is-editing) #inspector{display:block}
-  #controls.collapsed .panel-body{display:flex}
-  #inspector.collapsed .panel-body{display:block}
-  #controls{order:3}
-
-  #controls .panel-head{display:none}
-  #controls .panel-body{padding:8px}
-  #controls .row{margin:0 0 8px}
-  #controls .row .btn{font-size:11px;padding:8px 4px}
-  #controls .field{margin:0;flex:1 1 130px}
-  #controls .field label{font-size:10px;margin-bottom:4px}
-  #controls .panel-body{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
-  #controls .row{flex:1 1 100%}
-  #controls .kv{display:none}
-  #controls .save-field{flex:1 1 100%}
-  #controls .save-field .row{margin-bottom:6px}
-  #controls .population-field{flex:1 1 100%}
-  .population-row input{height:36px;font-size:16px}
-  .save-note{font-size:10px}
-  .seg-btn{font-size:11px;padding:7px 3px}
-
-  #inspector .panel-body{padding:0 12px 12px}
-  #inspector .panel-head{padding:10px 12px 6px}
-  #personModeRow{display:none}
-  .mobile-only{display:inline-flex}
-  .desktop-only{display:none}
+  /* 人口在“仿真”标签页里可改，顶部不再重复占位 */
+  .stat-pop{display:none}
 
   #zoomControls{
-    right:calc(10px + var(--safe-r));bottom:auto;
-    top:calc(64px + var(--safe-t));
+    right:calc(10px + var(--safe-r));top:calc(58px + var(--safe-t));
     padding:4px;gap:4px;
   }
-  .zoom-btn{width:36px;height:36px}
+  .rail-btn{width:36px;height:36px}
 
-  #legend{display:none}
-  #networkEditor{
-    top:auto;bottom:calc(10px + var(--safe-b));left:calc(10px + var(--safe-l));right:calc(10px + var(--safe-r));
-    width:auto;max-height:min(44dvh, 300px);
-  }
-  #networkEditor .panel-head{padding:8px 10px 6px}
-  #networkEditor .panel-body{padding:0 8px 8px}
-  .editor-actions{padding:5px 8px 8px}
-  #editorTools .seg-btn,.editor-actions .btn{min-height:36px}
-  .editor-form input:not([type=checkbox]),.editor-form select{font-size:16px}
-  .editor-choice-list{max-height:86px}
-  #stationCandidateList{max-height:76px}
-  .choice-btn{min-height:32px}
-}
+  /* 底部主菜单 */
+  .dock{bottom:calc(10px + var(--safe-b));padding:4px;gap:2px;border-radius:18px}
+  .dock-btn{width:56px;min-height:46px}
 
-@media (max-width:820px) and (max-height:520px){
-  #inspector{max-height:44vh}
-}
-
-/* ---------- 导航图层 ---------- */
-.nav-field{margin:12px 0 0}
-.nav-panel[hidden]{display:none}
-.nav-panel:not([hidden]){display:grid;gap:8px;margin-top:8px}
-.nav-panel .row{margin:0}
-.nav-selects{display:grid;gap:6px}
-.nav-point{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
-.nav-point label{margin:0;font-size:11px;color:var(--muted);white-space:nowrap}
-.nav-point select{
-  min-width:0;width:100%;height:32px;padding:4px 6px;
-  border:1px solid var(--line-strong);border-radius:8px;
-  background:#131f34;color:var(--text);font:inherit;font-size:12px;color-scheme:dark;
-}
-.nav-point select:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
-.nav-actions{display:flex;gap:8px}
-.nav-actions .btn{flex:1}
-.nav-readouts{display:contents}
-.nav-note{font-size:11px;line-height:1.5;margin:0;color:var(--muted);overflow-wrap:anywhere}
-#navStatus{color:#bae6fd}
-/* 候选提示固定占一行，指针移动时面板高度不抖 */
-.nav-candidate{min-height:1.5em;color:var(--text)}
-.nav-kv{
-  display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;
-  padding:4px 0;border-bottom:1px dotted rgba(148,163,184,.16);
-}
-.nav-kv span{color:var(--muted);white-space:nowrap}
-.nav-kv b{
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:500;
-  text-align:right;font-variant-numeric:tabular-nums;
-}
-.nav-legend{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:10px;color:var(--muted)}
-.nav-legend i{
-  display:inline-block;width:8px;height:8px;border-radius:2px;
-  margin-right:5px;vertical-align:middle;
-}
-.nav-legend .nav-route{width:12px;height:3px}
-/* 桌面宽度足够，说明文字直接展开，不显示折叠标题 */
-.nav-help summary{display:none}
-@media (min-width:821px){
-  .nav-help:not([open]) > .nav-note{display:block}
-}
-/* 摘要条只在移动端出现，桌面始终是完整面板 */
-.nav-summary{display:none}
-
-@media (max-width:820px){
-  /* 底部控制台整体成为唯一滚动区：导航不再被裁进 34vh 的小窗里再滚一次 */
-  #controls .panel-body{
-    max-height:min(52vh, 460px);
-    max-height:min(52dvh, 460px);
-    overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  /* 面板统一成底部抽屉，浮在主菜单之上 */
+  .sheet{
+    left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));
+    bottom:calc(var(--dock-h) + 10px + var(--safe-b));
+    width:auto;max-height:min(46dvh,420px);
+    animation-name:sheet-up;
   }
-  /* 摘要态：设好起终点后只留一行读数，把地图还回去 */
-  .nav-summary{
-    display:none;align-items:center;gap:8px;justify-content:space-between;
-    margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;
-    background:rgba(9,16,30,.55);
-  }
-  #navField.is-open:not(.is-expanded) .nav-summary{display:flex}
-  #navField.is-open:not(.is-expanded) .nav-panel{display:none}
-  #navField:not(.is-open) .nav-summary,
-  body.nav-picking .nav-summary{display:none}
-  .nav-summary-main{display:grid;gap:2px;min-width:0;flex:1 1 auto}
-  .nav-summary-main b{
-    font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  }
-  /* 一个小圆点，表示导航图层正开着 */
-  .nav-summary-main b::before{
-    content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
-    background:#38bdf8;margin-right:6px;vertical-align:1px;
-    box-shadow:0 0 6px rgba(56,189,248,.9);
-  }
-  .nav-summary-main small{
-    font-size:10.5px;color:var(--muted);white-space:nowrap;
-    overflow:hidden;text-overflow:ellipsis;
-  }
-  #navField:not(.has-route) .nav-summary-main small{display:none}
-  .nav-summary .btn{flex:0 0 auto;width:auto;min-height:36px;padding:0 12px;font-size:12px}
-  .nav-summary #navQuickOrigin,
-  .nav-summary #navQuickDest{padding:0 10px;font-weight:600}
-  .nav-summary #navClose{flex:0 0 auto;width:34px;height:34px;font-size:15px}
-  /* 展开调整时不再挤掉其它控件，面板内部整体滚动即可 */
-  body.nav-compact #controls .panel-body > :not(.nav-field){display:none}
-  body.nav-compact #navToggle{display:none}
-  body.nav-compact .nav-field{margin:0}
-  /* 点选时摘要让位给“提示 + 取消”，面板必须重新露出 */
-  body.nav-picking #navField.is-open .nav-panel{display:grid}
-  body.nav-picking #navField.is-open .nav-summary{display:none}
-  /* 导航整块独占一行，仍然留在底部控制台里，不盖地图 */
-  #navField{flex:1 1 100%}
-  .nav-panel{max-height:none;overflow:visible}
-  .nav-panel:not([hidden]){gap:9px;margin-top:9px}
-  .nav-panel .btn{min-height:40px;font-size:12px}
-  #navCancelPick{
-    flex:0 0 auto;padding:0 12px;color:#fecdd3;
-    background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.5);
-  }
-  /* 起点 / 终点并排，标签压在各自的输入框上 */
+  #inspector{max-height:min(40dvh,360px)}
+  #personModeRow{display:none}
   .nav-selects{grid-template-columns:1fr 1fr;gap:8px}
   .nav-point{grid-template-columns:1fr;gap:4px}
-  .nav-point label{font-size:10px;letter-spacing:.04em}
   .nav-point select{height:40px;font-size:15px}
   .nav-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  /* 读数改成 2×2 小卡片，比四行带分隔线的长条省一半高度 */
   .nav-readouts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
   .nav-kv{
     display:grid;gap:1px;padding:7px 9px;border-radius:10px;
@@ -556,24 +613,45 @@ body.is-editing canvas.dragging{cursor:grabbing}
   }
   .nav-kv span{font-size:10px}
   .nav-kv b{font-size:12.5px;text-align:left;white-space:normal;line-height:1.35}
-  #navStatus{font-size:11.5px}
   #navCandidate{display:none}      /* 触屏没有悬停候选，省掉一行 */
-  .nav-legend{font-size:9.5px;gap:2px 8px}
-  .nav-help{font-size:10.5px}
   .nav-help summary{display:block;color:var(--muted);padding:2px 0;cursor:pointer}
   .nav-help[open] summary{margin-bottom:3px}
+  .population-row input{height:38px;font-size:16px}
+  .save-note{font-size:10px}
 
-  /* 点选起终点时收起面板，把地图让出来（只留一行提示 + 取消） */
-  body.nav-picking #controls .panel-body > :not(.nav-field){display:none}
-  body.nav-picking .nav-panel > :not(.nav-pick-row):not(#navStatus){display:none}
-  body.nav-picking #navStatus{
-    margin:0;padding:9px 11px;border-radius:10px;color:#e0f2fe;font-size:12px;
-    background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.4);
+  /* 面板打开时不再叠导航条，避免吃掉地图 */
+  body.sheet-open .nav-bar{display:none}
+
+  #networkEditor{
+    top:auto;bottom:calc(10px + var(--safe-b));
+    left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));
+    width:auto;max-height:min(52dvh,380px);
   }
+  #networkEditor .panel-head{padding:8px 10px 6px}
+  #networkEditor .panel-body{padding:0 8px 8px}
+  .editor-actions{padding:5px 8px 8px}
+  /* 工具栏改成横向滑动的图标条，不再堆成两行按钮 */
+  #editorTools{
+    display:flex;overflow-x:auto;overscroll-behavior-x:contain;
+    scrollbar-width:none;padding:2px;gap:4px;
+  }
+  #editorTools::-webkit-scrollbar{display:none}
+  #editorTools .seg-btn{flex:0 0 auto;width:68px;min-height:52px;font-size:11px}
+  .editor-actions .btn{min-height:38px}
+  .editor-form input:not([type=checkbox]),.editor-form select{font-size:16px}
+  .editor-choice-list{max-height:86px}
+  #stationCandidateList{max-height:76px}
+  .choice-btn{min-height:32px}
+}
+
+@keyframes sheet-up{
+  from{opacity:0;transform:translateY(16px)}
+  to{opacity:1;transform:none}
 }
 
 @media (max-width:820px) and (max-height:520px){
   /* 横屏窄高：面板再多也不能吃掉地图 */
-  #controls .panel-body{max-height:min(62dvh, 300px)}
+  .sheet{max-height:min(62dvh,300px)}
+  #inspector{max-height:min(58dvh,280px)}
+  #networkEditor{max-height:min(62dvh,300px)}
 }
-

@@ -1,7 +1,7 @@
 import { installGestures } from './gestures.js';
 import { POPULATION_MIN, POPULATION_MAX, normalizePopulation } from '../simulation/constants.js';
 
-export function installControls({ getSimulation, scene, editor, navigation, saveGame, loadGame }) {
+export function installControls({ getSimulation, scene, editor, navigation, sheets, saveGame, loadGame }) {
   const canvas = document.getElementById('canvas');
   const $ = (id) => document.getElementById(id);
 
@@ -17,19 +17,27 @@ export function installControls({ getSimulation, scene, editor, navigation, save
         return;
       }
       if (navigation.handleMapTap(sx, sy, ev)) return;
+      // 先按当前画面取目标，再收起面板：closeAll 会触发 scene.resize()，
+      // 相机可能已经挪动，顺序反了会点错人。
       const w = scene.screenToWorld(sx, sy);
       const radius = ev.pointerType === 'touch' ? 26 : 18;
-      getSimulation().selectPerson(scene.pick(w.x, w.y, radius));
+      const person = scene.pick(w.x, w.y, radius);
+      // 点地图等于“回到地图”：收起浮在上面的面板
+      sheets?.closeAll();
+      getSimulation().selectPerson(person);
     }
   });
 
   // ---------- 仿真 ----------
   const pauseBtn = $('pauseBtn');
+  const pauseLabel = pauseBtn.querySelector('.dock-label');
   const syncPause = () => {
     const { paused } = getSimulation();
-    pauseBtn.textContent = paused ? '继续' : '暂停';
-    pauseBtn.classList.toggle('primary', !paused);
+    // 图标按钮：文字只给读屏和 dock 小字，图标本身靠 class 切换
+    pauseBtn.classList.toggle('is-paused', paused);
     pauseBtn.setAttribute('aria-pressed', String(paused));
+    pauseBtn.setAttribute('aria-label', paused ? '继续仿真' : '暂停仿真');
+    if (pauseLabel) pauseLabel.textContent = paused ? '继续' : '暂停';
   };
 
   pauseBtn.addEventListener('click', () => {
@@ -69,7 +77,7 @@ export function installControls({ getSimulation, scene, editor, navigation, save
     }
   };
 
-  // 按钮在移动端已移除，键盘 N 仍可换人
+  // 右侧工具条上的“看一个人”；键盘 N 等价
   $('lookBtn')?.addEventListener('click', lookNextPerson);
 
   // ---------- 分段控件 ----------
@@ -183,7 +191,9 @@ export function installControls({ getSimulation, scene, editor, navigation, save
   const followBtn = $('followBtn');
   const syncFollow = () => {
     const { selectedPerson } = getSimulation();
-    followBtn.classList.toggle('active', !!selectedPerson && scene.isFollowing(selectedPerson));
+    const on = !!selectedPerson && scene.isFollowing(selectedPerson);
+    followBtn.classList.toggle('active', on);
+    followBtn.setAttribute('aria-pressed', String(on));
   };
   followBtn.addEventListener('click', () => {
     if (editor.isActive()) return;
@@ -197,21 +207,8 @@ export function installControls({ getSimulation, scene, editor, navigation, save
     syncFollow();
   });
 
-  // ---------- 面板折叠 ----------
-  const bindCollapse = (btnId, panelId) => {
-    const btn = $(btnId);
-    const panel = $(panelId);
-    if (!btn || !panel) return;
-    btn.addEventListener('click', () => {
-      const collapsed = panel.classList.toggle('collapsed');
-      btn.setAttribute('aria-expanded', String(!collapsed));
-      btn.textContent = collapsed ? '+' : '–';
-      scene.resize();
-    });
-  };
-  bindCollapse('toggleControls', 'controls');
-  bindCollapse('toggleInspector', 'inspector');
-
+  // ---------- 面板 ----------
+  // 折叠 / 展开由 sheets 统一管理（dock、关闭按钮、Esc）；这里只处理“关掉观察面板要取消选中”。
   $('closeInspector').addEventListener('click', () => {
     if (editor.isActive()) return;
     scene.setFollow(null);
@@ -220,13 +217,17 @@ export function installControls({ getSimulation, scene, editor, navigation, save
 
   // ---------- 键盘 ----------
   window.addEventListener('keydown', (ev) => {
+    // 标签页方向键、Esc 等已被面板处理过的不再当成地图快捷键
+    if (ev.defaultPrevented) return;
     if (editor.onKeyDown(ev) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const tag = ev.target && ev.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (ev.target?.isContentEditable) return;
 
     switch (ev.key) {
       case ' ':
-        if (tag === 'BUTTON') return;           // 空格落在按钮上时交给按钮自己处理
+        // 空格落在按钮 / 折叠标题上时交给原生激活
+        if (tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'A') return;
         ev.preventDefault();
         pauseBtn.click();
         break;
@@ -277,4 +278,153 @@ export function installControls({ getSimulation, scene, editor, navigation, save
 
   // 每帧轻量同步：手势取消跟随时按钮要立刻灭掉
   return { sync: syncFollow, syncSimulation, autoSave };
+}
+
+// 悬浮面板与二级菜单：底部 dock 是一级分类，面板内的标签页是二级菜单。
+// 同一时间只开一个面板；关闭的面板用 hidden 移出布局，
+// 既不挡地图，也不会被 scene 的留白计算（rectOf）当成遮挡物。
+export function installSheets({ scene, isEditing = () => false } = {}) {
+  const $ = (id) => document.getElementById(id);
+  const sheets = new Map();
+  for (const el of document.querySelectorAll('.sheet')) sheets.set(el.id, el);
+
+  const triggers = [...document.querySelectorAll('[data-sheet]')];
+  const tabButtons = [...document.querySelectorAll('#controls [role="tab"]')];
+  const tabPanels = new Map(tabButtons.map(btn => [btn.dataset.tab, $(btn.getAttribute('aria-controls'))]));
+  const listeners = new Set();
+
+  let openId = null;
+  let activeTab = 'sim';
+  let lastTrigger = null;
+
+  const notify = () => { for (const fn of listeners) fn(); };
+
+  function syncTriggers() {
+    for (const btn of triggers) {
+      const target = btn.dataset.sheet;
+      const isOpen = openId === target && (!btn.dataset.tab || btn.dataset.tab === activeTab);
+      btn.classList.toggle('is-active', isOpen);
+      btn.setAttribute('aria-expanded', String(isOpen));
+    }
+    document.body.classList.toggle('sheet-open', !!openId);
+  }
+
+  function selectTab(tab, { focus = false } = {}) {
+    if (!tabPanels.has(tab)) return;
+    activeTab = tab;
+    for (const btn of tabButtons) {
+      const on = btn.dataset.tab === tab;
+      btn.setAttribute('aria-selected', String(on));
+      btn.tabIndex = on ? 0 : -1;
+      if (on && focus) btn.focus({ preventScroll: true });
+    }
+    for (const [key, panel] of tabPanels) {
+      if (panel) panel.hidden = key !== tab;
+    }
+    syncTriggers();
+  }
+
+  function open(id, tab, { focus = false, trigger = null } = {}) {
+    const el = sheets.get(id);
+    if (!el || isEditing()) return;
+    if (openId && openId !== id) close(openId, { restoreFocus: false, silent: true });
+    openId = id;
+    // 自动展开（例如选中某人）没有触发按钮，关闭时也就没有焦点可还
+    lastTrigger = trigger || null;
+    el.hidden = false;
+    if (id === 'controls' && tab) selectTab(tab);
+    else syncTriggers();
+    // 键盘 / 点击打开时把焦点送进面板；地图点选触发的自动展开不抢焦点。
+    if (focus) (id === 'controls' && tabPanels.has(tab)
+      ? tabButtons.find(btn => btn.dataset.tab === activeTab)
+      : el)?.focus({ preventScroll: true });
+    scene.resize?.();
+    notify();
+  }
+
+  function close(id, { restoreFocus = false, silent = false } = {}) {
+    const el = sheets.get(id);
+    if (!el || el.hidden) return;
+    el.hidden = true;
+    if (openId === id) openId = null;
+    syncTriggers();
+    if (restoreFocus && lastTrigger && document.body.contains(lastTrigger)) {
+      lastTrigger.focus({ preventScroll: true });
+    }
+    if (!silent) {
+      scene.resize?.();
+      notify();
+    }
+  }
+
+  function closeAll({ except = null, restoreFocus = false } = {}) {
+    for (const id of [...sheets.keys()]) {
+      if (id !== except) close(id, { restoreFocus: restoreFocus && id === openId, silent: true });
+    }
+    scene.resize?.();
+    notify();
+  }
+
+  // ---------- dock：一级分类 ----------
+  for (const btn of triggers) {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.sheet;
+      const tab = btn.dataset.tab || null;
+      const already = openId === id && (!tab || tab === activeTab);
+      if (already) close(id, { restoreFocus: true });
+      else open(id, tab, { focus: true, trigger: btn });
+    });
+  }
+
+  // ---------- 面板关闭按钮 ----------
+  for (const btn of document.querySelectorAll('[data-sheet-close]')) {
+    btn.addEventListener('click', () => close(btn.dataset.sheetClose, { restoreFocus: true }));
+  }
+
+  // ---------- 标签页：点击 + 方向键 ----------
+  const tablist = tabButtons[0]?.parentElement;
+  tablist?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[role="tab"]');
+    if (!btn) return;
+    selectTab(btn.dataset.tab);
+    scene.resize?.();
+    notify();
+  });
+
+  tablist?.addEventListener('keydown', (ev) => {
+    const index = tabButtons.findIndex(btn => btn.dataset.tab === activeTab);
+    if (index < 0) return;
+    let next = null;
+    if (ev.key === 'ArrowRight') next = (index + 1) % tabButtons.length;
+    else if (ev.key === 'ArrowLeft') next = (index - 1 + tabButtons.length) % tabButtons.length;
+    else if (ev.key === 'Home') next = 0;
+    else if (ev.key === 'End') next = tabButtons.length - 1;
+    if (next == null) return;
+    ev.preventDefault();
+    selectTab(tabButtons[next].dataset.tab, { focus: true });
+    scene.resize?.();
+    notify();
+  });
+
+  // ---------- Esc 收起面板 ----------
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || !openId || isEditing()) return;
+    const tag = ev.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    ev.preventDefault();
+    close(openId, { restoreFocus: true });
+  });
+
+  selectTab(activeTab);
+
+  return {
+    open,
+    close,
+    closeAll,
+    isOpen: (id) => openId === id && !sheets.get(id)?.hidden,
+    isNavPanelOpen: () => openId === 'controls' && activeTab === 'nav' && !sheets.get('controls')?.hidden,
+    activeTab: () => activeTab,
+    selectTab,
+    onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
+  };
 }

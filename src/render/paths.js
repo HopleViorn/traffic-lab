@@ -154,6 +154,15 @@ export function createPathLayer(sim) {
     return { x, y };
   }
 
+  // 仿真从街角进出站；导航在已选出入口补上到站厅的连接，不改变地面步行进度。
+  function connectStation(pts, stationId, exit, entering) {
+    const endpoint = entering ? pts.at(-1) : pts[0];
+    if (stationId == null || !exit || !endpoint || Math.hypot(endpoint.x - exit.x, endpoint.y - exit.y) >= 0.01) return;
+    const anchor = stationPoint(stationId);
+    if (entering) push(pts, anchor);
+    else if (Math.hypot(anchor.x - endpoint.x, anchor.y - endpoint.y) >= 0.01) pts.unshift(anchor);
+  }
+
   function metroLeg(ride, train, transferAt, transferSeconds) {
     const { lineId, from, to } = ride;
     const line = metro.lineById.get(lineId);
@@ -200,23 +209,26 @@ export function createPathLayer(sim) {
     const plan = p.metroPlan;
     if (!plan) return legs;
 
+    const rides = plan.rides;
+    const finalStation = rides.at(-1)?.to;
     if (p.state === 'walking_to_dest') {
       if (p.walk) {
         const pts = [];
         pushWalkRemaining(pts, p.walk, p.x, p.y);
+        if (p.walk.dist === 0) connectStation(pts, finalStation, plan.egressExit, false);
         legs.push(walkLeg(pts));
       }
       return legs;
     }
 
-    const rides = plan.rides;
+    const nextRide = p.metroRideIndex;
     if (p.state === 'walking_to_station' && p.walk) {
       const pts = [];
       pushWalkRemaining(pts, p.walk, p.x, p.y);
+      connectStation(pts, rides[nextRide]?.from, plan.accessExit, true);
       legs.push(walkLeg(pts));
     }
 
-    const nextRide = p.metroRideIndex;
     const train = p.state === 'on_train' && sim.trains.find(t => t.id === p.trainId);
     for (let i = nextRide; i < rides.length; i++) {
       const ride = rides[i];
@@ -226,7 +238,11 @@ export function createPathLayer(sim) {
       legs.push(metroLeg(ride, i === nextRide ? train : null, transferAt, transferSeconds));
     }
 
-    if (plan.egressPath?.length) legs.push(walkLeg(plan.egressPath));
+    if (plan.egressPath?.length) {
+      const pts = [...plan.egressPath];
+      connectStation(pts, finalStation, plan.egressExit, false);
+      legs.push(walkLeg(pts));
+    }
 
     return legs;
   }

@@ -8,9 +8,41 @@
   <link rel="stylesheet" href="./src/styles.css" />
 </head>
 <body>
+  <!-- 图标精灵：统一 24×24 线性图标，颜色跟随 currentColor -->
+  <svg class="sprite" aria-hidden="true" focusable="false" width="0" height="0">
+    <defs>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.5" y="5" width="4" height="14" rx="1.2" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4.5v5h5"/></symbol>
+      <symbol id="i-speed" viewBox="0 0 24 24"><path d="M12 13.5l4-4"/><path d="M3.5 18a9 9 0 1 1 17 0"/></symbol>
+      <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3 19.5c0-3.3 2.7-5 6-5s6 1.7 6 5"/><path d="M16.2 5.2a3.2 3.2 0 0 1 0 5.6"/><path d="M17.5 14.8c2 .6 3.5 2 3.5 4.7"/></symbol>
+      <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h10.5L19 7.5V20H5z"/><path d="M8.5 4v5h6V4"/><rect x="8" y="13" width="8" height="6" rx="1"/></symbol>
+      <symbol id="i-load" viewBox="0 0 24 24"><path d="M4 7h5l2 2h9v10H4z"/><path d="M12 11v5"/><path d="M9.6 13.6L12 16l2.4-2.4"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 4l8.5 4.5L12 13 3.5 8.5z"/><path d="M3.5 12.5L12 17l8.5-4.5"/></symbol>
+      <symbol id="i-nav" viewBox="0 0 24 24"><path d="M12 3.5l7 16.5-7-4-7 4z"/></symbol>
+      <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2" fill="currentColor" stroke="none"/><circle cx="18" cy="6" r="2" fill="currentColor" stroke="none"/><path d="M8 18h2a4 4 0 0 0 4-4v-4a4 4 0 0 1 4-4"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14.5 5.5l4 4"/></symbol>
+      <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.6-4.6"/><path d="M11 8.2v5.6M8.2 11h5.6"/></symbol>
+      <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.6-4.6"/><path d="M8.2 11h5.6"/></symbol>
+      <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9.5V4h5.5M20 9.5V4h-5.5M4 14.5V20h5.5M20 14.5V20h-5.5"/></symbol>
+      <symbol id="i-follow" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></symbol>
+      <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c0-3.9 3.3-6 7.5-6s7.5 2.1 7.5 6"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+      <symbol id="i-legend" viewBox="0 0 24 24"><path d="M4 7h3M4 12h3M4 17h3"/><path d="M10 7h10M10 12h10M10 17h10"/></symbol>
+      <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 8h11l-3.5-3.5M17 16H6l3.5 3.5"/></symbol>
+      <symbol id="i-select" viewBox="0 0 24 24"><path d="M5 4l6.5 16 2.2-6.3L20 11.5z"/></symbol>
+      <symbol id="i-node" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8.5v7M8.5 12h7"/></symbol>
+      <symbol id="i-road" viewBox="0 0 24 24"><path d="M6.5 17.5L17.5 6.5"/><circle cx="5" cy="19" r="1.8" fill="currentColor" stroke="none"/><circle cx="19" cy="5" r="1.8" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M5 7h14M9 7V4.5h6V7M6.5 7l1 12.5h9l1-12.5"/></symbol>
+      <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 8h9M17 8h3M4 16h3M11 16h9"/><circle cx="15" cy="8" r="2"/><circle cx="9" cy="16" r="2"/></symbol>
+      <symbol id="i-train" viewBox="0 0 24 24"><rect x="6" y="3.5" width="12" height="13" rx="3"/><path d="M6 11h12M8.5 16.5l-2 4M15.5 16.5l2 4"/><circle cx="9" cy="13.7" r=".9" fill="currentColor" stroke="none"/><circle cx="15" cy="13.7" r=".9" fill="currentColor" stroke="none"/></symbol>
+    </defs>
+  </svg>
+
   <div id="app">
     <canvas id="canvas" aria-label="城市路网仿真画布"></canvas>
 
+    <!-- 顶部悬浮信息条：只留一眼能看完的概览 -->
     <header id="topbar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
@@ -19,36 +51,73 @@
           <small>人本通勤 · 动态选择驾车或地铁</small>
         </div>
       </div>
-      <div class="stats">
-        <div class="stat"><b id="statPopulation">—</b><small>人口</small></div>
-        <div class="stat"><b id="statClock">06:00</b><small>时间</small></div>
+      <div class="stats" role="group" aria-label="仿真概览">
+        <div class="stat stat-pop"><b id="statPopulation">—</b><small>人口</small></div>
+        <div class="stat stat-clock"><b id="statClock">06:00</b><small>时间</small></div>
         <div class="stat"><b id="statCars">0</b><small>驾车在途</small></div>
         <div class="stat"><b id="statMetro">0</b><small>地铁在车</small></div>
         <div class="stat"><b id="statDone">0</b><small>完成往返</small></div>
       </div>
     </header>
 
-    <div id="panels">
-      <aside id="controls">
-        <div class="panel-head">
-          <h2>控制台</h2>
-          <button id="toggleControls" class="icon-btn" aria-label="折叠控制台" aria-expanded="true">–</button>
-        </div>
+    <!-- 右侧悬浮工具条：视图操作 -->
+    <div id="zoomControls" role="group" aria-label="视图控制">
+      <button id="zoomIn" class="rail-btn" type="button" title="放大 (+)" aria-label="放大"><svg class="ico" aria-hidden="true"><use href="#i-zoom-in"/></svg></button>
+      <button id="zoomOut" class="rail-btn" type="button" title="缩小 (−)" aria-label="缩小"><svg class="ico" aria-hidden="true"><use href="#i-zoom-out"/></svg></button>
+      <button id="zoomFit" class="rail-btn" type="button" title="回到全图 (0)" aria-label="回到全图"><svg class="ico" aria-hidden="true"><use href="#i-fit"/></svg></button>
+      <button id="followBtn" class="rail-btn" type="button" title="跟随选中的 agent (F)" aria-label="跟随" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-follow"/></svg></button>
+      <button id="lookBtn" class="rail-btn" type="button" title="看一个人 (N)" aria-label="看一个人"><svg class="ico" aria-hidden="true"><use href="#i-person"/></svg></button>
+    </div>
 
-        <div class="panel-body">
+    <!-- 导航悬浮条：图层开启后浮在地图上，不占面板 -->
+    <div id="navField" class="nav-bar" aria-label="导航图层">
+      <div id="navSummary" class="nav-summary">
+        <div class="nav-summary-main">
+          <b id="navSummaryRoute">未设起终点</b>
+          <small id="navSummaryTrip">设好起终点后这里显示行程与到达时刻</small>
+        </div>
+        <button id="navQuickOrigin" class="btn chip-btn" type="button" aria-label="在地图上设起点">起点</button>
+        <button id="navQuickDest" class="btn chip-btn" type="button" aria-label="在地图上设终点">终点</button>
+        <button id="navExpand" class="btn chip-btn" type="button" aria-expanded="false" aria-controls="navPanel">调整</button>
+        <button id="navClose" class="icon-btn" type="button" aria-label="关闭导航图层"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="navPickBar" class="nav-pickbar">
+        <p id="navPickHint" class="nav-pick-hint" role="status" aria-live="polite"></p>
+        <button id="navCancelPick" class="btn chip-btn" type="button" hidden>取消</button>
+      </div>
+    </div>
+
+    <!-- 控制台：分类标签页（二级菜单） -->
+    <aside id="controls" class="sheet" role="dialog" aria-modal="false" aria-label="控制台" tabindex="-1" hidden>
+      <div class="sheet-head">
+        <div class="sheet-tabs" role="tablist" aria-label="控制台分类">
+          <button class="tab-btn" type="button" role="tab" id="tabBtnSim" data-tab="sim" aria-controls="tabSim" aria-selected="true">
+            <svg class="ico" aria-hidden="true"><use href="#i-speed"/></svg><span>仿真</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" id="tabBtnLayers" data-tab="layers" aria-controls="tabLayers" aria-selected="false" tabindex="-1">
+            <svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg><span>图层</span>
+          </button>
+          <button class="tab-btn" type="button" role="tab" id="tabBtnNav" data-tab="nav" aria-controls="tabNav" aria-selected="false" tabindex="-1">
+            <svg class="ico" aria-hidden="true"><use href="#i-nav"/></svg><span>导航</span>
+          </button>
+        </div>
+        <button id="closeControls" class="icon-btn sheet-close" type="button" data-sheet-close="controls" aria-label="关闭控制台"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+
+      <div class="sheet-body">
+        <!-- 仿真 -->
+        <section id="tabSim" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnSim">
           <div class="row">
-            <button id="pauseBtn" class="btn primary" aria-pressed="false">暂停</button>
-            <button id="resetBtn" class="btn">重置</button>
-            <button id="editNetwork" class="btn" aria-controls="networkEditor" aria-expanded="false">编辑路网</button>
+            <button id="resetBtn" class="btn" type="button"><svg class="ico" aria-hidden="true"><use href="#i-reset"/></svg><span>重置仿真</span></button>
           </div>
 
           <div class="field">
-            <label>仿真速度</label>
-            <div class="segmented" id="speedSeg" role="group" aria-label="仿真速度">
-              <button class="seg-btn active" data-speed="1">1×</button>
-              <button class="seg-btn" data-speed="2">2×</button>
-              <button class="seg-btn" data-speed="3">3×</button>
-              <button class="seg-btn" data-speed="5">5×</button>
+            <label id="speedLabel">仿真速度</label>
+            <div class="segmented" id="speedSeg" role="group" aria-labelledby="speedLabel">
+              <button class="seg-btn active" type="button" data-speed="1">1×</button>
+              <button class="seg-btn" type="button" data-speed="2">2×</button>
+              <button class="seg-btn" type="button" data-speed="3">3×</button>
+              <button class="seg-btn" type="button" data-speed="5">5×</button>
             </div>
           </div>
 
@@ -63,32 +132,63 @@
             <p class="save-note">应用后仿真会重启，回到第 1 天 06:00；路网保持不变。</p>
           </div>
 
+          <div class="field save-field">
+            <label id="saveLabel">存档（当前浏览器）</label>
+            <div class="row" role="group" aria-labelledby="saveLabel">
+              <button id="saveGameBtn" class="btn" type="button"><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg><span>存档</span></button>
+              <button id="loadGameBtn" class="btn" type="button"><svg class="ico" aria-hidden="true"><use href="#i-load"/></svg><span>读档</span></button>
+            </div>
+            <p id="saveStatus" class="save-note" role="status" aria-live="polite"></p>
+            <p id="saveError" class="save-note save-error" role="alert"></p>
+          </div>
+
+          <div class="kv-list">
+            <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
+            <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">—</span> · <span id="statEvening">—</span></b></div>
+            <div class="kv"><span>非通勤步行在途</span><b id="statLeisureWalkers">0</b></div>
+          </div>
+        </section>
+
+        <!-- 图层 -->
+        <section id="tabLayers" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnLayers" hidden>
           <div class="field">
-            <label>路径显示</label>
-            <div class="segmented" id="pathSeg" role="group" aria-label="路径显示">
-              <button class="seg-btn" data-path="all">全部</button>
-              <button class="seg-btn active" data-path="selected">选中</button>
-              <button class="seg-btn" data-path="off">关闭</button>
+            <label id="pathLabel">路径显示</label>
+            <div class="segmented" id="pathSeg" role="group" aria-labelledby="pathLabel">
+              <button class="seg-btn" type="button" data-path="all">全部</button>
+              <button class="seg-btn active" type="button" data-path="selected">选中</button>
+              <button class="seg-btn" type="button" data-path="off">关闭</button>
             </div>
           </div>
 
-          <div class="field nav-field" id="navField">
-            <button id="navToggle" class="btn" type="button" aria-pressed="false" aria-controls="navPanel">导航图层</button>
-            <div id="navSummary" class="nav-summary">
-              <div class="nav-summary-main">
-                <b id="navSummaryRoute">未设起终点</b>
-                <small id="navSummaryTrip">设好起终点后这里显示行程与到达时刻</small>
-              </div>
-              <button id="navQuickOrigin" class="btn" type="button" aria-label="在地图上设起点">起点</button>
-              <button id="navQuickDest" class="btn" type="button" aria-label="在地图上设终点">终点</button>
-              <button id="navExpand" class="btn" type="button" aria-expanded="false" aria-controls="navPanel">展开</button>
-              <button id="navClose" class="icon-btn" type="button" aria-label="关闭导航图层">×</button>
+          <div class="field">
+            <label id="legendLabel"><svg class="ico" aria-hidden="true"><use href="#i-legend"/></svg>图例</label>
+            <div id="legend" role="group" aria-labelledby="legendLabel">
+              <span><i style="background:rgba(52,211,153,.6)"></i>居住区</span>
+              <span><i style="background:rgba(251,191,36,.7)"></i>工作区</span>
+              <span><i style="background:#fbbf24"></i>驾车 agent / 驾车路径</span>
+              <span><i style="background:#38bdf8"></i>地铁（按线路着色）</span>
+              <span><i style="background:#7dd3fc"></i>步行路径</span>
+              <span><i style="background:#465a74"></i>快速路</span>
+              <span><i style="background:#34475e"></i>匝道</span>
+              <span><i style="background:#3a4c63"></i>主干路</span>
+              <span><i style="background:#324155"></i>次干路</span>
+              <span><i style="background:#2b3748"></i>支路</span>
+              <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
             </div>
+          </div>
+        </section>
+
+        <!-- 导航 -->
+        <section id="tabNav" class="tab-panel" role="tabpanel" aria-labelledby="tabBtnNav" hidden>
+          <div class="field nav-field">
+            <button id="navToggle" class="btn toggle-btn" type="button" aria-pressed="false" aria-controls="navPanel">
+              <svg class="ico" aria-hidden="true"><use href="#i-nav"/></svg><span>导航图层</span><i class="switch" aria-hidden="true"></i>
+            </button>
+            <p class="nav-note nav-intro">开启后按实时路况给道路着色，并可在地图上设起终点查看推荐路线。</p>
             <div id="navPanel" class="nav-panel" hidden>
               <div class="row nav-pick-row" role="group" aria-label="在地图上点选起终点">
                 <button id="navPickOrigin" class="btn" type="button" aria-pressed="false">设起点</button>
                 <button id="navPickDestination" class="btn" type="button" aria-pressed="false">设终点</button>
-                <button id="navCancelPick" class="btn" type="button" hidden>取消</button>
               </div>
               <div class="nav-selects">
                 <div class="nav-point">
@@ -101,7 +201,7 @@
                 </div>
               </div>
               <div class="nav-actions">
-                <button id="navSwap" class="btn" type="button" title="交换起点和终点" aria-label="交换起点和终点">交换</button>
+                <button id="navSwap" class="btn" type="button" title="交换起点和终点" aria-label="交换起点和终点"><svg class="ico" aria-hidden="true"><use href="#i-swap"/></svg><span>交换</span></button>
                 <button id="navClear" class="btn" type="button">清除</button>
               </div>
               <p id="navStatus" class="nav-note" role="status" aria-live="polite"></p>
@@ -116,62 +216,47 @@
                 <span><i style="background:#34d399"></i>畅通</span>
                 <span><i style="background:#facc15"></i>缓行</span>
                 <span><i style="background:#fb7185"></i>拥堵</span>
-                <span><i class="nav-route" style="background:#38bdf8"></i>推荐路线</span>
+                <span><i class="nav-route" aria-hidden="true"></i>推荐路线（按路况着色）</span>
               </div>
               <details class="nav-help" id="navHelp">
                 <summary>颜色说明</summary>
-                <p class="nav-note">道路颜色按预计附加时间占自由流时间的比例：&lt;25% 畅通，25–&lt;75% 缓行，≥75% 拥堵。</p>
+                <p class="nav-note">道路颜色按预计附加时间占自由流时间的比例：&lt;25% 畅通，25–&lt;75% 缓行，≥75% 拥堵。推荐路线与道路同样按路况分段着色，并加深色描边以便区分。</p>
               </details>
             </div>
           </div>
+        </section>
+      </div>
+    </aside>
 
-          <div class="field save-field">
-            <label id="saveLabel">存档（当前浏览器）</label>
-            <div class="row" role="group" aria-labelledby="saveLabel">
-              <button id="saveGameBtn" class="btn" type="button">存档</button>
-              <button id="loadGameBtn" class="btn" type="button">读档</button>
-            </div>
-            <p id="saveStatus" class="save-note" role="status" aria-live="polite"></p>
-            <p id="saveError" class="save-note save-error" role="alert"></p>
-          </div>
-
-          <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
-          <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">—</span> · <span id="statEvening">—</span></b></div>
-          <div class="kv"><span>非通勤步行在途</span><b id="statLeisureWalkers">0</b></div>
-
+    <!-- 个体观察：选中某人时浮出 -->
+    <aside id="inspector" class="sheet" role="dialog" aria-modal="false" aria-labelledby="inspectorTitle" tabindex="-1" hidden>
+      <div class="sheet-head">
+        <h2 id="inspectorTitle">个体观察</h2>
+        <div class="head-actions">
+          <button id="closeInspector" class="icon-btn sheet-close" type="button" data-sheet-close="inspector" aria-label="关闭个体观察"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
         </div>
-      </aside>
+      </div>
 
-      <aside id="inspector">
-        <div class="panel-head">
-          <h2>个体观察</h2>
-          <div class="head-actions">
-            <button id="toggleInspector" class="icon-btn desktop-only" aria-label="折叠面板" aria-expanded="true">–</button>
-            <button id="closeInspector" class="icon-btn mobile-only" aria-label="关闭">×</button>
+      <div class="sheet-body">
+        <div id="inspectorEmpty" class="empty">点右侧「看一个人」或点击车辆/行人，查看某个 agent 的居住地、工作地、方式和状态；选中后会画出它的导航路径。</div>
+
+        <div id="personPanel" style="display:none">
+          <div class="car-title">
+            <b id="personTitle">P—</b>
+            <span id="personBadge" class="badge">—</span>
           </div>
+          <div class="kv"><span>居住 → 工作</span><b id="personOD">—</b></div>
+          <div class="kv"><span>状态 / 时间</span><b id="personState">—</b></div>
+          <div class="kv"><span>剩余行程</span><b id="personRoute">—</b></div>
+          <div class="kv" id="personModeRow"><span>通勤方式</span><b id="personMode">—</b></div>
+
+          <details id="personDetail" class="detail">
+            <summary>行程细节</summary>
+            <div class="section"><h3>细节</h3><div id="personDetailText" class="route">—</div></div>
+          </details>
         </div>
-
-        <div class="panel-body">
-          <div id="inspectorEmpty" class="empty">点“看一个人”或点击车辆/行人，查看某个 agent 的居住地、工作地、方式和状态；选中后会画出它的导航路径。</div>
-
-          <div id="personPanel" style="display:none">
-            <div class="car-title">
-              <b id="personTitle">P—</b>
-              <span id="personBadge" class="badge">—</span>
-            </div>
-            <div class="kv"><span>居住 → 工作</span><b id="personOD">—</b></div>
-            <div class="kv"><span>状态 / 时间</span><b id="personState">—</b></div>
-            <div class="kv"><span>剩余行程</span><b id="personRoute">—</b></div>
-            <div class="kv" id="personModeRow"><span>通勤方式</span><b id="personMode">—</b></div>
-
-            <details id="personDetail" class="detail">
-              <summary>行程细节</summary>
-              <div class="section"><h3>细节</h3><div id="personDetailText" class="route">—</div></div>
-            </details>
-          </div>
-        </div>
-      </aside>
-    </div>
+      </div>
+    </aside>
 
     <aside id="networkEditor" aria-labelledby="editorTitle" hidden>
       <div class="panel-head">
@@ -183,13 +268,13 @@
       </div>
       <div class="panel-body" id="editorBody">
         <div class="segmented" id="editorTools" role="group" aria-label="编辑工具">
-          <button class="seg-btn" data-tool="select" aria-pressed="true">选择 / 移动</button>
-          <button class="seg-btn" data-tool="node" aria-pressed="false">加路口</button>
-          <button class="seg-btn" data-tool="road" aria-pressed="false">连道路</button>
-          <button class="seg-btn" data-tool="delete" aria-pressed="false">删除</button>
-          <button class="seg-btn" data-tool="properties" aria-pressed="false">属性</button>
-          <button class="seg-btn" data-tool="station" aria-pressed="false">地铁站</button>
-          <button class="seg-btn" data-tool="line" aria-pressed="false">地铁线路</button>
+          <button class="seg-btn" type="button" data-tool="select" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-select"/></svg><span>选择</span></button>
+          <button class="seg-btn" type="button" data-tool="node" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-node"/></svg><span>加路口</span></button>
+          <button class="seg-btn" type="button" data-tool="road" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>连道路</span></button>
+          <button class="seg-btn" type="button" data-tool="delete" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>删除</span></button>
+          <button class="seg-btn" type="button" data-tool="properties" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>属性</span></button>
+          <button class="seg-btn" type="button" data-tool="station" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>地铁站</span></button>
+          <button class="seg-btn" type="button" data-tool="line" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-route"/></svg><span>地铁线</span></button>
         </div>
         <p id="editorHint" class="editor-note" aria-live="polite"></p>
         <p id="editorSelection" class="editor-note" aria-live="polite" hidden></p>
@@ -297,26 +382,26 @@
       </div>
     </aside>
 
-    <div id="zoomControls" role="group" aria-label="视图控制">
-      <button id="zoomIn" class="zoom-btn" title="放大 (+)" aria-label="放大">+</button>
-      <button id="zoomOut" class="zoom-btn" title="缩小 (−)" aria-label="缩小">−</button>
-      <button id="zoomFit" class="zoom-btn" title="回到全图 (0)" aria-label="回到全图">⤢</button>
-      <button id="followBtn" class="zoom-btn" title="跟随选中的 agent (F)" aria-label="跟随">◎</button>
-    </div>
-
-    <div id="legend">
-      <span><i style="background:rgba(52,211,153,.6)"></i>居住区</span>
-      <span><i style="background:rgba(251,191,36,.7)"></i>工作区</span>
-      <span><i style="background:#fbbf24"></i>驾车 agent / 驾车路径</span>
-      <span><i style="background:#38bdf8"></i>地铁（按线路着色）</span>
-      <span><i style="background:#7dd3fc"></i>步行路径</span>
-      <span><i style="background:#465a74"></i>快速路</span>
-      <span><i style="background:#34475e"></i>匝道</span>
-      <span><i style="background:#3a4c63"></i>主干路</span>
-      <span><i style="background:#324155"></i>次干路</span>
-      <span><i style="background:#2b3748"></i>支路</span>
-      <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
-    </div>
+    <!-- 底部悬浮主菜单：一级分类，点开才是二级面板 -->
+    <nav id="dock" class="dock" aria-label="主菜单">
+      <button id="pauseBtn" class="dock-btn dock-play" type="button" aria-pressed="false" aria-label="暂停仿真">
+        <svg class="ico ico-pause" aria-hidden="true"><use href="#i-pause"/></svg>
+        <svg class="ico ico-play" aria-hidden="true"><use href="#i-play"/></svg>
+        <span class="dock-label">暂停</span>
+      </button>
+      <button class="dock-btn" type="button" data-sheet="controls" data-tab="sim" aria-controls="controls" aria-expanded="false">
+        <svg class="ico" aria-hidden="true"><use href="#i-speed"/></svg><span class="dock-label">仿真</span>
+      </button>
+      <button class="dock-btn" type="button" data-sheet="controls" data-tab="layers" aria-controls="controls" aria-expanded="false">
+        <svg class="ico" aria-hidden="true"><use href="#i-layers"/></svg><span class="dock-label">图层</span>
+      </button>
+      <button class="dock-btn" type="button" data-sheet="controls" data-tab="nav" aria-controls="controls" aria-expanded="false">
+        <svg class="ico" aria-hidden="true"><use href="#i-nav"/></svg><span class="dock-label">导航</span>
+      </button>
+      <button id="editNetwork" class="dock-btn" type="button" aria-controls="networkEditor" aria-expanded="false">
+        <svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg><span class="dock-label">编辑</span>
+      </button>
+    </nav>
 
     <div id="error"></div>
   </div>
