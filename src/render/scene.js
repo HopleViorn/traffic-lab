@@ -295,9 +295,8 @@ function drawRoads() {
 }
 
 // 高架与匝道统一分层绘制：投影 → 桥面描边 → 路面 → 护栏/车道线 → 桥墩。
-// 同一层先把所有路段画完再画下一层，后画的边不会用投影盖住先画的路面；
-// 线宽和颜色相同的路段合并成一条路径，节点处不再需要圆形铺装，
-// 各路段靠圆头线帽直接相接，匝道从主线桥面里“长”出来。
+// 节点处不画圆形铺装：被其他桥面接续的端头补圆头，折角处才不会有缺口；
+// 尽头没有接续的端头平头收尾，并向前伸过相接匝道的圆头，避免鼓出圆形轮廓。
 function drawExpressway() {
   const elevated = edges.filter(e =>
     (e.roadClass === 'expressway' || e.roadClass === 'ramp') && e.from < e.to);
@@ -310,24 +309,84 @@ function drawExpressway() {
     return { e, a, b, len, width: e.spec.width, ux: (b.x - a.x) / len, uy: (b.y - a.y) / len };
   });
 
+  // 端头分类：joined = 有桥面沿同一方向接续；buried = 端头埋在别的桥面里；
+  // 其余是尽头，向前伸过相接匝道的圆头后平头收尾。
+  const dirFrom = (o, node) => (o.a === node ? [o.ux, o.uy] : [-o.ux, -o.uy]);
+  const inBand = (o, x, y) => {
+    const px = x - o.a.x;
+    const py = y - o.a.y;
+    const along = px * o.ux + py * o.uy;
+    return Math.abs(px * o.uy - py * o.ux) <= o.width / 2 && along >= -1 && along <= o.len + 1;
+  };
+  for (const s of segments) {
+    s.ends = [[s.a, -1], [s.b, 1]].map(([node, sign]) => {
+      const dx = s.ux * sign;
+      const dy = s.uy * sign;
+      const others = segments.filter(o => o !== s && (o.a === node || o.b === node));
+      const joined = others.some(o => {
+        const d = dirFrom(o, node);
+        return d[0] * dx + d[1] * dy > 0.5;
+      });
+      const buried = others.some(o => inBand(o, node.x + dx * s.width / 2, node.y + dy * s.width / 2));
+      return { node, round: joined, reach: joined || buried ? 0 : others.reduce((m, o) => Math.max(m, o.width / 2), 0) };
+    });
+    const [ea, eb] = s.ends;
+    // 护栏、车道线沿用的实际范围（含尽头的延伸段）
+    s.t0 = ea.round ? 0 : -ea.reach;
+    s.t1 = s.len + (eb.round ? 0 : eb.reach);
+    // 别的桥面占用判断用的带状范围（圆头端再向外让半个桥宽）
+    s.lo = s.t0 - (ea.round ? s.width / 2 : 0);
+    s.hi = s.t1 + (eb.round ? s.width / 2 : 0);
+  }
+
   const paintLayer = (colorOf, grow, dx, dy) => {
-    const groups = new Map();
-    const pathOf = (width, color) => {
-      const key = `${Math.round(width * 100)}|${color}`;
-      let group = groups.get(key);
-      if (!group) groups.set(key, group = { width, color, path: new Path2D() });
-      return group.path;
+    const paths = new Map();
+    const pathOf = (color) => {
+      let path = paths.get(color);
+      if (!path) paths.set(color, path = new Path2D());
+      return path;
     };
-    for (const s of segments) {
-      const path = pathOf(s.width + grow, colorOf(s.e));
-      path.moveTo(s.a.x + dx, s.a.y + dy);
-      path.lineTo(s.b.x + dx, s.b.y + dy);
+    // 矩形与圆头统一成同一环绕方向，重叠处按并集填充而不是互相抵消
+    const addPolygon = (path, pts) => {
+      const area = pts.reduce((sum, p, i) => {
+        const q = pts[(i + 1) % pts.length];
+        return sum + p.x * q.y - q.x * p.y;
+      }, 0);
+      const ordered = area < 0 ? [...pts].reverse() : pts;
+      path.moveTo(ordered[0].x, ordered[0].y);
+      for (let i = 1; i < ordered.length; i++) path.lineTo(ordered[i].x, ordered[i].y);
+      path.closePath();
+    };
+    // 窄的先画，宽的盖在上面：匝道汇入处看到的是主线桥面
+    for (const s of [...segments].sort((p, q) => p.width - q.width)) {
+      const path = pathOf(colorOf(s.e));
+      const half = (s.width + grow) / 2;
+      const extra = grow / 2;
+      const [ea, eb] = s.ends;
+      const extA = ea.round ? 0 : ea.reach + extra;
+      const extB = eb.round ? 0 : eb.reach + extra;
+      const ax = s.a.x - s.ux * extA + dx;
+      const ay = s.a.y - s.uy * extA + dy;
+      const bx = s.b.x + s.ux * extB + dx;
+      const by = s.b.y + s.uy * extB + dy;
+      const nx = -s.uy * half;
+      const ny = s.ux * half;
+      addPolygon(path, [
+        { x: ax + nx, y: ay + ny },
+        { x: ax - nx, y: ay - ny },
+        { x: bx - nx, y: by - ny },
+        { x: bx + nx, y: by + ny }
+      ]);
+      // 同一路径内重叠的子路径按并集填充，半透明投影不会叠黑
+      for (const end of s.ends) {
+        if (!end.round) continue;
+        path.moveTo(end.node.x + dx + half, end.node.y + dy);
+        path.arc(end.node.x + dx, end.node.y + dy, half, 0, Math.PI * 2);
+      }
     }
-    ctx.lineCap = 'round';
-    for (const { width, color, path } of groups.values()) {
-      ctx.strokeStyle = color;
-      ctx.lineWidth = width;
-      ctx.stroke(path);
+    for (const [color, path] of paths) {
+      ctx.fillStyle = color;
+      ctx.fill(path);
     }
   };
 
@@ -340,24 +399,27 @@ function drawExpressway() {
     const nx = -s.uy, ny = s.ux;
     const cuts = [];
     for (const o of segments) {
-      if (o.e === s.e) continue;
+      if (o === s) continue;
       const along = s.ux * o.ux + s.uy * o.uy;
       const across = s.ux * o.uy - s.uy * o.ux;
       if (Math.abs(across) < 0.15) continue;
       const h = o.width / 2 + 1;
+      const ox = o.a.x + o.ux * o.lo;
+      const oy = o.a.y + o.uy * o.lo;
+      const span = o.hi - o.lo;
       // 垂直于 o 桥面的距离落在 ±h 内
-      const lateral = (s.a.x - o.a.x) * o.uy - (s.a.y - o.a.y) * o.ux
+      const lateral = (s.a.x - ox) * o.uy - (s.a.y - oy) * o.ux
         + off * (nx * o.uy - ny * o.ux);
       let start = Math.min((-h - lateral) / across, (h - lateral) / across);
       let end = Math.max((-h - lateral) / across, (h - lateral) / across);
-      // 同时要落在 o 的桥面长度范围内（含两端圆头）
-      const base = (s.a.x - o.a.x) * o.ux + (s.a.y - o.a.y) * o.uy
+      // 同时要落在 o 的桥面长度范围内
+      const base = (s.a.x - ox) * o.ux + (s.a.y - oy) * o.uy
         + off * (nx * o.ux + ny * o.uy);
       if (Math.abs(along) < 1e-6) {
-        if (base < -h || base > o.len + h) continue;
+        if (base < -h || base > span + h) continue;
       } else {
-        const reach0 = Math.min((-h - base) / along, (o.len + h - base) / along);
-        const reach1 = Math.max((-h - base) / along, (o.len + h - base) / along);
+        const reach0 = Math.min((-h - base) / along, (span + h - base) / along);
+        const reach1 = Math.max((-h - base) / along, (span + h - base) / along);
         start = Math.max(start, reach0);
         end = Math.min(end, reach1);
       }
@@ -369,7 +431,7 @@ function drawExpressway() {
   // 护栏：整条边都画，只让开与其他桥面相交的那一段，匝道汇入处自然留出开口
   ctx.lineCap = 'butt';
   for (const s of segments) {
-    const { a, ux, uy, width, len } = s;
+    const { a, ux, uy, width } = s;
     const nx = -uy, ny = ux;
     const express = s.e.roadClass === 'expressway';
 
@@ -377,7 +439,7 @@ function drawExpressway() {
     ctx.lineWidth = 1.4;
     for (const sgn of [-1, 1]) {
       const off = sgn * (width / 2 - 2);
-      let from = 0;
+      let from = s.t0;
       const flush = (to) => {
         if (to - from > 0.5) {
           ctx.beginPath();
@@ -387,13 +449,13 @@ function drawExpressway() {
         }
       };
       for (const [lo, hi] of blocked(s, off)) {
-        const start = Math.max(0, lo);
-        const end = Math.min(len, hi);
+        const start = Math.max(s.t0, lo);
+        const end = Math.min(s.t1, hi);
         if (end <= from) continue;
         flush(start);
         from = Math.max(from, end);
       }
-      flush(len);
+      flush(s.t1);
     }
 
     // 主线车道线贯穿整条边，在节点处与下一段自然接续
@@ -402,8 +464,8 @@ function drawExpressway() {
       ctx.lineWidth = 1;
       ctx.setLineDash([10, 10]);
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(a.x + ux * len, a.y + uy * len);
+      ctx.moveTo(a.x + ux * s.t0, a.y + uy * s.t0);
+      ctx.lineTo(a.x + ux * s.t1, a.y + uy * s.t1);
       ctx.stroke();
       ctx.setLineDash([]);
     }
@@ -421,16 +483,17 @@ function drawExpressway() {
   };
   for (const s of segments) {
     if (s.e.roadClass !== 'expressway') continue;
-    const { a, ux, uy, width, len } = s;
+    const { a, ux, uy, width } = s;
     const side = ux - uy >= 0 ? 1 : -1;        // 取朝向投影方向 (+1,+1) 的那一侧法线
     const nx = -uy * side, ny = ux * side;
     const near = width / 2 + 2;
     const far = near + 11;
     const clear = width / 2 + 8;
     for (const t of [0.33, 0.66]) {
-      if (t * len < clear || (1 - t) * len < clear) continue;
-      const cx = a.x + ux * len * t;
-      const cy = a.y + uy * len * t;
+      const d = s.len * t;
+      if (d - s.t0 < clear || s.t1 - d < clear) continue;
+      const cx = a.x + ux * d;
+      const cy = a.y + uy * d;
       ctx.fillStyle = '#0e1624';
       quad(cx, cy, ux, uy, nx, ny, -2, 2, near, far);
       ctx.fillStyle = 'rgba(148,163,184,.18)';
