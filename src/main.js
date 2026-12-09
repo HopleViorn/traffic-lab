@@ -19,10 +19,14 @@ const scene = createScene(canvas, sim);
 const inspector = createInspector(sim, scene);
 const hud = createHud(sim, inspector);
 
-installControls({ sim, scene, hud });
+const controls = installControls({ sim, scene, hud });
 installDebugApi({ sim, scene, hud });
 
-sim.onSelectionChange = () => inspector.update();
+sim.onSelectionChange = () => {
+  // 跟随模式下换人，镜头跟着换
+  if (scene.isFollowing()) scene.setFollow(sim.selectedPerson);
+  inspector.update();
+};
 sim.onDayChange = () => hud.update(true);
 sim.onReset = () => {
   scene.resize();
@@ -39,7 +43,8 @@ let lastFrame = performance.now();
 function frame(now) {
   scene.resizeIfNeeded();
 
-  const raw = Math.min(0.05, (now - lastFrame) / 1000);
+  // rAF 的时间戳可能早于初始化时取的 performance.now()，dt 不能为负
+  const raw = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
   lastFrame = now;
 
   if (!sim.paused) {
@@ -47,8 +52,10 @@ function frame(now) {
     const steps = Math.max(1, Math.ceil(simDt / 0.1));
     for (let i = 0; i < steps; i++) sim.step(simDt / steps);
   }
+  scene.updateView(raw);
   scene.draw();
   hud.update();
+  controls.sync();
 
   requestAnimationFrame(frame);
 }

@@ -89,6 +89,17 @@ export function installDebugApi({ sim, scene, hud }) {
         } : null
       };
     },
+    // 某个 agent 的剩余行程折线（驾车车道 / 步行人行道 / 地铁线）
+    getPath: (id) => {
+      const p = sim.findPerson(id);
+      if (!p) return null;
+      const legs = scene.buildPath(p);
+      return {
+        id: p.id,
+        state: p.state,
+        legs: legs.map(l => ({ kind: l.kind, meters: l.meters, seconds: l.seconds, pts: l.pts }))
+      };
+    },
     tick: (seconds = 5, step = 0.1) => {
       scene.resize();
       let left = seconds;
@@ -102,6 +113,17 @@ export function installDebugApi({ sim, scene, hud }) {
       return sim.time;
     },
     zoomTo: (x, y, scale = 1.6) => scene.zoomTo(x, y, scale),
+    fitView: () => {
+      scene.fit(false);
+      return { ...scene.getView() };
+    },
+    getViewInfo: () => ({
+      ...scene.getView(),
+      fitScale: scene.getFitScale(),
+      userView: scene.isUserView(),
+      following: !!scene.getFollow(),
+      pathMode: scene.getPathMode()
+    }),
     getGeometry: () => sim.net.nodes.map(n => ({
       id: n.id, gx: n.gx, gy: n.gy, x: n.x, y: n.y,
       bx: n.bx, by: n.by, signalized: n.signalized,

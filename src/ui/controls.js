@@ -1,83 +1,177 @@
+import { installGestures } from './gestures.js';
+
 export function installControls({ sim, scene, hud }) {
   const canvas = document.getElementById('canvas');
   const $ = (id) => document.getElementById(id);
 
-  canvas.addEventListener('pointerdown', (ev) => {
-    const view = scene.getView();
-    const rect = canvas.getBoundingClientRect();
-    const sx = ev.clientX - rect.left;
-    const sy = ev.clientY - rect.top;
-    const wx = (sx - view.ox) / view.scale;
-    const wy = (sy - view.oy) / view.scale;
-
-    let best = null;
-    let bestD = 18;
-
-    for (const car of sim.cars) {
-      const pos = scene.carPos(car);
-      const d = Math.hypot(pos.x - wx, pos.y - wy);
-      if (d < bestD) {
-        bestD = d;
-        best = sim.people[car.personId - 1];
-      }
+  // ---------- 画布：拖拽平移 / 滚轮与双指缩放 / 点选 ----------
+  installGestures({
+    canvas,
+    scene,
+    onTap: (sx, sy, ev) => {
+      const w = scene.screenToWorld(sx, sy);
+      const radius = ev.pointerType === 'touch' ? 26 : 18;
+      sim.selectPerson(scene.pick(w.x, w.y, radius));
     }
-
-    for (const p of sim.people) {
-      if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') continue;
-      let x = p.x;
-      let y = p.y;
-      if (p.state === 'home' || p.state === 'done' || p.state === 'at_work') {
-        const a = scene.personAnchor(p);
-        const angle = (p.id * 2.399) % (Math.PI * 2);
-        const radius = 8 + (p.id % 3) * 2.5;
-        x = a.x + Math.cos(angle) * radius;
-        y = a.y + Math.sin(angle) * radius;
-      }
-      const d = Math.hypot(x - wx, y - wy);
-      if (d < bestD) {
-        bestD = d;
-        best = p;
-      }
-    }
-
-    sim.selectPerson(best);
   });
 
-  $('pauseBtn').addEventListener('click', () => {
+  // ---------- 仿真 ----------
+  const pauseBtn = $('pauseBtn');
+  const syncPause = () => {
+    pauseBtn.textContent = sim.paused ? '继续' : '暂停';
+    pauseBtn.classList.toggle('primary', !sim.paused);
+    pauseBtn.setAttribute('aria-pressed', String(sim.paused));
+  };
+
+  pauseBtn.addEventListener('click', () => {
     sim.paused = !sim.paused;
-    $('pauseBtn').textContent = sim.paused ? '继续' : '暂停';
-    $('pauseBtn').classList.toggle('primary', !sim.paused);
+    syncPause();
   });
 
   $('resetBtn').addEventListener('click', () => {
     sim.reset();
-    $('pauseBtn').textContent = '暂停';
-    $('pauseBtn').classList.add('primary');
+    syncPause();
     hud.update(true);
   });
 
-  $('lookBtn').addEventListener('click', () => {
+  const nextPerson = () => {
     const people = sim.people;
-    if (!people.length) return;
+    if (!people.length) return null;
     const active = people.filter(p => p.state !== 'home' && p.state !== 'done');
     const pool = active.length ? active : people;
     const current = sim.selectedPerson ? pool.indexOf(sim.selectedPerson) : -1;
-    const next = current >= 0
+    return current >= 0
       ? pool[(current + 1) % pool.length]
       : pool[Math.floor(Math.random() * pool.length)];
+  };
+
+  $('lookBtn').addEventListener('click', () => {
+    const next = nextPerson();
+    if (!next) return;
     sim.selectPerson(next);
+    // 已经在放大看局部时，把镜头带过去；全图视图下不打扰
+    if (scene.isUserView()) {
+      const pos = scene.personPosition(next);
+      scene.centerOn(pos.x, pos.y, true);
+    }
   });
 
-  $('speedBtn').addEventListener('click', () => {
-    sim.speed = sim.speed === 1 ? 2 : sim.speed === 2 ? 3 : 1;
-    $('speedBtn').textContent = sim.speed + '×';
-    $('speedBtn').classList.toggle('primary', sim.speed > 1);
-    $('speedBtn').title = `当前 ${sim.speed}×，点击切换 1× / 2× / 3×`;
+  // ---------- 分段控件 ----------
+  const bindSegmented = (id, attr, apply) => {
+    const root = $(id);
+    if (!root) return () => {};
+    const sync = (value) => {
+      for (const b of root.querySelectorAll('.seg-btn')) {
+        b.classList.toggle('active', b.dataset[attr] === String(value));
+      }
+    };
+    root.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.seg-btn');
+      if (!btn) return;
+      apply(btn.dataset[attr]);
+    });
+    return sync;
+  };
+
+  const syncSpeed = bindSegmented('speedSeg', 'speed', (v) => {
+    sim.speed = Number(v);
+    syncSpeed(sim.speed);
   });
+
+  const PATH_MODES = ['all', 'selected', 'off'];
+  const syncPath = bindSegmented('pathSeg', 'path', (mode) => {
+    scene.setPathMode(mode);
+    syncPath(mode);
+  });
+
+  // ---------- 视图按钮 ----------
+  $('zoomIn').addEventListener('click', () => scene.zoomBy(1.3));
+  $('zoomOut').addEventListener('click', () => scene.zoomBy(1 / 1.3));
+  $('zoomFit').addEventListener('click', () => scene.fit(true));
+
+  const followBtn = $('followBtn');
+  const syncFollow = () => {
+    followBtn.classList.toggle('active', !!sim.selectedPerson && scene.isFollowing(sim.selectedPerson));
+  };
+  followBtn.addEventListener('click', () => {
+    if (!sim.selectedPerson) {
+      const next = nextPerson();
+      if (!next) return;
+      sim.selectPerson(next);
+    }
+    scene.setFollow(scene.isFollowing(sim.selectedPerson) ? null : sim.selectedPerson);
+    syncFollow();
+  });
+
+  // ---------- 面板折叠 ----------
+  const bindCollapse = (btnId, panelId) => {
+    const btn = $(btnId);
+    const panel = $(panelId);
+    if (!btn || !panel) return;
+    btn.addEventListener('click', () => {
+      const collapsed = panel.classList.toggle('collapsed');
+      btn.setAttribute('aria-expanded', String(!collapsed));
+      btn.textContent = collapsed ? '+' : '–';
+      scene.resize();
+    });
+  };
+  bindCollapse('toggleControls', 'controls');
+  bindCollapse('toggleInspector', 'inspector');
 
   $('closeInspector').addEventListener('click', () => {
+    scene.setFollow(null);
     sim.selectPerson(null);
   });
 
-  window.addEventListener('resize', scene.resize);
+  // ---------- 键盘 ----------
+  window.addEventListener('keydown', (ev) => {
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const tag = ev.target && ev.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    switch (ev.key) {
+      case ' ':
+        if (tag === 'BUTTON') return;           // 空格落在按钮上时交给按钮自己处理
+        ev.preventDefault();
+        pauseBtn.click();
+        break;
+      case '+': case '=':
+        scene.zoomBy(1.25);
+        break;
+      case '-': case '_':
+        scene.zoomBy(1 / 1.25);
+        break;
+      case '0':
+        scene.fit(true);
+        break;
+      case 'ArrowLeft': scene.panBy(90, 0, true); break;
+      case 'ArrowRight': scene.panBy(-90, 0, true); break;
+      case 'ArrowUp': scene.panBy(0, 90, true); break;
+      case 'ArrowDown': scene.panBy(0, -90, true); break;
+      case 'f': case 'F':
+        followBtn.click();
+        break;
+      case 'n': case 'N':
+        $('lookBtn').click();
+        break;
+      case 'p': case 'P': {
+        const next = PATH_MODES[(PATH_MODES.indexOf(scene.getPathMode()) + 1) % PATH_MODES.length];
+        scene.setPathMode(next);
+        syncPath(next);
+        break;
+      }
+      default:
+        return;
+    }
+  });
+
+  window.addEventListener('resize', () => scene.resize());
+  window.addEventListener('orientationchange', () => scene.resize());
+
+  syncPause();
+  syncSpeed(sim.speed);
+  syncPath(scene.getPathMode());
+
+  // 每帧轻量同步：手势取消跟随时按钮要立刻灭掉
+  return { sync: syncFollow };
 }

@@ -6,8 +6,14 @@ import { clamp, lerp } from '../simulation/utils.js';
 import {
   timeOfDay as timeOfDayAt,
   daylightAmount as daylightAt,
-  isNight as isNightAt
+  isNight as isNightAt,
+  fmtDistance
 } from '../ui/format.js';
+import { createPathLayer } from './paths.js';
+import { carPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
+
+const LEG_COLOR = { drive: '#fbbf24', walk: '#7dd3fc', metro: '#38bdf8' };
+const MOBILE_BREAKPOINT = 820;
 
 // 只负责把仿真状态画到 canvas 上：不推进时间、不改仿真数据。
 export function createScene(canvas, sim) {
@@ -15,7 +21,10 @@ export function createScene(canvas, sim) {
   const $ = (id) => document.getElementById(id);
   const net = sim.net;
   const { nodes, edges, stationNodes, lineLength, lineY } = net;
-  const nodeId = net.nodeId;
+  const pathLayer = createPathLayer(sim);
+
+  const worldW = (COLS - 1) * SPACING + 2 * MARGIN;
+  const worldH = (ROWS - 1) * SPACING + 2 * MARGIN;
 
   let people = sim.people;
   let cars = sim.cars;
@@ -25,8 +34,18 @@ export function createScene(canvas, sim) {
   let dayStart = sim.dayStart;
   let selectedPerson = sim.selectedPerson;
 
-  let view = { scale: 1, ox: 0, oy: 0 };
+  // view 是当前帧真正画出来的变换，target 是手势/按钮想去的变换；
+  // updateView 每帧把 view 往 target 平滑过去，缩放按对数插值。
+  const view = { scale: 1, ox: 0, oy: 0 };
+  const target = { scale: 1, ox: 0, oy: 0 };
   let W = 0, H = 0, DPR = 1;
+  let fitScale = 1;
+  let userView = false;          // 用户动过相机后，resize 不再强行回到全图
+  let follow = null;             // 跟随某个 agent
+  let fling = { vx: 0, vy: 0 };  // 拖拽松手后的惯性
+  let flow = 0;                  // 导航流光相位（屏幕像素）
+  let pathMode = 'all';          // all | selected | off
+  let selectedRoute = null;
 
   function sync() {
     people = sim.people;
@@ -52,49 +71,6 @@ function roundRect(x, y, w, h, r) {
   ctx.arcTo(x, y, x + w, y, r);
   ctx.closePath();
 }
-
-// 车身中心点：s 是前保险杠位置，所以往后退半个车长取点。
-// 在路口内时沿连接线取点，出路口后由 toEdge 的 s=0 接上，位置天然连续。
-function carPos(car) {
-  const half = car.length / 2;
-  if (car.cross) {
-    const c = car.cross;
-    const bodyD = c.d - half;
-    if (bodyD < 0) {
-      // 车身中心还在进入段上
-      const from = edges[c.fromEdgeId];
-      return net.lanePointAt(from, from.length + bodyD);
-    }
-    if (bodyD > c.conn.len) {
-      // 车身中心已经越过出口停止线
-      return net.lanePointAt(edges[c.toEdgeId], bodyD - c.conn.len);
-    }
-    return net.connPoint(c.conn, bodyD);
-  }
-  return net.lanePointAt(edges[car.edge], car.s - half);
-}
-
-function personPosition(person) {
-  if (person.state === 'driving' && person.carId) {
-    const car = cars.find(c => c.id === person.carId);
-    if (car) return carPos(car);
-  }
-  if (person.state === 'on_train') {
-    const train = trains.find(t => t.id === person.trainId);
-    if (train) {
-      const x0 = nodes[stationNodes[0]].x;
-      const x1 = nodes[stationNodes[stationNodes.length - 1]].x;
-      return { x: x0 + (train.pos / lineLength) * (x1 - x0), y: lineY };
-    }
-  }
-  if (person.state === 'waiting') {
-    return net.stationPoint(person.originStation);
-  }
-  if (person.state === 'at_work') return personAnchor(person);
-  if (person.state === 'home' || person.state === 'done') return personAnchor(person);
-  return { x: person.x, y: person.y };
-}
-
 
 const stars = Array.from({ length: 70 }, () => ({
   x: Math.random(),
@@ -199,10 +175,10 @@ function drawStreetlights() {
 
 // ---------- 绘制 ----------
 function drawZones() {
-  const left0 = nodes[nodeId(0, 1)];
-  const left1 = nodes[nodeId(1, 4)];
-  const right0 = nodes[nodeId(3, 1)];
-  const right1 = nodes[nodeId(4, 4)];
+  const left0 = nodes[net.nodeId(0, 1)];
+  const left1 = nodes[net.nodeId(1, 4)];
+  const right0 = nodes[net.nodeId(3, 1)];
+  const right1 = nodes[net.nodeId(4, 4)];
 
   const pad = SPACING * 0.55;
 
@@ -577,18 +553,6 @@ function drawSignals() {
 }
 
 // 居住/工作标记放在路口铺装外，避免压在斑马线和车道上
-function homeAnchor(n) {
-  return { x: n.x - n.bx - 11, y: n.y - n.by - 11 };
-}
-
-function workAnchor(n) {
-  return { x: n.x + n.bx + 11, y: n.y + n.by + 11 };
-}
-
-function personAnchor(p) {
-  return p.state === 'at_work' ? workAnchor(nodes[p.work]) : homeAnchor(nodes[p.home]);
-}
-
 function drawHomeWorkMarkers() {
   const homes = new Map();
   const works = new Map();
@@ -634,7 +598,13 @@ function drawHomeWorkMarkers() {
   }
 }
 
+// 缩小到手机上时，人和车按屏幕尺寸放大一点，不然只剩一个像素
+function uiScale() {
+  return Math.max(1, 0.85 / view.scale);
+}
+
 function drawPeople() {
+  const k = uiScale();
   for (const p of people) {
     if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') {
       continue;
@@ -644,16 +614,15 @@ function drawPeople() {
     let y = p.y;
 
     if (p.state === 'home' || p.state === 'done' || p.state === 'at_work') {
-      const a = personAnchor(p);
-      const angle = (p.id * 2.399) % (Math.PI * 2);
-      const radius = 8 + (p.id % 3) * 2.5;
-      x = a.x + Math.cos(angle) * radius;
-      y = a.y + Math.sin(angle) * radius;
+      const s = idleSpot(p, nodes);
+      x = s.x;
+      y = s.y;
     }
 
+    const moving = p.state === 'walking_to_station' || p.state === 'walking_to_dest';
     ctx.fillStyle = p.mode === 'car' ? '#fbbf24' : '#38bdf8';
     ctx.beginPath();
-    ctx.arc(x, y, p.state === 'walking_to_station' || p.state === 'walking_to_dest' ? 2.8 : 2.2, 0, Math.PI * 2);
+    ctx.arc(x, y, (moving ? 2.8 : 2.2) * k, 0, Math.PI * 2);
     ctx.fill();
   }
 }
@@ -699,11 +668,13 @@ function drawTrains() {
 }
 
 function drawCars() {
+  const k = uiScale();
   for (const car of cars) {
-    const p = carPos(car);
+    const p = carPoint(net, car);
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(p.angle);
+    ctx.scale(k, k);
 
     if (isNight()) {
       ctx.fillStyle = 'rgba(255,236,180,.10)';
@@ -736,48 +707,162 @@ function drawCars() {
   }
 }
 
-function drawSelected() {
-  if (!selectedPerson) return;
-
-  const p = selectedPerson;
-  const pos = personPosition(p);
-
-  // 当前行程的起终点
-  const fromId = (p.state === 'home' || p.state === 'done') ? p.home : p.origin;
-  const toId = (p.state === 'home' || p.state === 'done') ? p.work : p.destination;
-  const from = nodes[fromId];
-  const to = nodes[toId];
-
-  ctx.save();
-  ctx.strokeStyle = 'rgba(226,232,240,.4)';
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([3, 5]);
+// ---------- 路径（导航样式） ----------
+function traceLeg(pts) {
   ctx.beginPath();
-  ctx.moveTo(from.x, from.y);
-  ctx.lineTo(to.x, to.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+}
 
-  // 步行路径沿道路
-  if (p.walk && (p.state === 'walking_to_station' || p.state === 'walking_to_dest')) {
-    ctx.strokeStyle = 'rgba(56,189,248,.75)';
-    ctx.lineWidth = 1.8;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    p.walk.pts.forEach((pt, i) => {
-      if (i === 0) ctx.moveTo(pt.x, pt.y);
-      else ctx.lineTo(pt.x, pt.y);
-    });
+// 所有在途 agent 的剩余行程：淡色细线，颜色按方式区分
+function drawAllPaths() {
+  if (pathMode !== 'all') return;
+  const inv = 1 / view.scale;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 1.4 * inv;
+  ctx.globalAlpha = 0.26;
+
+  for (const p of people) {
+    if (p === selectedPerson) continue;
+    if (!pathLayer.isActive(p)) continue;
+    for (const leg of pathLayer.build(p)) {
+      if (leg.pts.length < 2) continue;
+      traceLeg(leg.pts);
+      ctx.strokeStyle = LEG_COLOR[leg.kind] || '#7dd3fc';
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 选中的 agent：深色描边 + 主色 + 向前流动的白色虚线，读起来就是导航路线
+function drawSelectedPath(legs) {
+  const inv = 1 / view.scale;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const leg of legs) {
+    if (leg.pts.length < 2) continue;
+    traceLeg(leg.pts);
+
+    ctx.strokeStyle = 'rgba(8,17,31,.72)';
+    ctx.lineWidth = 7 * inv;
+    ctx.stroke();
+
+    ctx.strokeStyle = LEG_COLOR[leg.kind] || '#7dd3fc';
+    ctx.lineWidth = 3.6 * inv;
+    ctx.stroke();
+
+    ctx.setLineDash([7 * inv, 14 * inv]);
+    ctx.lineDashOffset = -flow * inv;
+    ctx.strokeStyle = 'rgba(255,255,255,.9)';
+    ctx.lineWidth = 1.7 * inv;
     ctx.stroke();
     ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
   }
+}
 
+function drawSelectedRing() {
+  if (!selectedPerson) return;
+  const inv = 1 / view.scale;
+  const pos = personPoint(sim, selectedPerson);
+  const pulse = 1 + 0.12 * Math.sin(simTime * 4);
+
+  ctx.save();
   ctx.strokeStyle = '#fbbf24';
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2 * inv;
   ctx.beginPath();
-  ctx.arc(pos.x, pos.y, 11, 0, Math.PI * 2);
+  ctx.arc(pos.x, pos.y, 11 * inv * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(251,191,36,.3)';
+  ctx.lineWidth = 6 * inv;
   ctx.stroke();
   ctx.restore();
+}
+
+function tripDestination(p) {
+  if (p.state === 'home') return p.work;
+  if (p.state === 'at_work') return p.home;
+  return p.destination;
+}
+
+// 目的地大头针 + 选中 agent 的信息气泡：画在屏幕坐标里，缩放时不跟着变大变小
+function drawSelectedOverlay() {
+  const p = selectedPerson;
+  if (!p) return;
+
+  const dest = tripDestination(p);
+  if (dest != null && pathMode !== 'off') {
+    const n = nodes[dest];
+    const a = dest === p.work ? workAnchor(n) : homeAnchor(n);
+    const sx = view.ox + a.x * view.scale;
+    const sy = view.oy + a.y * view.scale;
+    const color = dest === p.work ? '#fbbf24' : '#34d399';
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.beginPath();
+    ctx.arc(0, -20, 10, 0, Math.PI * 2);
+    ctx.moveTo(-7, -15);
+    ctx.lineTo(0, 0);
+    ctx.lineTo(7, -15);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(8,17,31,.9)';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#08111f';
+    ctx.font = '700 10px system-ui, "Noto Sans SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(dest === p.work ? '司' : '家', 0, -16.5);
+    ctx.restore();
+  }
+
+  const pos = personPoint(sim, p);
+  const sx = view.ox + pos.x * view.scale;
+  const sy = view.oy + pos.y * view.scale;
+
+  // 窄屏上省掉通勤方式，气泡才不会被地图挤爆
+  const compact = W < 480;
+  const parts = ['P' + p.id];
+  if (!compact) parts.push(p.mode === 'car' ? '驾车' : '地铁');
+  if (selectedRoute && selectedRoute.meters > 1) {
+    const idle = p.state === 'home' || p.state === 'at_work';
+    parts.push(`${idle ? '计划 ' : '剩 '}${fmtDistance(selectedRoute.meters)} · 约 ${Math.round(selectedRoute.seconds)}s`);
+  }
+
+  ctx.font = `600 ${compact ? 10 : 11}px system-ui, "Noto Sans SC", sans-serif`;
+  const text = parts.join('  ·  ');
+  const tw = ctx.measureText(text).width;
+  const bw = tw + (compact ? 14 : 18);
+  const bh = compact ? 22 : 24;
+  const bx = clamp(sx - bw / 2, 8, Math.max(8, W - bw - 8));
+  const by = clamp(sy - 46, 8, Math.max(8, H - bh - 8));
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,.45)';
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 3;
+  roundRect(bx, by, bw, bh, bh / 2);
+  ctx.fillStyle = 'rgba(13,23,42,.92)';
+  ctx.fill();
+  ctx.restore();
+
+  roundRect(bx, by, bw, bh, bh / 2);
+  ctx.strokeStyle = 'rgba(251,191,36,.55)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + (compact ? 7 : 9), by + bh / 2 + 0.5);
+  ctx.textBaseline = 'alphabetic';
 }
 
 function draw() {
@@ -801,11 +886,21 @@ function draw() {
   drawSignals();
   drawStreetlights();
   drawHomeWorkMarkers();
+  drawAllPaths();
   drawPeople();
   drawStationQueues();
   drawTrains();
+
+  if (selectedPerson && pathMode !== 'off') {
+    const legs = pathLayer.build(selectedPerson);
+    selectedRoute = pathLayer.summarize(legs);
+    drawSelectedPath(legs);
+  } else {
+    selectedRoute = null;
+  }
+
   drawCars();
-  drawSelected();
+  drawSelectedRing();
 
   ctx.restore();
 
@@ -814,57 +909,315 @@ function draw() {
     ctx.fillStyle = `rgba(2,6,20,${0.14 * night})`;
     ctx.fillRect(0, 0, W, H);
   }
+
+  drawSelectedOverlay();
+}
+
+// ---------- 视图 ----------
+function isMobileLayout() {
+  return W < MOBILE_BREAKPOINT;
+}
+
+function rectOf(id) {
+  const el = $(id);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width < 1 || r.height < 1) return null;
+  const cs = getComputedStyle(el);
+  if (cs.display === 'none' || cs.visibility === 'hidden') return null;
+  return r;
+}
+
+// 面板占了多少屏幕：全图适配时把这些区域让出来
+function insets() {
+  let top = 10;
+  let bottom = 10;
+  let left = 10;
+  let right = 10;
+
+  const tb = rectOf('topbar');
+  if (tb) top = Math.max(top, tb.bottom + 10);
+
+  if (isMobileLayout()) {
+    let dockTop = Infinity;
+    for (const id of ['inspector', 'trainStrip', 'controls']) {
+      const r = rectOf(id);
+      if (r) dockTop = Math.min(dockTop, r.top);
+    }
+    if (dockTop < Infinity) bottom = Math.max(bottom, H - dockTop + 10);
+  } else {
+    const lg = rectOf('legend');
+    if (lg) bottom = Math.max(bottom, H - lg.top + 8);
+    const c = rectOf('controls');
+    if (c) left = Math.max(left, c.right + 12);
+    const i = rectOf('inspector');
+    if (i) right = Math.max(right, W - i.left + 12);
+  }
+
+  return { top, bottom, left, right };
+}
+
+function computeFit() {
+  const ins = insets();
+  const availH = Math.max(80, H - ins.top - ins.bottom);
+  const fullW = Math.max(80, W - 20);
+  const sideW = Math.max(80, W - ins.left - ins.right);
+
+  const noSide = Math.min(fullW / worldW, availH / worldH);
+  const withSide = Math.min(sideW / worldW, availH / worldH);
+  // 侧边面板把地图挤得太小就不让了，让用户自己平移
+  const useSide = !isMobileLayout() && withSide >= noSide * 0.7;
+  const scale = Math.max(0.01, useSide ? withSide : noSide);
+  const areaW = useSide ? sideW : fullW;
+  const areaLeft = useSide ? ins.left : 10;
+
+  return {
+    scale,
+    ox: areaLeft + (areaW - worldW * scale) / 2,
+    oy: ins.top + (availH - worldH * scale) / 2
+  };
+}
+
+function minScale() { return Math.max(0.05, fitScale * 0.55); }
+function maxScale() { return Math.max(fitScale * 14, 12); }
+
+function clampView(v) {
+  if (!W || !H) return;
+  v.scale = clamp(v.scale, minScale(), maxScale());
+  const ww = worldW * v.scale;
+  const wh = worldH * v.scale;
+  const padX = Math.min(W * 0.45, 140);
+  const padY = Math.min(H * 0.45, 140);
+  v.ox = clamp(v.ox, padX - ww, W - padX);
+  v.oy = clamp(v.oy, padY - wh, H - padY);
+}
+
+function setTarget(scale, ox, oy, animate) {
+  target.scale = scale;
+  target.ox = ox;
+  target.oy = oy;
+  clampView(target);
+  if (!animate) {
+    view.scale = target.scale;
+    view.ox = target.ox;
+    view.oy = target.oy;
+  }
+}
+
+// 回到“全图刚好放下”的视图
+function fit(animate = false) {
+  if (!W || !H) return;
+  const f = computeFit();
+  fitScale = f.scale;
+  userView = false;
+  follow = null;
+  fling.vx = 0;
+  fling.vy = 0;
+  setTarget(f.scale, f.ox, f.oy, animate);
+}
+
+// 以屏幕上的某个点为锚缩放：那个点对应的世界坐标保持不动
+function zoomAt(sx, sy, factor, animate = true) {
+  if (!W || !H) return;
+  userView = true;
+  fling.vx = 0;
+  fling.vy = 0;
+  const wx = (sx - target.ox) / target.scale;
+  const wy = (sy - target.oy) / target.scale;
+  const ns = clamp(target.scale * factor, minScale(), maxScale());
+  target.scale = ns;
+  target.ox = sx - wx * ns;
+  target.oy = sy - wy * ns;
+  clampView(target);
+  if (!animate) {
+    view.scale = target.scale;
+    view.ox = target.ox;
+    view.oy = target.oy;
+  }
+}
+
+function zoomBy(factor, animate = true) {
+  zoomAt(W / 2, H / 2, factor, animate);
+}
+
+function panBy(dx, dy, animate = false) {
+  if (!W || !H) return;
+  userView = true;
+  follow = null;
+  target.ox += dx;
+  target.oy += dy;
+  clampView(target);
+  if (!animate) {
+    view.ox = target.ox;
+    view.oy = target.oy;
+  }
+}
+
+function flingBy(vx, vy) {
+  fling.vx = vx;
+  fling.vy = vy;
+}
+
+// 保持当前缩放，把某个世界坐标移到屏幕中心
+function centerOn(wx, wy, animate = true) {
+  if (!W || !H) return;
+  userView = true;
+  stopMotion();
+  setTarget(target.scale, W / 2 - wx * target.scale, H / 2 - wy * target.scale, animate);
+}
+
+function stopMotion() {
+  fling.vx = 0;
+  fling.vy = 0;
+}
+
+function setFollow(person) {
+  follow = person || null;
+  if (follow) userView = true;
+}
+
+function updateView(dt) {
+  if (!W || !H || !(dt > 0)) return;
+
+  flow = (flow + dt * 46) % 4096;
+
+  if (follow) {
+    const pos = personPoint(sim, follow);
+    target.ox = W / 2 - pos.x * target.scale;
+    target.oy = H / 2 - pos.y * target.scale;
+    clampView(target);
+  }
+
+  if (fling.vx || fling.vy) {
+    target.ox += fling.vx * dt;
+    target.oy += fling.vy * dt;
+    const decay = Math.exp(-dt * 4.2);
+    fling.vx *= decay;
+    fling.vy *= decay;
+    if (Math.hypot(fling.vx, fling.vy) < 8) { fling.vx = 0; fling.vy = 0; }
+    clampView(target);
+  }
+
+  // 缩放按对数插值，平移按“屏幕中心对应的世界坐标”插值，手感才不会飘
+  const k = 1 - Math.exp(-dt * (follow ? 9 : 18));
+  const cs = view.scale;
+  const ts = target.scale;
+
+  // 数值保护：任何一步出了非有限值或退化缩放，都直接对齐到 target
+  if (!(cs > 1e-4) || !(ts > 1e-4) || !Number.isFinite(cs) || !Number.isFinite(ts)) {
+    view.scale = ts;
+    view.ox = target.ox;
+    view.oy = target.oy;
+    return;
+  }
+
+  const cx = (W / 2 - view.ox) / cs;
+  const cy = (H / 2 - view.oy) / cs;
+  const tx = (W / 2 - target.ox) / ts;
+  const ty = (H / 2 - target.oy) / ts;
+
+  let ns = Math.exp(Math.log(cs) + (Math.log(ts) - Math.log(cs)) * k);
+  let ncx = cx + (tx - cx) * k;
+  let ncy = cy + (ty - cy) * k;
+
+  if (Math.abs(ts - ns) < ts * 0.0005 && Math.hypot(tx - cx, ty - cy) * ns < 0.3) {
+    ns = ts;
+    ncx = tx;
+    ncy = ty;
+  }
+
+  view.scale = ns;
+  view.ox = W / 2 - ncx * ns;
+  view.oy = H / 2 - ncy * ns;
 }
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
-  W = canvas.clientWidth;
-  H = canvas.clientHeight;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+
+  const prevW = W;
+  const prevH = H;
+  W = w;
+  H = h;
 
   canvas.width = Math.floor(W * DPR);
   canvas.height = Math.floor(H * DPR);
 
-  const worldW = (COLS - 1) * SPACING + 2 * MARGIN;
-  const worldH = (ROWS - 1) * SPACING + 2 * MARGIN;
-  const mobile = W < 820;
-  const top = mobile ? (document.body.classList.contains('has-selection') ? 224 : 66) : 86;
-  const controlsTop = $('controls').getBoundingClientRect().top;
-  const stripTop = $('trainStrip').getBoundingClientRect().top;
-  const dockTop = (mobile && stripTop > 0) ? Math.min(controlsTop, stripTop) : controlsTop;
-  const bottom = mobile
-    ? Math.min(H * 0.42, Math.max(120, H - dockTop + 10))
-    : 54;
-  const side = mobile ? 8 : 18;
+  const f = computeFit();
+  fitScale = f.scale;
 
-  const availableH = Math.max(120, H - top - bottom);
-  const scale = Math.max(0.01, Math.min(
-    (W - side * 2) / worldW,
-    availableH / worldH
-  ));
-
-  view.scale = scale;
-  view.ox = (W - worldW * scale) / 2;
-  view.oy = top + (availableH - worldH * scale) / 2;
+  if (!userView) {
+    setTarget(f.scale, f.ox, f.oy, false);
+  } else {
+    // 用户动过相机：保持缩放和屏幕中心对应的世界坐标
+    const s = target.scale;
+    const cx = prevW ? (prevW / 2 - view.ox) / view.scale : worldW / 2;
+    const cy = prevH ? (prevH / 2 - view.oy) / view.scale : worldH / 2;
+    setTarget(s, W / 2 - cx * s, H / 2 - cy * s, false);
+  }
 }
 
   function resizeIfNeeded() {
-    if (canvas.clientWidth !== W || canvas.clientHeight !== H) resize();
+    const w = canvas.clientWidth;
+    const h = canvas.clientHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (w !== W || h !== H || dpr !== DPR) resize();
   }
 
   function zoomTo(x, y, scale = 1.6) {
-    view.scale = scale;
-    view.ox = W / 2 - x * scale;
-    view.oy = H / 2 - y * scale;
+    userView = true;
+    follow = null;
+    stopMotion();
+    setTarget(scale, W / 2 - x * scale, H / 2 - y * scale, false);
     draw();
-    return { scale, ox: view.ox, oy: view.oy };
+    return { scale: view.scale, ox: view.ox, oy: view.oy };
   }
 
   function screenOfPerson(id) {
     sync();
     const p = sim.findPerson(id);
     if (!p) return null;
-    const pos = personPosition(p);
+    const pos = personPoint(sim, p);
     return { x: view.ox + pos.x * view.scale, y: view.oy + pos.y * view.scale };
+  }
+
+  function screenToWorld(sx, sy) {
+    return { x: (sx - view.ox) / view.scale, y: (sy - view.oy) / view.scale };
+  }
+
+  function worldToScreen(wx, wy) {
+    return { x: view.ox + wx * view.scale, y: view.oy + wy * view.scale };
+  }
+
+  // 点选：半径按屏幕像素算，缩放和触屏下手感一致
+  function pick(wx, wy, radiusPx = 18) {
+    let best = null;
+    let bestD = radiusPx / view.scale;
+
+    for (const car of cars) {
+      const pos = carPoint(net, car);
+      const d = Math.hypot(pos.x - wx, pos.y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = sim.people[car.personId - 1] || null;
+      }
+    }
+
+    for (const p of people) {
+      if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') continue;
+      const pos = (p.state === 'home' || p.state === 'done' || p.state === 'at_work')
+        ? idleSpot(p, nodes)
+        : p;
+      const d = Math.hypot(pos.x - wx, pos.y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+
+    return best;
   }
 
   sync();
@@ -873,12 +1226,32 @@ function resize() {
     resize,
     resizeIfNeeded,
     draw,
-    carPos,
-    personPosition,
-    personAnchor,
+    updateView,
+    carPos: (car) => carPoint(net, car),
+    personPosition: (p) => personPoint(sim, p),
+    personAnchor: (p) => personAnchor(p, nodes),
     getView: () => view,
     getSize: () => ({ W, H, DPR }),
+    getFitScale: () => fitScale,
+    isUserView: () => userView,
     zoomTo,
-    screenOfPerson
+    zoomAt,
+    zoomBy,
+    panBy,
+    flingBy,
+    centerOn,
+    stopMotion,
+    fit,
+    setFollow,
+    isFollowing: (p) => !!follow && (!p || follow === p),
+    getFollow: () => follow,
+    screenOfPerson,
+    screenToWorld,
+    worldToScreen,
+    pick,
+    setPathMode: (mode) => { pathMode = mode; },
+    getPathMode: () => pathMode,
+    getSelectedRoute: () => selectedRoute,
+    buildPath: (p) => pathLayer.build(p)
   };
 }

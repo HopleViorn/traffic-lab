@@ -2,91 +2,139 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5" />
+  <meta name="theme-color" content="#08111f" />
   <title>Traffic Lab — 人本通勤 Demo</title>
   <link rel="stylesheet" href="./src/styles.css" />
 </head>
 <body>
   <div id="app">
-  <canvas id="canvas"></canvas>
+    <canvas id="canvas" aria-label="城市路网仿真画布"></canvas>
 
-  <header id="topbar">
-    <div class="brand">TRAFFIC LAB <span>人本通勤 · 50 / 50</span></div>
-    <div class="stats">
-      <div class="stat"><b id="statPopulation">100</b><small>人口</small></div>
-      <div class="stat"><b id="statClock">06:00</b><small>时间</small></div>
-      <div class="stat"><b id="statCars">0</b><small>驾车在途</small></div>
-      <div class="stat"><b id="statMetro">0</b><small>地铁在车</small></div>
-      <div class="stat"><b id="statDone">0</b><small>完成往返</small></div>
-    </div>
-  </header>
-
-  <div id="mobileHint">点“看一个人”查看个体</div>
-
-  <div id="trainStrip">
-    <span class="train-chip">M1-1 <b id="strip1">0/10</b></span>
-    <span class="train-chip">M1-2 <b id="strip2">0/10</b></span>
-    <span class="train-chip">M1-3 <b id="strip3">0/10</b></span>
-    <span class="train-chip">M1-4 <b id="strip4">0/10</b></span>
-  </div>
-
-  <aside id="controls">
-    <h2>控制台</h2>
-    <div class="row">
-      <button id="pauseBtn" class="btn primary">暂停</button>
-      <button id="resetBtn" class="btn">重置</button>
-      <button id="lookBtn" class="btn">看一个人</button>
-      <button id="speedBtn" class="btn" title="点击切换 1× / 2× / 3×">1×</button>
-    </div>
-    <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
-    <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">0/100</span> · <span id="statEvening">0/100</span></b></div>
-    <p class="hint">100 个 agent · 50 驾车 / 50 地铁 · 地铁 10 人/列。早高峰上班，晚高峰回家；点“看一个人”查看状态，点“1×”切换 1×/2×/3× 速度。</p>
-  </aside>
-
-  <aside id="inspector">
-    <div class="inspector-head">
-      <h2>个体观察</h2>
-      <button id="closeInspector" class="close-btn" aria-label="关闭">×</button>
-    </div>
-
-    <div id="inspectorEmpty" class="empty">点“看一个人”或点击车辆/行人，查看某个 agent 的居住地、工作地、方式和状态。</div>
-
-    <div id="personPanel" style="display:none">
-      <div class="car-title">
-        <b id="personTitle">P—</b>
-        <span id="personBadge" class="badge">—</span>
+    <header id="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-text">
+          <b>TRAFFIC LAB</b>
+          <small>人本通勤 · 50 驾车 / 50 地铁</small>
+        </div>
       </div>
-      <div class="kv"><span>居住 → 工作</span><b id="personOD">—</b></div>
-      <div class="kv"><span>状态 / 时间</span><b id="personState">—</b></div>
-      <div class="kv" id="personModeRow"><span>通勤方式</span><b id="personMode">—</b></div>
+      <div class="stats">
+        <div class="stat"><b id="statPopulation">100</b><small>人口</small></div>
+        <div class="stat"><b id="statClock">06:00</b><small>时间</small></div>
+        <div class="stat"><b id="statCars">0</b><small>驾车在途</small></div>
+        <div class="stat"><b id="statMetro">0</b><small>地铁在车</small></div>
+        <div class="stat"><b id="statDone">0</b><small>完成往返</small></div>
+      </div>
+    </header>
 
-      <details id="personDetail" class="detail">
-        <summary>行程细节</summary>
-        <div class="section"><h3>细节</h3><div id="personDetailText" class="route">—</div></div>
-      </details>
+    <div id="mobileHint">点“看一个人”查看个体 · 双指缩放 / 拖动平移</div>
+
+    <div id="panels">
+      <aside id="controls">
+        <div class="panel-head">
+          <h2>控制台</h2>
+          <button id="toggleControls" class="icon-btn" aria-label="折叠控制台" aria-expanded="true">–</button>
+        </div>
+
+        <div class="panel-body">
+          <div class="row">
+            <button id="pauseBtn" class="btn primary" aria-pressed="false">暂停</button>
+            <button id="resetBtn" class="btn">重置</button>
+            <button id="lookBtn" class="btn">看一个人</button>
+          </div>
+
+          <div class="field">
+            <label>仿真速度</label>
+            <div class="segmented" id="speedSeg" role="group" aria-label="仿真速度">
+              <button class="seg-btn active" data-speed="1">1×</button>
+              <button class="seg-btn" data-speed="2">2×</button>
+              <button class="seg-btn" data-speed="3">3×</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>路径显示</label>
+            <div class="segmented" id="pathSeg" role="group" aria-label="路径显示">
+              <button class="seg-btn active" data-path="all">全部</button>
+              <button class="seg-btn" data-path="selected">选中</button>
+              <button class="seg-btn" data-path="off">关闭</button>
+            </div>
+          </div>
+
+          <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
+          <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">0/100</span> · <span id="statEvening">0/100</span></b></div>
+
+          <p class="hint">滚轮 / 双指缩放，拖动平移，双击放大；点车辆或行人看个体。快捷键：空格暂停，<kbd>N</kbd> 换人，<kbd>F</kbd> 跟随，<kbd>P</kbd> 切路径，<kbd>0</kbd> 回到全图。</p>
+        </div>
+      </aside>
+
+      <div id="trainStrip">
+        <span class="train-chip">M1-1 <b id="strip1">0/10</b></span>
+        <span class="train-chip">M1-2 <b id="strip2">0/10</b></span>
+        <span class="train-chip">M1-3 <b id="strip3">0/10</b></span>
+        <span class="train-chip">M1-4 <b id="strip4">0/10</b></span>
+      </div>
+
+      <aside id="inspector">
+        <div class="panel-head">
+          <h2>个体观察</h2>
+          <div class="head-actions">
+            <button id="toggleInspector" class="icon-btn desktop-only" aria-label="折叠面板" aria-expanded="true">–</button>
+            <button id="closeInspector" class="icon-btn mobile-only" aria-label="关闭">×</button>
+          </div>
+        </div>
+
+        <div class="panel-body">
+          <div id="inspectorEmpty" class="empty">点“看一个人”或点击车辆/行人，查看某个 agent 的居住地、工作地、方式和状态；选中后会画出它的导航路径。</div>
+
+          <div id="personPanel" style="display:none">
+            <div class="car-title">
+              <b id="personTitle">P—</b>
+              <span id="personBadge" class="badge">—</span>
+            </div>
+            <div class="kv"><span>居住 → 工作</span><b id="personOD">—</b></div>
+            <div class="kv"><span>状态 / 时间</span><b id="personState">—</b></div>
+            <div class="kv"><span>剩余行程</span><b id="personRoute">—</b></div>
+            <div class="kv" id="personModeRow"><span>通勤方式</span><b id="personMode">—</b></div>
+
+            <details id="personDetail" class="detail">
+              <summary>行程细节</summary>
+              <div class="section"><h3>细节</h3><div id="personDetailText" class="route">—</div></div>
+            </details>
+          </div>
+
+          <div class="section" id="trainSection">
+            <h3>地铁列车</h3>
+            <div class="train-row"><span>M1-1</span><b id="train1">0/10</b></div>
+            <div class="train-row"><span>M1-2</span><b id="train2">0/10</b></div>
+            <div class="train-row"><span>M1-3</span><b id="train3">0/10</b></div>
+            <div class="train-row"><span>M1-4</span><b id="train4">0/10</b></div>
+          </div>
+        </div>
+      </aside>
     </div>
 
-    <div class="section" id="trainSection" style="margin-top:12px">
-      <h3>地铁列车</h3>
-      <div class="train-row"><span>M1-1</span><b id="train1">0/10</b></div>
-      <div class="train-row"><span>M1-2</span><b id="train2">0/10</b></div>
-      <div class="train-row"><span>M1-3</span><b id="train3">0/10</b></div>
-      <div class="train-row"><span>M1-4</span><b id="train4">0/10</b></div>
+    <div id="zoomControls" role="group" aria-label="视图控制">
+      <button id="zoomIn" class="zoom-btn" title="放大 (+)" aria-label="放大">+</button>
+      <button id="zoomOut" class="zoom-btn" title="缩小 (−)" aria-label="缩小">−</button>
+      <button id="zoomFit" class="zoom-btn" title="回到全图 (0)" aria-label="回到全图">⤢</button>
+      <button id="followBtn" class="zoom-btn" title="跟随选中的 agent (F)" aria-label="跟随">◎</button>
     </div>
-  </aside>
 
-  <div id="legend">
-    <span><i style="background:rgba(52,211,153,.6)"></i>居住区</span>
-    <span><i style="background:rgba(251,191,36,.7)"></i>工作区</span>
-    <span><i style="background:#fbbf24"></i>驾车 agent</span>
-    <span><i style="background:#38bdf8"></i>地铁 agent / 列车</span>
-    <span><i style="background:#465a74"></i>快速路 100</span>
-    <span><i style="background:#3a4c63"></i>主干路 60</span>
-    <span><i style="background:#2b3748"></i>支路 40</span>
-    <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
-  </div>
+    <div id="legend">
+      <span><i style="background:rgba(52,211,153,.6)"></i>居住区</span>
+      <span><i style="background:rgba(251,191,36,.7)"></i>工作区</span>
+      <span><i style="background:#fbbf24"></i>驾车 agent / 驾车路径</span>
+      <span><i style="background:#38bdf8"></i>地铁 agent / 列车</span>
+      <span><i style="background:#7dd3fc"></i>步行路径</span>
+      <span><i style="background:#465a74"></i>快速路 100</span>
+      <span><i style="background:#3a4c63"></i>主干路 60</span>
+      <span><i style="background:#2b3748"></i>支路 40</span>
+      <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
+    </div>
 
-  <div id="error"></div>
+    <div id="error"></div>
   </div>
   <script type="module" src="./src/main.js"></script>
 </body>

@@ -1,4 +1,4 @@
-import { clockAt, stateLabel } from './format.js';
+import { clockAt, stateLabel, fmtDistance } from './format.js';
 
 export function createInspector(sim, scene) {
   const $ = (id) => document.getElementById(id);
@@ -11,17 +11,17 @@ function update() {
   hadSelection = hasSelection;
   document.body.classList.toggle('has-selection', hasSelection);
 
-  if (changed) {
-    scene.resize();
-    scene.draw();
-  }
-
   const empty = $('inspectorEmpty');
   const panel = $('personPanel');
 
   if (!hasSelection) {
     empty.style.display = 'block';
     panel.style.display = 'none';
+    // 面板高度变了，地图的可视区域也跟着变，所以要等 DOM 更新完再重排
+    if (changed) {
+      scene.resize();
+      scene.draw();
+    }
     return;
   }
 
@@ -52,6 +52,12 @@ function update() {
   }
 
   $('personState').textContent = `${stateLabel(p)} · ${timeText}`;
+
+  const route = scene.getSelectedRoute();
+  const idle = p.state === 'home' || p.state === 'at_work';
+  $('personRoute').textContent = route && route.meters > 1
+    ? `${idle ? '计划 ' : '剩余 '}${fmtDistance(route.meters)} · 约 ${Math.round(route.seconds)} s`
+    : '—';
 
   let detail = '—';
 
@@ -87,6 +93,11 @@ function update() {
   }
 
   $('personDetailText').textContent = detail;
+
+  if (changed) {
+    scene.resize();
+    scene.draw();
+  }
 }
 
   return { update };

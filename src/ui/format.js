@@ -29,6 +29,10 @@ export function clockAt(absolute, dayStart) {
   return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
 }
 
+export function fmtDistance(m) {
+  return m >= 1000 ? (m / 1000).toFixed(1) + ' km' : Math.round(m) + ' m';
+}
+
 export function stateLabel(p) {
   switch (p.state) {
     case 'home': return p.phase === 'morning' ? '在家（早高峰前）' : '在家';
