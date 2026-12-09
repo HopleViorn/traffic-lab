@@ -15,7 +15,7 @@ export const MAX_SPEED = EXPRESS_SPEED;
 export const SPEED_LIMIT = LOCAL_SPEED; // 兼容旧统计
 
 export const TIME_SCALE = 2.2;
-export const GREEN = 12;
+export const GREEN = 20;    // 单方向绿灯时长（仿真秒）
 export const ALL_RED = 1.5;
 export const STOP_SIGN_WAIT = 1.2;
 
