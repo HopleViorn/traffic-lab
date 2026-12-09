@@ -105,8 +105,10 @@ export function createPeople(net, random = Math.random, dayStart = 0, population
         if (distance(home, nearby) < distance(home, work)) work = nearby;
       }
     }
-    const morningDepart = dayStart + 6 + peakOffset(i / population, 172) + random() * 6;
-    const eveningBase = dayStart + 420 + peakOffset(random(), 128) + random() * 8;
+    const morningOffset = 6 + peakOffset(i / population, 172) + random() * 6;
+    const eveningOffset = 420 + peakOffset(random(), 128) + random() * 8;
+    const morningDepart = dayStart + morningOffset;
+    const eveningBase = dayStart + eveningOffset;
     people.push({
       id: i + 1,
       home,
@@ -118,6 +120,9 @@ export function createPeople(net, random = Math.random, dayStart = 0, population
       destination: work,
       morningDepart,
       eveningBase,
+      morningOffset,
+      eveningOffset,
+      legDay: 1,
       returnAt: eveningBase,
       state: 'home',
       x: nodes[home].x,

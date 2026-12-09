@@ -40,8 +40,7 @@ export function installDebugApi({ sim, scene, hud }) {
           view: { scale: view.scale, ox: view.ox, oy: view.oy },
           W: size.W,
           H: size.H,
-          controlsTop: $('controls').getBoundingClientRect().top,
-          stripTop: $('trainStrip')?.getBoundingClientRect().top ?? null
+          controlsTop: $('controls').getBoundingClientRect().top
         },
         clock: clockText(sim.time, sim.dayStart),
         daylight: daylightAmount(sim.time, sim.dayStart),

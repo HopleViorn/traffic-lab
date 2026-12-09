@@ -844,9 +844,54 @@ test('跨日：一日结束后进入第 2 天并重置人口状态', () => {
   for (let i = 0; i <= DAY_LENGTH / 0.1; i++) sim.step(0.1);
 
   assert.equal(sim.dayIndex, 2);
+  assert.equal(sim.dayStart, DAY_LENGTH, '第 2 天必须严格从 06:00 开始');
+  assert.ok(sim.time >= DAY_LENGTH);
   assert.equal(sim.counts.morningDone, 0);
   assert.equal(sim.counts.eveningDone, 0);
   assert.equal(sim.people.every(p => p.state === 'home' && p.mode === null), true);
+});
+
+test('跨日无缝：在途旧行程跨过 06:00 继续走完，再自然接上新一天', () => {
+  const network = buildEditedNetwork(makeCorridor({ metro: false }));
+  const sim = createSimulation({ network, random: mulberry32(1), population: 1 });
+  sim.reset();
+  const [p] = sim.people;
+  p.morningDepart = 0.1;
+  while (p.state !== 'at_work' && sim.time < 60) sim.step(0.1);
+  assert.equal(p.state, 'at_work');
+  p.returnAt = DAY_LENGTH - 6;
+  while (sim.time < DAY_LENGTH - 0.05) sim.step(0.1);
+  assert.equal(p.state, 'driving');
+  const car = sim.cars[0];
+  assert.ok(car && !car.cross);
+
+  while (sim.time < DAY_LENGTH + 0.05) sim.step(0.1);
+  assert.equal(sim.dayIndex, 2);
+  assert.equal(sim.dayStart, DAY_LENGTH);
+  assert.deepEqual(sim.counts, {
+    morningDeparted: 0, eveningDeparted: 0, morningDone: 0, eveningDone: 0,
+    carLegs: 0, metroLegs: 0, walkLegs: 0
+  });
+  assert.ok(sim.cars.includes(car), '翻日不能清空在途车辆');
+  assert.ok(car.s > 0, '车辆位置不能重置');
+
+  // 跨日存档也要能在这个中间态精确续跑。
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  const restored = createSimulation({ network, snapshot });
+  assert.deepEqual(restored.createSnapshot(), snapshot);
+  const restoredCar = restored.cars[0];
+  const restoredPerson = restored.people[0];
+  const before = restoredCar.s;
+  restored.step(0.1);
+  assert.ok(restored.cars.includes(restoredCar));
+  assert.ok(restoredCar.s >= before);
+
+  while (restoredPerson.legDay !== 2 && restored.time < DAY_LENGTH + 120) restored.step(0.1);
+  assert.equal(restoredPerson.legDay, 2, '旧日行程到站后应接上新一天');
+  assert.ok(restoredPerson.morningDepart >= DAY_LENGTH);
+  while (restoredPerson.state !== 'at_work' && restored.time < DAY_LENGTH + 180) restored.step(0.1);
+  assert.equal(restoredPerson.state, 'at_work');
+  assert.equal(restored.counts.morningDone, 1);
 });
 
 // 四臂十字小场景：中心 0，北 1、南 2、西 3、东 4，各臂等长。

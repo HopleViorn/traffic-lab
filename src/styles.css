@@ -242,15 +242,6 @@ kbd{
   color:#cbd5e1;word-break:break-word;
 }
 
-.train-row{
-  display:flex;justify-content:space-between;gap:10px;font-size:11px;
-  padding:5px 0;border-bottom:1px dotted rgba(148,163,184,.16);
-}
-.train-row b{
-  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-  font-weight:500;color:#7dd3fc;font-variant-numeric:tabular-nums;
-}
-
 /* ---------- 视图控制 ---------- */
 #zoomControls{
   position:absolute;z-index:16;
@@ -424,7 +415,7 @@ body.is-editing canvas.dragging{cursor:grabbing}
 
   #inspector .panel-body{padding:0 12px 12px}
   #inspector .panel-head{padding:10px 12px 6px}
-  #trainSection,#personModeRow{display:none}
+  #personModeRow{display:none}
   .mobile-only{display:inline-flex}
   .desktop-only{display:none}
 

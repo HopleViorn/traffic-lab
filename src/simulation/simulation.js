@@ -156,25 +156,38 @@ function isGreen(nodeIndex, axis) {
 
   function startNewDay() {
     dayIndex++;
-    dayStart = simTime;
-    cars = [];
-    for (const edgeCars of carsByEdge) edgeCars.length = 0;
-    for (const reservations of junctionReservations) reservations.clear();
-    selectedPerson = null;
+    // 新一天严格从 06:00 开始；不把当天时钟“拨回”到跨日时刻。
+    dayStart += DAY_LENGTH;
     morningDeparted = 0;
     eveningDeparted = 0;
     morningDone = 0;
     eveningDone = 0;
     carLegs = 0;
     drivingStats = newDrivingStats();
-    navigation.reset(simTime);
     metroLegs = 0;
     walkLegs = 0;
-    nextCarId = 1;
-    initPeople();
-    initTrains();
-    resetSignals();
-    if (onSelectionChange) onSelectionChange(selectedPerson);
+    // 在途车辆、列车、信号和选中的 agent 都保持连续，不重生也不瞬移。
+    for (const p of people) {
+      p.morningDepart = dayStart + p.morningOffset;
+      p.eveningBase = dayStart + p.eveningOffset;
+      p.nextDepartureTry = 0;
+      if (p.state === 'done') {
+        Object.assign(p, {
+          state: 'home', phase: 'morning', leg: 'morning', mode: null,
+          origin: p.home, destination: p.work,
+          x: nodes[p.home].x, y: nodes[p.home].y,
+          walk: null, carId: null, originStation: null, destStation: null, trainId: null,
+          metroPlan: null, metroRideIndex: 0, metroReadyAt: 0,
+          departTime: null, arrivedTime: null, morningArrived: null, eveningArrived: null,
+          waitStart: null, waited: 0
+        });
+      } else if (p.state === 'at_work') {
+        // 还没返程的人先回家；正在路上的行程则自然走完后再接上新一天。
+        p.returnAt = simTime;
+      }
+    }
+    leisureOutings = makeLeisureOutings(dayStart, dayIndex, population, random.getState?.());
+    leisureWalkers = undefined;
     if (onDayChange) onDayChange();
   }
 
@@ -265,6 +278,7 @@ function depart(person, leg) {
   person.metroReadyAt = 0;
   person.nextDepartureTry = 0;
   person.departTime = simTime;
+  person.legDay = dayIndex;
   if (leg === 'morning') morningDeparted++;
   else eveningDeparted++;
 
@@ -289,22 +303,37 @@ function queueForTrain(person, transfer = false) {
 }
 
 function finishLeg(person) {
+  const sameDay = person.legDay === dayIndex;
+  const mode = person.mode;
+  person.arrivedTime = simTime;
   if (person.leg === 'morning') {
     person.phase = 'at_work';
     person.state = 'at_work';
     person.morningArrived = simTime;
     person.returnAt = Math.max(person.eveningBase, simTime + 10);
-    morningDone++;
-  } else {
+    if (sameDay) morningDone++;
+  } else if (sameDay) {
     person.phase = 'done';
     person.state = 'done';
     person.eveningArrived = simTime;
     eveningDone++;
+  } else {
+    // 旧日的晚高峰行程在新一天才到站：回到家，按当天剩余时间接上新一轮通勤。
+    Object.assign(person, {
+      state: 'home', phase: 'morning', leg: 'morning', mode: null,
+      origin: person.home, destination: person.work,
+      x: nodes[person.home].x, y: nodes[person.home].y,
+      walk: null, carId: null, originStation: null, destStation: null, trainId: null,
+      metroPlan: null, metroRideIndex: 0, metroReadyAt: 0,
+      departTime: null, morningArrived: null, eveningArrived: simTime,
+      waitStart: null, waited: 0,
+      morningDepart: Math.max(dayStart + person.morningOffset, simTime + 2)
+    });
+    person.nextDepartureTry = 0;
   }
-
-  person.arrivedTime = simTime;
-  if (person.mode === 'car') carLegs++;
-  else if (person.mode === 'metro') metroLegs++;
+  // 行程完成计数仍按实际完成计入当天；morning/evening 的“完成往返”只统计当天出发的行程。
+  if (mode === 'car') carLegs++;
+  else if (mode === 'metro') metroLegs++;
   else walkLegs++;
 }
 
@@ -868,11 +897,8 @@ function update(dt) {
   leisureWalkers = undefined;
 
   let dayGuard = 0;
-  while (simTime >= dayStart + DAY_LENGTH && dayGuard++ < 5) {
-    // 如果晚高峰还有人在路上，给最多 120 秒“加班”时间再翻日
-    if (eveningDone < population && simTime < dayStart + DAY_LENGTH + 120) break;
-    startNewDay();
-  }
+  // 到 06:00 立即翻日；还没走完的旧日行程继续在路上跑，不做 120 秒等待或清场。
+  while (simTime >= dayStart + DAY_LENGTH && dayGuard++ < 5) startNewDay();
 
   updateSignals(dt);
   updatePeople(dt);
@@ -930,7 +956,7 @@ function update(dt) {
       && data.simTime >= data.dayStart && data.dayStart >= 0
       && uint(data.dayIndex, 1) && uint(data.nextCarId, 1) && typeof data.paused === 'boolean'
       && Number.isFinite(data.speedMultiplier) && data.speedMultiplier > 0 && data.speedMultiplier <= 5   // 面板提供 1/2/3/5×
-      && counts.every(k => uint(data.counts?.[k], 0, 2 * savedPopulation))
+      && counts.every(k => uint(data.counts?.[k], 0, 3 * savedPopulation))
       && uint(data.randomState, 0, 0xffffffff) && typeof random.setState === 'function'
       && (data.selectedPersonId === null || validPersonId(data.selectedPersonId))
       && Array.isArray(data.signals) && data.signals.length === nodes.length
@@ -955,9 +981,15 @@ function update(dt) {
     requireState(Array.isArray(data.people) && data.people.length === savedPopulation);
     const personStates = ['home', 'at_work', 'done', 'driving', 'walking_to_station', 'walking_to_dest', 'waiting', 'on_train'];
     for (const [i, p] of data.people.entries()) {
+      // 旧存档没有每日班次偏移和在途行程所属日：从绝对时刻/当前日反推。
+      p.morningOffset ??= Math.max(0, Math.min(DAY_LENGTH, p.morningDepart - data.dayStart));
+      p.eveningOffset ??= Math.max(0, Math.min(DAY_LENGTH, p.eveningBase - data.dayStart));
+      p.legDay ??= data.dayIndex;
       requireState(p?.id === i + 1 && personStates.includes(p.state) && [null, 'car', 'metro', 'walk'].includes(p.mode)
         && [p.home, p.work, p.origin, p.destination].every(id => validIndex(id, nodes))
         && finite(p.x, p.y, p.morningDepart, p.eveningBase, p.returnAt, p.metroReadyAt, p.waited)
+        && finite(p.morningOffset, p.eveningOffset) && p.morningOffset >= 0 && p.morningOffset <= DAY_LENGTH
+        && p.eveningOffset >= 0 && p.eveningOffset <= DAY_LENGTH && uint(p.legDay, 1, data.dayIndex)
         && [p.departTime, p.arrivedTime, p.morningArrived, p.eveningArrived, p.waitStart, p.nextDepartureTry]
           .every(v => v === null || finite(v)));
       if (p.walk !== null) {
@@ -1002,8 +1034,10 @@ function update(dt) {
         car.edgeEntryS = 0;
         car.planTime = data.simTime + (car.id % 8) * 0.35;
       }
+      // 跨日时旧日出发的车仍在路上，进入路段的时刻允许落在前一天。
       requireState(finite(car.edgeEntryS) && car.edgeEntryS >= 0 && (car.edgeEnteredAt === null
-        || (finite(car.edgeEnteredAt) && car.edgeEnteredAt >= data.dayStart && car.edgeEnteredAt <= data.simTime)));
+        || (finite(car.edgeEnteredAt) && car.edgeEnteredAt >= data.dayStart - DAY_LENGTH
+          && car.edgeEnteredAt <= data.simTime)));
       requireState(validLane(car.lane, car.edge) && finite(car.nextLaneChangeAt)
         && (car.nextEdgeId === null ? car.nextLane === null
           : edges[car.nextEdgeId].from === edges[car.edge].to && validLane(car.nextLane, car.nextEdgeId)));
