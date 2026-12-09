@@ -115,7 +115,8 @@ const editor = installEditorControls({
   },
   onApply(draft, network) {
     // 先完整初始化新实例；构建或初始化失败时不触碰活跃实例。
-    const next = createSimulation({ network });
+    // 应用路网保留当前人数：人数是实例配置，不随路网变化。
+    const next = createSimulation({ network, population: sim.population });
     next.reset();
     next.speed = sim.speed;
     next.paused = true;

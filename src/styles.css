@@ -190,6 +190,21 @@ kbd{
   background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
 }
 
+/* ---------- Agent 数量 ---------- */
+.population-row{margin-bottom:6px;align-items:stretch}
+.population-row input{
+  flex:1;min-width:0;height:34px;padding:4px 8px;
+  border:1px solid var(--line-strong);border-radius:8px;
+  background:#131f34;color:var(--text);font:inherit;font-size:12px;color-scheme:dark;
+}
+.population-row input:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.population-row .btn{flex:0 0 auto;width:auto;padding:9px 14px}
+.population-row .btn:disabled:hover{
+  border-color:var(--line);
+  background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
+}
+#populationStatus{color:#bae6fd}
+
 /* ---------- 键值行 ---------- */
 .kv{
   display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-size:12px;
@@ -402,6 +417,8 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #controls .kv{display:none}
   #controls .save-field{flex:1 1 100%}
   #controls .save-field .row{margin-bottom:6px}
+  #controls .population-field{flex:1 1 100%}
+  .population-row input{height:36px;font-size:16px}
   .save-note{font-size:10px}
   .seg-btn{font-size:11px;padding:7px 3px}
 

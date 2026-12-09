@@ -102,14 +102,17 @@ export function createHud(sim, inspector) {
     for (const t of sim.trains) onboard += t.load.length;
 
     const counts = sim.counts;
+    // 人数是仿真实例配置；旧仿真没有该字段时回落到默认 400。
+    const population = sim.population ?? POPULATION;
 
-    $('statPopulation').textContent = POPULATION;
+    $('statPopulation').textContent = population;
     $('statClock').textContent = clockText(sim.time, sim.dayStart);
     $('statCars').textContent = sim.cars.length;
     $('statMetro').textContent = onboard;
     $('statDone').textContent = counts.eveningDone;
-    $('statMorning').textContent = `${counts.morningDone}/${POPULATION}`;
-    $('statEvening').textContent = `${counts.eveningDone}/${POPULATION}`;
+    $('statMorning').textContent = `${counts.morningDone}/${population}`;
+    $('statEvening').textContent = `${counts.eveningDone}/${population}`;
+    $('statLeisureWalkers').textContent = sim.leisureWalkers.length;
     $('dayLabel').textContent = `第 ${sim.dayIndex} 天`;
 
     updateDrivingStats();

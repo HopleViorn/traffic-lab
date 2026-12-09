@@ -1,4 +1,5 @@
 import { M_PER_PX, MAX_SPEED, GREEN, ALL_RED, STOP_SIGN_WAIT } from './constants.js';
+import { turnAngle, turnDirection } from './utils.js';
 
 const SIGNAL_RED = GREEN + 2 * ALL_RED;
 const EXPECTED_SIGNAL_WAIT = (SIGNAL_RED / (2 * (GREEN + ALL_RED))) * (SIGNAL_RED / 2);
@@ -21,16 +22,8 @@ function averageSpeed(edge) {
   return sum / cars.length;
 }
 
-function angleOf(edge) {
-  const a = nodes[edge.from];
-  const b = nodes[edge.to];
-  return Math.atan2(b.y - a.y, b.x - a.x);
-}
-
 function turnPenalty(a, b) {
-  const da = angleOf(a);
-  const db = angleOf(b);
-  const diff = Math.abs(((db - da + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+  const diff = Math.abs(turnAngle(a, b));
   if (diff < 0.35) return 0;
   if (diff < 1.2) return 0.6;
   if (diff < 2.4) return 1.8;
@@ -49,8 +42,8 @@ function edgeCost(edge, mode, incoming) {
     cost += turnPenalty(incoming, edge);
     if (mode === 'congestion') {
       const node = nodes[edge.from];
-      if (node.signalized) cost += EXPECTED_SIGNAL_WAIT;
-      else if (!node.express) cost += STOP_SIGN_WAIT;
+      if (node.signalized && turnDirection(incoming, edge) !== 'right') cost += EXPECTED_SIGNAL_WAIT;
+      else if (node.stopSign) cost += STOP_SIGN_WAIT;
       const conn = net.getConnector(incoming.id, edge.id);
       cost += conn.len / Math.max(1, conn.vCap);
     }
@@ -92,10 +85,7 @@ function aStar(startEdges, dest, cost, startEdgeIsCurrent, lowerBound) {
     for (const nxt of outgoing.get(e.to)) {
       if (nxt.to === e.from) continue;
       // 路口不允许掉头：两个路段夹角超过 150° 的方向不作为可行转向
-      const da = angleOf(e);
-      const db = angleOf(nxt);
-      let diff = Math.abs((db - da + Math.PI * 3) % (Math.PI * 2) - Math.PI);
-      if (diff > 2.62) continue;
+      if (turnDirection(e, nxt) === 'uturn') continue;
       const tentative = g.get(cur.id) + cost(nxt, e);
       if (tentative < (g.get(nxt.id) ?? Infinity)) {
         g.set(nxt.id, tentative);

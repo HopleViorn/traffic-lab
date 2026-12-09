@@ -15,6 +15,29 @@ const samePair = (road, a, b) => (road.from === a && road.to === b) || (road.fro
 const validSpeed = (speed) => Number.isFinite(speed) && speed >= MIN_EDIT_SPEED && speed <= MAX_SPEED;
 const atSamePoint = (a, b) => a.x === b.x && a.y === b.y;
 const validName = (name) => typeof name === 'string' && name.trim().length > 0;
+const METRO_PALETTE = [
+  '#34d399', '#fb7185', '#fbbf24', '#60a5fa', '#fb923c', '#c084fc',
+  '#22d3ee', '#f472b6', '#a3e635', '#f87171', '#a78bfa', '#2dd4bf'
+];
+
+function nextMetroColor(lines) {
+  const used = new Set(lines.map(line => line.color.toLowerCase()));
+  const preset = METRO_PALETTE.find(color => !used.has(color));
+  if (preset) return preset;
+  // 用互质步长遍历 RGB，避免连续线路落在相邻色值。
+  const colorSpace = 0x1000000;
+  for (let i = 0; i < colorSpace; i++) {
+    const rgb = (0x89a2cf + Math.imul(i, 0x9e3779)) & (colorSpace - 1);
+    const color = `#${rgb.toString(16).padStart(6, '0')}`;
+    const r = rgb >> 16, g = (rgb >> 8) & 255, b = rgb & 255;
+    if (Math.max(r, g, b) >= 170 && Math.max(r, g, b) - Math.min(r, g, b) >= 75 && !used.has(color)) return color;
+  }
+  for (let rgb = 0; rgb < colorSpace; rgb++) {
+    const color = `#${rgb.toString(16).padStart(6, '0')}`;
+    if (!used.has(color)) return color;
+  }
+  fail('所有线路颜色都已使用。');
+}
 
 function fail(message, target = {}) {
   throw Object.assign(new Error(message), target);
@@ -169,8 +192,9 @@ export function createNetworkEditor(definition) {
       removeStations(doc, new Set([id]));
     }),
     addLine: () => commit(doc => {
+      const color = nextMetroColor(doc.lines);
       const id = nextLineId++;
-      doc.lines.push({ id, name: `M${id + 1}`, color: '#34d399', stationIds: [], trainCount: 2 });
+      doc.lines.push({ id, name: `M${id + 1}`, color, stationIds: [], trainCount: 2 });
       return id;
     }),
     updateLine: (id, patch) => commit(doc => {

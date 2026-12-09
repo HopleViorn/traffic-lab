@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { POPULATION, METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME, M_PER_PX, CAR_LENGTH, GREEN, ALL_RED, IDM_S0 } from '../src/simulation/constants.js';
+import {
+  POPULATION, POPULATION_MIN, POPULATION_MAX, normalizePopulation,
+  METRO_CAPACITY, DAY_LENGTH, MAX_CAR_LEG_TIME, M_PER_PX, CAR_LENGTH, GREEN, ALL_RED, IDM_S0
+} from '../src/simulation/constants.js';
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createRouter } from '../src/simulation/routing.js';
+import { buildLeisureOuting } from '../src/simulation/scenario.js';
 import { createSimulation } from '../src/simulation/simulation.js';
-import { mulberry32 } from '../src/simulation/utils.js';
+import { mulberry32, turnDirection } from '../src/simulation/utils.js';
 import { createPathLayer } from '../src/render/paths.js';
 import { carRect, rectsOverlap } from '../tools/overlap-audit.js';
 
@@ -51,6 +55,7 @@ test('默认初始化 400 人，各居住组和就业中心都有通勤者，出
   const sim = makeSim();
   assert.equal(sim.people.length, 400);
   assert.equal(sim.people.length, POPULATION);
+  assert.equal(sim.population, POPULATION);
   assert.equal(sim.trains.length, 14);
   assert.ok(sim.people.every((p, i) => p.id === i + 1 && p.mode === null && p.morningDepart < p.eveningBase));
   assert.ok(sim.net.homeColumns.every(group => sim.people.some(p => group.includes(p.home))));
@@ -58,6 +63,123 @@ test('默认初始化 400 人，各居住组和就业中心都有通勤者，出
   const west = id => sim.net.nodes[id].x < sim.net.river[0][0];
   assert.ok(sim.people.some(p => west(p.home) === west(p.work)));
   assert.ok(sim.people.some(p => west(p.home) !== west(p.work)));
+});
+
+test('人数是实例配置：按选项生成对应人数，与路网解耦，默认仍是 400', () => {
+  const definition = createDefaultNetworkDefinition();
+  const network = buildEditedNetwork(JSON.parse(JSON.stringify(definition)));
+  for (const count of [1, 25, 1000]) {
+    const sim = createSimulation({ network, random: mulberry32(1), population: count });
+    sim.reset();
+    assert.equal(sim.population, count);
+    assert.equal(sim.people.length, count);
+    assert.ok(sim.people.every((p, i) => p.id === i + 1 && p.mode === null), `人数 ${count} 时 id 应连续且未分配方式`);
+    assert.ok(sim.people.every(p => network.nodes[p.home] && network.nodes[p.work]), '居住/就业仍取自路网锚点');
+  }
+  const fallback = createSimulation({ network, random: mulberry32(1) });
+  fallback.reset();
+  assert.equal(fallback.population, POPULATION);
+  assert.equal(fallback.people.length, POPULATION);
+});
+
+test('非通勤出行可复现，只走可达的人行道，不增加通勤人口或行程', () => {
+  const sim = makeSim(9);
+  const plans = sim.createSnapshot().leisureOutings;
+  assert.deepEqual(plans, makeSim(9).createSnapshot().leisureOutings);
+  assert.notDeepEqual(plans, makeSim(10).createSnapshot().leisureOutings);
+  assert.ok(plans.length >= 100);
+  assert.ok(new Set(plans.map(p => p.destination)).size > 10);
+  assert.ok(plans.some(p => p.departAt < 205) && plans.some(p => p.departAt > 390));
+  assert.ok(plans.every(p => buildLeisureOuting(sim.net, p, 0)));
+  assert.equal(sim.leisureWalkers.length, 0);
+
+  const corridor = makeSim(1, makeCorridor({ metro: false }));
+  const snapshot = corridor.createSnapshot();
+  snapshot.people.forEach(p => { p.morningDepart = DAY_LENGTH - 1; });
+  const plan = snapshot.leisureOutings[0];
+  const outing = buildLeisureOuting(corridor.net, plan, 0);
+  const runAt = time => createSimulation({ network: corridor.net, snapshot: { ...snapshot, simTime: time } });
+  const getWalker = time => runAt(time).leisureWalkers.find(p => p.id === 1);
+  const halfway = (plan.departAt + outing.reachAt) / 2;
+  const going = getWalker(halfway);
+  assert.equal(going.returning, false);
+  assert.equal(getWalker((outing.reachAt + outing.returnAt) / 2), undefined, '停留期间不在路上');
+  const returning = getWalker(outing.endAt - (halfway - plan.departAt));
+  assert.equal(returning.returning, true);
+  assert.ok(Math.hypot(going.x - returning.x, going.y - returning.y) < 1e-8, '返程应沿原人行道返回');
+  assert.equal(getWalker(outing.endAt), undefined);
+  const inProgress = runAt(halfway);
+  inProgress.step(0.1);
+  assert.equal(inProgress.people.length, POPULATION);
+  assert.deepEqual(inProgress.counts, corridor.counts);
+});
+
+test('非通勤人流存档可续跑，读旧档可补齐，不能步行的路网不生成人流', () => {
+  const sim = makeSim(12);
+  for (let i = 0; i < 2700; i++) sim.step(0.1);
+  assert.ok(sim.leisureWalkers.length > 0);
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  const restored = createSimulation({ network: sim.net, snapshot });
+  assert.deepEqual(restored.leisureWalkers, sim.leisureWalkers);
+  for (let i = 0; i < 20; i++) { sim.step(0.1); restored.step(0.1); }
+  assert.deepEqual(restored.leisureWalkers, sim.leisureWalkers);
+
+  const bad = structuredClone(snapshot);
+  bad.leisureOutings[0].destination = bad.leisureOutings[0].origin;
+  assert.throws(() => createSimulation({ network: sim.net, snapshot: bad }), /仿真状态无效/);
+  delete snapshot.leisureOutings;
+  const legacy = createSimulation({ network: sim.net, snapshot });
+  assert.deepEqual(legacy.counts, snapshot.counts);
+  assert.ok(legacy.createSnapshot().leisureOutings.length > 0);
+
+  const definition = makeCorridor({ metro: false });
+  definition.roads[0].walkable = false;
+  const noWalk = makeSim(1, definition);
+  assert.deepEqual(noWalk.createSnapshot().leisureOutings, []);
+  assert.deepEqual(noWalk.leisureWalkers, []);
+});
+
+test('人数超出 1–1000 或不是整数时被拒绝', () => {
+  assert.equal(POPULATION_MIN, 1);
+  assert.equal(POPULATION_MAX, 1000);
+  for (const bad of [0, -1, POPULATION_MAX + 1, 2.5, NaN, Infinity, null, '400x', '']) {
+    assert.throws(() => createSimulation({ population: bad }), /人口数量无效/, `不应接受 ${JSON.stringify(bad)}`);
+  }
+  assert.equal(normalizePopulation('25'), 25, '数字字符串按整数解析');
+  assert.equal(normalizePopulation(POPULATION_MIN - 1), null);
+  assert.equal(normalizePopulation(POPULATION_MAX + 1), null);
+  assert.equal(normalizePopulation(POPULATION), POPULATION);
+});
+
+test('应用新人数会重启到第 1 天，普通重置与换天保留当前人数', () => {
+  const sim = createSimulation({ random: mulberry32(3), population: 30 });
+  sim.reset();
+  for (let i = 0; i < 200; i++) sim.step(0.1);
+  assert.ok(sim.time > 0 && sim.cars.length + sim.counts.morningDeparted > 0);
+  const network = sim.net;
+
+  sim.setPopulation(12);
+  assert.equal(sim.population, 12);
+  assert.equal(sim.people.length, 12);
+  assert.equal(sim.dayIndex, 1);
+  assert.equal(sim.time, 0);
+  assert.equal(sim.cars.length, 0);
+  assert.equal(sim.counts.morningDeparted, 0);
+  assert.equal(sim.net, network, '人数变化不应替换路网');
+  assert.ok(sim.people.every((p, i) => p.id === i + 1 && p.state === 'home' && p.mode === null));
+  assert.throws(() => sim.setPopulation(0), /人口数量无效/);
+  assert.equal(sim.population, 12, '非法人数不能改动当前配置');
+
+  for (let i = 0; i < 50; i++) sim.step(0.1);
+  sim.reset();
+  assert.equal(sim.population, 12);
+  assert.equal(sim.people.length, 12);
+
+  for (let i = 0; i <= (DAY_LENGTH + 130) / 0.1 && sim.dayIndex === 1; i++) sim.step(0.1);
+  assert.equal(sim.dayIndex, 2);
+  assert.equal(sim.population, 12);
+  assert.equal(sim.people.length, 12);
+  assert.ok(sim.people.every(p => p.state === 'home' && p.mode === null));
 });
 
 test('同一通勤者早晨见到道路拥堵改乘地铁，傍晚道路畅通再驾车', () => {
@@ -563,6 +685,31 @@ test('速度倍率支持到 5×，存档拒绝超范围倍率', () => {
   assert.throws(() => createSimulation({ snapshot: { ...base, speedMultiplier: 0 } }), /仿真状态无效/);
 });
 
+test('存档保存并恢复人数；既有 400 人旧存档无人数字段时仍可读入', () => {
+  const sim = createSimulation({ random: mulberry32(5), population: 60 });
+  sim.reset();
+  while (sim.time < 120) sim.step(0.1);
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  assert.equal(snapshot.population, 60);
+  const restored = createSimulation({ snapshot });
+  assert.equal(restored.population, 60);
+  assert.equal(restored.people.length, 60);
+  assert.deepEqual(restored.createSnapshot(), snapshot);
+  // 人数不同的存档不能被静默接受：人数以存档为准，人数与 people 长度必须一致。
+  assert.throws(() => createSimulation({ snapshot: { ...snapshot, population: 61 } }), /仿真状态无效/);
+  assert.throws(() => createSimulation({ snapshot: { ...snapshot, population: 0 } }), /仿真状态无效/);
+  assert.throws(() => createSimulation({ snapshot: { ...snapshot, population: 1001 } }), /仿真状态无效/);
+
+  const legacySource = makeSim(2024);
+  while (legacySource.time < 60) legacySource.step(0.1);
+  const legacy = JSON.parse(JSON.stringify(legacySource.createSnapshot()));
+  delete legacy.population;
+  const legacyRestored = createSimulation({ snapshot: legacy });
+  assert.equal(legacyRestored.population, POPULATION);
+  assert.equal(legacyRestored.people.length, POPULATION);
+  assert.equal(legacyRestored.createSnapshot().population, POPULATION);
+});
+
 test('驾车 ETA 随在途进度更新，真实到达产生样本，超时不产生样本', () => {
   const definition = makeCorridor({ metro: false });
   const sim = makeSim(1, definition);
@@ -745,21 +892,30 @@ function runCrossing(sim, people) {
   const limit = 100;
   const done = (p) => p.state === 'at_work' || p.state === 'done';
   let sameJunctionFrames = 0;
-  const entered = new Map();
+  const entered = new Map();      // car.id → 进入时刻（主线车队分析）
+  const entries = new Map();      // personId → 进口/出口车道与信号相位
+  const waitedAtStop = new Set();
 
   while (sim.time < limit && people.some(p => !done(p))) {
     sim.step(0.1);
     const cars = sim.cars;
     const byNode = new Map();
     for (const car of cars) {
+      if (car.yieldTimer > 0) waitedAtStop.add(car.personId);
       if (!car.cross) continue;
-      const { nodeId, fromEdgeId } = car.cross;
+      const { nodeId, fromEdgeId, toEdgeId, fromLane, toLane } = car.cross;
       if (!entered.has(car.id)) {
+        const from = sim.net.edges[fromEdgeId];
+        const to = sim.net.edges[toEdgeId];
+        const phase = sim.signalPhase(nodeId);
+        const turn = turnDirection(from, to);
         entered.set(car.id, sim.time);
-        if (sim.net.nodes[nodeId].signalized) {
-          const expected = sim.net.edges[fromEdgeId].axis === 'h' ? 2 : 0;
-          assert.equal(sim.signalPhase(nodeId), expected, '无冲突也不能在红灯或全红时驶入');
-        } else {
+        entries.set(car.personId, { phase, fromLane, toLane, time: sim.time });
+        if (sim.net.nodes[nodeId].signalized && turn !== 'right') {
+          assert.equal(phase, from.axis === 'h' ? 2 : 0, '直行和左转必须遵守信号');
+        }
+        if (sim.net.nodes[nodeId].stopSign) {
+          assert.ok(waitedAtStop.has(car.personId), '应确实触发停车等待');
           assert.equal(car.yieldTimer, 0, '驶入前必须完成停牌等待');
         }
       }
@@ -804,7 +960,7 @@ function runCrossing(sim, people) {
   assert.equal(stats.stuckInJunction, 0);
   assert.equal(entered.size, people.length);
   assert.ok(sim.nodeBusy.every(id => id === null), '车辆离开后必须释放预约');
-  return { sameJunctionFrames, entered };
+  return { sameJunctionFrames, entered, entries, waitedAtStop };
 }
 
 for (const lanes of [1, 2]) {
@@ -852,7 +1008,7 @@ for (const lanes of [1, 2]) {
 for (const [turn, destination, lanes, firstGreenCount] of [
   ['左转', 1, 1, 5], ['右转', 2, 1, 5], ['左转', 1, 2, 5], ['右转', 2, 2, 3]
 ]) {
-  test(`绿灯转弯车队：${lanes} 车道路口的${turn}车连续通过`, () => {
+  test(`转弯车队：${lanes} 车道路口的${turn}车连续通过`, () => {
     const definition = makeCrossroads(true);
     definition.nodes[3].x = -300;
     for (const road of definition.roads) road.lanes = lanes;
@@ -870,21 +1026,25 @@ for (const [turn, destination, lanes, firstGreenCount] of [
       car.v = 0;
       return car.id;
     });
-    while (sim.signalPhase(0) !== 2 && sim.time < GREEN + ALL_RED + 1) {
-      sim.step(0.1);
-      assert.ok(sim.cars.every(car => !car.cross && car.s < approach.length));
+    // 右转不必等绿灯，从排好队起就应连续放行；左转仍须等到对应绿灯。
+    let baseline = sim.time;
+    if (turn !== '右转') {
+      while (sim.signalPhase(0) !== 2 && sim.time < GREEN + ALL_RED + 1) {
+        sim.step(0.1);
+        assert.ok(sim.cars.every(car => !car.cross && car.s < approach.length));
+      }
+      assert.equal(sim.signalPhase(0), 2);
+      baseline = sim.time;
     }
-    assert.equal(sim.signalPhase(0), 2);
-    const greenAt = sim.time;
     const { entered, sameJunctionFrames } = runCrossing(sim, people);
     assert.deepEqual([...entered.keys()], queue);
-    const offsets = [...entered.values()].map(t => t - greenAt);
+    const offsets = [...entered.values()].map(t => t - baseline);
     assert.ok(sameJunctionFrames > 0, '后车不应等前车驶离整个路口');
-    const firstGreen = offsets.filter(t => t < GREEN);
-    assert.ok(firstGreen.length >= firstGreenCount,
-      `首轮绿灯至少应放行 ${firstGreenCount} 辆${turn}车：${offsets.map(t => t.toFixed(1))}`);
-    for (let i = 1; i < firstGreen.length; i++) {
-      assert.ok(firstGreen[i] - firstGreen[i - 1] < 7, '同一绿灯内不应长时间空放');
+    const firstWindow = offsets.filter(t => t < GREEN);
+    assert.ok(firstWindow.length >= firstGreenCount,
+      `首轮 ${GREEN}s 至少应放行 ${firstGreenCount} 辆${turn}车：${offsets.map(t => t.toFixed(1))}`);
+    for (let i = 1; i < firstWindow.length; i++) {
+      assert.ok(firstWindow[i] - firstWindow[i - 1] < 7, '同一轮放行不应长时间空放');
     }
   });
 }
@@ -1003,4 +1163,55 @@ test('共用同一出口车道的转向不能提前放行', () => {
   assert.equal(sim.net.connectorClearance(left, right), left.len + CAR_LENGTH);
   const people = stageCrossing(sim, [[1, 3], [2, 3]]);
   assert.equal(runCrossing(sim, people).sameJunctionFrames, 0);
+});
+
+test('信号路口：右转在红灯可驶入，左转保持灯控', () => {
+  const sim = makeSim(1, makeCrossroads(true));
+  const [right, left] = stageCrossing(sim, [[3, 2], [4, 2]]);
+  sim.step(0.1);
+  for (const car of sim.cars) car.s = sim.net.edges[car.edge].length - 8;
+  const { entries } = runCrossing(sim, [right, left]);
+  assert.equal(entries.get(right.id).phase, 0, '东西向红灯不应拦住无冲突的右转');
+  assert.equal(entries.get(left.id).phase, 2);
+});
+
+test('信号路口：红灯右转让行共用出口的绿灯直行', () => {
+  const sim = makeSim(1, makeCrossroads(true));
+  const [right, straight] = stageCrossing(sim, [[3, 2], [1, 2]]);
+  // 右转车领先，绿灯直行车仍在接近，但已在冲突时间窗内。
+  sim.step(0.1);
+  for (const car of sim.cars) {
+    car.s = sim.net.edges[car.edge].length - (car.personId === right.id ? 6 : 16);
+  }
+  const { entries, sameJunctionFrames } = runCrossing(sim, [right, straight]);
+  assert.equal(entries.get(straight.id).phase, 0);
+  assert.ok(entries.get(straight.id).time < entries.get(right.id).time);
+  assert.equal(sameJunctionFrames, 0);
+});
+
+test('多车道路口：内侧左转、外侧右转，直行车辆保留进口车道', () => {
+  for (const [destination, startLane, expected] of [[4, 1, 0], [3, 0, 1], [2, 0, 0], [2, 1, 1]]) {
+    const sim = makeSim(1, makeCrossroads());
+    const [driver] = stageCrossing(sim, [[1, destination]]);
+    sim.step(0.1);
+    const car = sim.cars[0];
+    car.lane = startLane;
+    car.s = sim.net.edges[car.edge].length - 4.1;
+    car.v = 0;
+    const { entries } = runCrossing(sim, [driver]);
+    assert.equal(entries.get(driver.id).fromLane, expected);
+    assert.equal(entries.get(driver.id).toLane, expected);
+    if (startLane !== expected) assert.ok(sim.drivingStats.laneChanges > 0);
+  }
+});
+
+test('两臂无信号路口不设停牌，也不会触发停车等待', () => {
+  const definition = makeStraightCorridor();
+  for (const node of definition.nodes) node.x /= 2;
+  const sim = makeSim(1, definition);
+  assert.equal(sim.net.nodes[1].degree, 2);
+  assert.equal(sim.net.nodes[1].stopSign, false);
+  const [driver] = isolateDepartures(sim, 1);
+  const { waitedAtStop } = runCrossing(sim, [driver]);
+  assert.equal(waitedAtStop.size, 0);
 });

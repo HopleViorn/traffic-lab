@@ -31,6 +31,36 @@ function simulate(definition) {
   return sim;
 }
 
+test('换色同步到草稿轨道和应用后的路网，并支持撤销与重做', () => {
+  const doc = corridor();
+  const editor = createNetworkEditor(doc);
+  editor.updateLine(8, { color: '#f97316' });
+  const changed = editor.draft;
+  const { segments } = metroTrackGeometry(changed.nodes, changed.stations, changed.lines);
+  assert.ok(segments.some(({ line }) => line.id === 8 && line.color === '#f97316'));
+  assert.equal(doc.lines[0].color, '#38bdf8');
+  editor.undo();
+  assert.equal(editor.draft.lines[0].color, '#38bdf8');
+  editor.redo();
+  const reloaded = buildEditedNetwork(JSON.parse(JSON.stringify(editor.draft)));
+  assert.equal(reloaded.metro.lineById.get(8).color, '#f97316');
+});
+
+test('连续新增线路自动避开现有颜色，包括大写颜色和预设用尽的情况', () => {
+  const doc = corridor();
+  doc.lines[0].color = '#34D399';
+  const editor = createNetworkEditor(doc);
+  for (let i = 0; i < 30; i++) editor.addLine();
+  const colors = editor.draft.lines.map(line => line.color.toLowerCase());
+  assert.equal(new Set(colors).size, colors.length);
+  assert.ok(colors.every(color => /^#[0-9a-f]{6}$/.test(color)));
+  const newest = colors.at(-1);
+  editor.undo();
+  assert.equal(editor.draft.lines.length, colors.length - 1);
+  editor.redo();
+  assert.equal(editor.draft.lines.at(-1).color, newest);
+});
+
 test('多条线路按轨道累计距离插值，换乘方案在两个方向经过同一共享站', () => {
   const sim = simulate(corridor());
   const { metro } = sim.net;
