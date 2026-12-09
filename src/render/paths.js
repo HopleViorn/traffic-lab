@@ -6,12 +6,8 @@ import { carPoint } from './agents.js';
 // 折线一律按“当前位置 → 目的地”的方向给出，方便做导航式的流动虚线。
 export function createPathLayer(sim) {
   const net = sim.net;
-  const { nodes, edges, edgeMap, metro } = net;
+  const { edges, edgeMap, metro } = net;
   const key = net.key;
-
-  const planCache = new Map();   // person.id → { sig, leg } 出发前的计划路线
-
-  const pointOf = (i) => ({ x: nodes[i].x, y: nodes[i].y });
 
   // 去重：连续两个点重合会让虚线相位看起来一顿
   function push(pts, p) {
@@ -125,37 +121,6 @@ export function createPathLayer(sim) {
     return { kind: 'drive', pts, meters, seconds };
   }
 
-  function plannedDrive(from, to) {
-    const r = sim.router.findRoute(from, to, 'congestion');
-    if (!r || !r.edges.length) return null;
-
-    const pts = [];
-    let meters = 0;
-    let seconds = 0;
-    let edge = r.edges[0];
-
-    push(pts, pointOf(from));
-    push(pts, { x: edge.ax, y: edge.ay });
-    push(pts, { x: edge.ex, y: edge.ey });
-    meters += edge.length;
-    seconds += edge.length / edge.speed;
-
-    for (let i = 1; i < r.edges.length; i++) {
-      const next = r.edges[i];
-      const conn = net.getConnector(edge.id, next.id);
-      pushConnector(pts, conn, 0);
-      meters += conn.len;
-      seconds += conn.len / Math.max(1, conn.vCap);
-      push(pts, { x: next.ax, y: next.ay });
-      push(pts, { x: next.ex, y: next.ey });
-      meters += next.length;
-      seconds += next.length / next.speed;
-      edge = next;
-    }
-
-    return { kind: 'drive', pts, meters, seconds };
-  }
-
   function walkLeg(pts) {
     let px = 0;
     for (let i = 1; i < pts.length; i++) {
@@ -195,17 +160,6 @@ export function createPathLayer(sim) {
     return { kind: 'metro', lineId, from, to, transferAt, color: line.color, pts, meters, seconds };
   }
 
-  // 计划路线（人还没出门）每 5 秒仿真时间重算一次，跟上实时拥堵
-  function planFor(p, make) {
-    const sig = `${p.state}|${sim.dayIndex}|${Math.floor(sim.time / 5)}`;
-    let entry = planCache.get(p.id);
-    if (!entry || entry.sig !== sig) {
-      entry = { sig, leg: make() };
-      planCache.set(p.id, entry);
-    }
-    return entry.leg;
-  }
-
   function isActive(p) {
     return p.state === 'driving'
       || p.state === 'walking_to_station'
@@ -216,30 +170,19 @@ export function createPathLayer(sim) {
 
   function build(p) {
     const legs = [];
-    const idle = p.state === 'home' || p.state === 'at_work';
-    const from = p.state === 'home' ? p.home : p.state === 'at_work' ? p.work : p.origin;
-    const to = p.state === 'home' ? p.work : p.state === 'at_work' ? p.home : p.destination;
-    if (from == null || to == null || p.state === 'done') return legs;
+    if (!isActive(p)) return legs;
 
-    if (p.mode === 'car') {
-      if (p.state === 'driving') {
-        const car = sim.cars.find(c => c.id === p.carId);
-        if (car) legs.push(driveLeg(car));
-      } else if (idle) {
-        const leg = planFor(p, () => plannedDrive(from, to));
-        if (leg) legs.push(leg);
-      }
+    if (p.state === 'driving') {
+      const car = sim.cars.find(c => c.id === p.carId);
+      if (car) legs.push(driveLeg(car));
       return legs;
     }
 
-    const plan = idle ? sim.metroPlanner.plan(from, to) : p.metroPlan;
+    const plan = p.metroPlan;
     if (!plan) return legs;
 
-    if (p.state === 'walking_to_dest' || !plan.rides.length) {
-      if (idle) {
-        const pts = plan.direct ? plan.accessPath : plan.egressPath;
-        if (pts?.length) legs.push(walkLeg(pts));
-      } else if (p.walk) {
+    if (p.state === 'walking_to_dest') {
+      if (p.walk) {
         const pts = [];
         pushWalkRemaining(pts, p.walk, p.x, p.y);
         legs.push(walkLeg(pts));
@@ -252,12 +195,9 @@ export function createPathLayer(sim) {
       const pts = [];
       pushWalkRemaining(pts, p.walk, p.x, p.y);
       legs.push(walkLeg(pts));
-    } else if (idle) {
-      // 地面步行只到出口，站厅/轨道锚点不当作步行路径。
-      if (plan.accessPath?.length) legs.push(walkLeg(plan.accessPath));
     }
 
-    const nextRide = idle ? 0 : p.metroRideIndex;
+    const nextRide = p.metroRideIndex;
     const train = p.state === 'on_train' && sim.trains.find(t => t.id === p.trainId);
     for (let i = nextRide; i < rides.length; i++) {
       const ride = rides[i];

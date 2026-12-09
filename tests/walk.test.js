@@ -68,7 +68,7 @@ function metroDefinition() {
   const roads = [
     [0, 1], [0, 2], [0, 3], [0, 4], [3, 5]
   ].map(([a, b], id) => ({
-    id, from: a, to: b, roadClass: 'local', speed: 40 / 3.6, lanes: 1, walkable: true
+    id, from: a, to: b, roadClass: 'local', speed: 20 / 3.6, lanes: 1, walkable: true
   }));
   return {
     nodes, roads,
@@ -249,8 +249,9 @@ test('转弯、横穿和整条步行路径都不切路口中心，横穿边保�
 test('地铁计划、导航与实际推进共用同一路段和选中的出口', () => {
   const sim = createSimulation({ network: createNetwork(metroDefinition()), random: mulberry32(2) });
   sim.reset();
-  const rider = sim.people.find(p => p.mode === 'metro');
-  const plan = sim.metroPlanner.plan(rider.home, rider.work);
+  const [rider] = sim.people;
+  rider.morningDepart = 0.1;
+  const plan = sim.metroPlanner.plan(rider.home, rider.work, { requireRide: true });
   assert.ok(plan);
   assert.equal(plan.rides.length, 1);
 
@@ -270,6 +271,10 @@ test('地铁计划、导航与实际推进共用同一路段和选中的出口',
     '出口不能退化成站厅/轨道锚点');
 
   const layer = createPathLayer(sim);
+  assert.deepEqual(layer.build(rider), []);
+  sim.step(0.1);
+  assert.equal(rider.state, 'walking_to_station');
+  assert.equal(rider.metroPlan, plan);
   const legs = layer.build(rider);
   const walks = legs.filter(l => l.kind === 'walk');
   assert.equal(walks.length, 2);

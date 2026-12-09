@@ -100,7 +100,7 @@ test('支持斜向道路，应用时拒绝过短、重叠和无共用路口的�
   assert.throws(() => buildEditedNetwork(touching.draft), /未连接的路口/);
 });
 
-test('校验通勤和地铁接驳，失败不改变旧仿真，撤销后可应用', () => {
+test('无任何通勤方式时拒绝应用且不影响旧仿真，只有驾车可达时也能应用', () => {
   const editor = makeEditor();
   const network = buildEditedNetwork(editor.draft);
   const sim = createSimulation({ network, random: mulberry32(8) });
@@ -108,15 +108,43 @@ test('校验通勤和地铁接驳，失败不改变旧仿真，撤销后可应�
   sim.step(5);
   const anchor = editor.draft.homeColumns[1][0];
   for (const road of withoutAccess(editor.draft, anchor)) editor.removeRoad(road.id);
-  assert.throws(() => buildEditedNetwork(editor.draft), /没有可行的驾车路线/);
+  assert.throws(() => buildEditedNetwork(editor.draft), /通勤路口/);
   assert.equal(sim.time, 5);
   assert.equal(sim.net, network);
   while (editor.canUndo) editor.undo();
   assert.equal(buildEditedNetwork(editor.draft).edges.length, network.edges.length);
 
   const noWalk = structuredClone(editor.draft);
+  noWalk.lines = [];
   for (const road of withoutAccess(noWalk, anchor)) road.walkable = false;
-  assert.throws(() => buildEditedNetwork(noWalk), /缺少可步行的地铁接驳路线/);
+  assert.doesNotThrow(() => buildEditedNetwork(noWalk));
+});
+
+test('地铁站有街角接驳时可跨越不相连的道路网，无出口时拒绝应用', () => {
+  const definition = {
+    nodes: [
+      { id: 10, x: 0, y: 0 }, { id: 20, x: 300, y: 0 },
+      { id: 30, x: -100, y: 0 }, { id: 40, x: 400, y: 0 }
+    ],
+    roads: [[10, 30], [20, 40]].map(([from, to], id) => ({
+      id, from, to, roadClass: 'local', speed: 40 / 3.6, walkable: true
+    })),
+    stations: [{ id: 1, nodeId: 10, name: '西站' }, { id: 2, nodeId: 20, name: '东站' }],
+    lines: [{ id: 1, stationIds: [1, 2], trainCount: 4, name: '东西线', color: '#38bdf8' }],
+    homeColumns: [[10]], workColumns: [[20]]
+  };
+  assert.throws(() => buildEditedNetwork({ ...definition, roads: [] }), /没有可行的驾车、地铁或步行路线/);
+  const network = buildEditedNetwork(definition);
+  const sim = createSimulation({ network, random: mulberry32(8) });
+  const [home] = network.homeColumns.flat();
+  const [work] = network.workColumns.flat();
+  for (const [from, to] of [[home, work], [work, home]]) {
+    assert.equal(sim.router.findRoute(from, to, 'free'), null);
+    assert.equal(network.walk.pathBetweenNodes(from, to), null);
+    const plan = sim.metroPlanner.plan(from, to);
+    assert.equal(plan.rides.length, 1);
+    assert.ok(plan.accessExit && plan.egressExit);
+  }
 });
 
 test('删除节点并应用后按稳定编号重建，多个仿真实例不共享车辆和信号', () => {

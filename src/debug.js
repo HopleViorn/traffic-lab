@@ -29,6 +29,7 @@ export function installDebugApi({ sim, scene, hud }) {
         eveningDone: counts.eveningDone,
         carLegs: counts.carLegs,
         metroLegs: counts.metroLegs,
+        walkLegs: counts.walkLegs,
         cars: sim.cars.length,
         trains: sim.trains.map(t => ({
           id: t.id, pos: t.pos, load: t.load.length, state: t.state, lineId: t.lineId, dir: t.dir,

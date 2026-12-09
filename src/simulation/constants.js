@@ -17,9 +17,9 @@ export const SPEED_LIMIT = LOCAL_SPEED; // 兼容旧统计
 export const TIME_SCALE = 2.2;
 export const GREEN = 12;
 export const ALL_RED = 1.5;
+export const STOP_SIGN_WAIT = 1.2;
 
 export const POPULATION = 100;
-export const CAR_SHARE = 0.5;
 export const METRO_CAPACITY = 10;
 export const METRO_SPEED = 30;
 export const METRO_DWELL = 5;

@@ -62,7 +62,10 @@ export function createMetroPlanner(net) {
   const walk = net.walk;
   const platforms = new Map(stations.map(s => [s.id, []]));
   for (const line of lines) {
-    const route = line.stationIds.map((id, index) => ({ id, lineId: line.id, index, links: [] }));
+    if (line.trainCount <= 0) continue;
+    // 往返周期 / 列车数给出同方向的平均发车间隔；随机到站等半个间隔。
+    const wait = (line.length / METRO_SPEED + (line.stationIds.length - 1) * METRO_DWELL) / line.trainCount;
+    const route = line.stationIds.map(id => ({ id, lineId: line.id, wait, links: [] }));
     for (const [i, stop] of route.entries()) {
       platforms.get(stop.id).push(stop);
       for (const j of [i - 1, i + 1]) {
@@ -75,7 +78,7 @@ export function createMetroPlanner(net) {
   for (const stops of platforms.values()) {
     for (const a of stops) {
       for (const b of stops) {
-        if (a !== b) a.links.push({ to: b, cost: METRO_TRANSFER_TIME + METRO_DWELL });
+        if (a !== b) a.links.push({ to: b, cost: METRO_TRANSFER_TIME + b.wait });
       }
     }
   }
@@ -95,12 +98,11 @@ export function createMetroPlanner(net) {
     return best;
   }
 
-  function computePlan(from, to) {
-    const direct = walk ? walk.pathBetweenNodes(from, to) : null;
-    let best = direct ? direct.seconds : Infinity;
+  function computeRailPlan(from, to) {
+    if (from === to) return null;
+    let best = Infinity;
     let final = null;
     const costs = new Map();
-    const previous = new Map();
     const open = [];
     const access = new Map();
     const egress = new Map();
@@ -110,53 +112,45 @@ export function createMetroPlanner(net) {
       if (!stops.length) continue;
       const entry = bestExit(station, 'access', from, to);
       const leave = bestExit(station, 'egress', from, to);
-      if (entry) {
-        access.set(station.id, {
-          exit: entry.exit,
-          path: entry.path,
-          cost: entry.path.seconds + METRO_DWELL
-        });
-      }
-      if (leave) {
-        egress.set(station.id, {
-          exit: leave.exit,
-          path: leave.path,
-          cost: leave.path.seconds
-        });
-      }
-      const accessCost = access.get(station.id)?.cost;
-      if (accessCost == null) continue;
+      if (leave) egress.set(station.id, leave);
+      if (!entry) continue;
+      access.set(station.id, entry);
       for (const stop of stops) {
-        costs.set(stop, accessCost);
-        open.push({ stop, cost: accessCost });
+        const cost = entry.path.seconds + stop.wait;
+        costs.set(stop, cost);
+        open.push({ stop, cost });
       }
     }
 
     while (open.length) {
       open.sort((a, b) => b.cost - a.cost);
-      const { stop, cost } = open.pop();
+      const entry = open.pop();
+      const { stop, cost } = entry;
       if (cost !== costs.get(stop)) continue;
       if (cost >= best) break;
-      const exit = egress.get(stop.id);
-      const total = cost + (exit ? exit.cost : Infinity);
-      if (previous.has(stop) && total < best) {
-        best = total;
-        final = stop;
-      }
       for (const link of stop.links) {
+        if (link.to === entry.previous?.stop) continue;
         const next = cost + link.cost;
+        const arrival = { stop: link.to, cost: next, previous: entry, distance: link.distance };
+        // 即使直接走到这个站台更快，乘车抵达仍是有效的地铁方案。
+        if (link.distance !== undefined) {
+          const total = next + (egress.get(link.to.id)?.path.seconds ?? Infinity);
+          if (total < best) {
+            best = total;
+            final = arrival;
+          }
+        }
         if (next >= (costs.get(link.to) ?? Infinity)) continue;
         costs.set(link.to, next);
-        previous.set(link.to, { stop, distance: link.distance });
-        open.push({ stop: link.to, cost: next });
+        open.push(arrival);
       }
     }
+    if (!final) return null;
 
     const hops = [];
-    for (let end = final; end && previous.has(end);) {
-      const { stop, distance } = previous.get(end);
-      if (distance !== undefined) hops.push({ lineId: end.lineId, from: stop.id, to: end.id, distance });
-      end = stop;
+    for (let end = final; end.previous; end = end.previous) {
+      const { stop, distance, previous } = end;
+      if (distance !== undefined) hops.push({ lineId: stop.lineId, from: previous.stop.id, to: stop.id, distance });
     }
     const rides = [];
     for (const hop of hops.reverse()) {
@@ -167,19 +161,6 @@ export function createMetroPlanner(net) {
       } else {
         rides.push({ ...hop });
       }
-    }
-
-    if (!rides.length) {
-      if (!direct) return null;
-      return {
-        direct: true,
-        accessFrom: from, accessTo: to,
-        accessExit: null, accessPath: direct.points,
-        accessMeters: direct.meters, accessSeconds: direct.seconds,
-        egressFrom: null, egressTo: null,
-        egressExit: null, egressPath: [], egressMeters: 0, egressSeconds: 0,
-        rides: []
-      };
     }
 
     const originStation = stationById.get(rides[0].from);
@@ -194,15 +175,28 @@ export function createMetroPlanner(net) {
       egressFrom: destStation.nodeId, egressTo: to,
       egressExit: leave.exit, egressPath: leave.path.points,
       egressMeters: leave.path.meters, egressSeconds: leave.path.seconds,
-      rides
+      rides, seconds: best
     };
   }
 
   return {
-    plan(from, to) {
+    plan(from, to, { requireRide = false } = {}) {
       const key = net.key(from, to);
-      if (!plans.has(key)) plans.set(key, computePlan(from, to));
-      return plans.get(key);
+      if (!plans.has(key)) plans.set(key, computeRailPlan(from, to));
+      const rail = plans.get(key);
+      if (requireRide) return rail;
+      const direct = walk.pathBetweenNodes(from, to);
+      if (rail && (!direct || rail.seconds < direct.seconds)) return rail;
+      if (!direct) return null;
+      return {
+        direct: true,
+        accessFrom: from, accessTo: to,
+        accessExit: null, accessPath: direct.points,
+        accessMeters: direct.meters, accessSeconds: direct.seconds,
+        egressFrom: null, egressTo: null,
+        egressExit: null, egressPath: [], egressMeters: 0, egressSeconds: 0,
+        rides: [], seconds: direct.seconds
+      };
     }
   };
 }

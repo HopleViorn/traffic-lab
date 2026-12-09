@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { METRO_CAPACITY, M_PER_PX } from '../src/simulation/constants.js';
+import { METRO_CAPACITY, METRO_DWELL, METRO_SPEED, M_PER_PX, WALK_SPEED } from '../src/simulation/constants.js';
 import { METRO_TRANSFER_TIME, STATION_OFFSET } from '../src/simulation/metro.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
 import { createSimulation } from '../src/simulation/simulation.js';
@@ -13,8 +13,8 @@ function corridor() {
   return {
     nodes: [{ id: 20, x: 100, y: 100 }, { id: 25, x: 500, y: 100 }, { id: 30, x: 900, y: 290 }],
     roads: [
-      { id: 31, from: 20, to: 25, roadClass: 'local', speed: 40 / 3.6, lanes: 1, walkable: true },
-      { id: 32, from: 25, to: 30, roadClass: 'local', speed: 40 / 3.6, lanes: 1, walkable: true }
+      { id: 31, from: 20, to: 25, roadClass: 'local', speed: 25 / 3.6, lanes: 1, walkable: true },
+      { id: 32, from: 25, to: 30, roadClass: 'local', speed: 25 / 3.6, lanes: 1, walkable: true }
     ],
     stations: [{ id: 10, nodeId: 20, name: '西站' }, { id: 99, nodeId: 25, name: '换乘站' }, { id: 7, nodeId: 30, name: '东站' }],
     lines: [
@@ -46,9 +46,49 @@ test('多条线路按轨道累计距离插值，换乘方案在两个方向经�
   assert.equal(sim.trains.length, 8);
 });
 
+test('地铁总估时包含接驳、乘车、换乘及每条线路的候车时间', () => {
+  const planFor = (doc) => {
+    const sim = simulate(doc);
+    const [home] = sim.net.homeColumns.flat();
+    const [work] = sim.net.workColumns.flat();
+    return sim.metroPlanner.plan(home, work);
+  };
+  const doc = corridor();
+  const plan = planFor(doc);
+  assert.deepEqual(plan.rides.map(r => r.lineId), [8, 3]);
+  const stationWalk = plan.accessSeconds + plan.egressSeconds;
+  assert.deepEqual(plan.accessPath.at(-1), { x: plan.accessExit.x, y: plan.accessExit.y });
+  assert.deepEqual(plan.egressPath[0], { x: plan.egressExit.x, y: plan.egressExit.y });
+  const riding = plan.rides.map(ride => ride.distance / METRO_SPEED + METRO_DWELL);
+  const waiting = riding.map((seconds, index) => seconds / doc.lines[index].trainCount);
+  const expected = stationWalk + riding[0] + riding[1] + waiting[0] + waiting[1] + METRO_TRANSFER_TIME;
+  assert.ok(Math.abs(plan.seconds - expected) < 1e-8);
+
+  for (const line of doc.lines) {
+    line.trainCount = 2;
+    const lessFrequent = planFor(doc);
+    assert.deepEqual(lessFrequent.rides, plan.rides);
+    assert.ok(lessFrequent.seconds > plan.seconds, `线路 ${line.id} 减少列车应增加候车时间`);
+    line.trainCount = 4;
+  }
+});
+
+test('同一列车的中途停站计入乘车估时', () => {
+  const doc = corridor();
+  doc.nodes[1].y = 195; // 让中间站落在直达线路上，乘车距离不变。
+  doc.lines = [{ ...doc.lines[0], stationIds: [10, 7] }];
+  const planFor = () => simulate(doc).metroPlanner.plan(0, 2);
+  const express = planFor();
+  doc.lines[0].stationIds = [10, 99, 7];
+  const stopping = planFor();
+  assert.equal(stopping.rides.length, 1);
+  assert.ok(Math.abs(stopping.rides[0].distance - express.rides[0].distance) < 1e-8);
+  assert.ok(stopping.seconds >= express.seconds + METRO_DWELL - 1e-8);
+});
+
 test('换乘者在共享车站等待正确线路并完成往返，列车不超载', () => {
   const sim = simulate(corridor());
-  const rider = sim.people.find(p => p.mode === 'metro');
+  const [rider] = sim.people;
   const boardings = [];
   let firstTransferAt;
   let secondBoardingAt;
@@ -74,21 +114,24 @@ test('换乘者在共享车站等待正确线路并完成往返，列车不超�
   assert.equal(rider.state, 'done');
 });
 
-test('没有地铁时走可步行道路，既不能步行又不能换乘时拒绝应用', () => {
+test('地铁规划器默认仍返回直接步行估时，但步行不可达时返回空计划', () => {
   const doc = corridor();
   doc.lines = [];
   const sim = simulate(doc);
   const [home] = sim.net.homeColumns.flat();
   const [work] = sim.net.workColumns.flat();
-  assert.deepEqual(sim.metroPlanner.plan(home, work).rides, []);
+  const plan = sim.metroPlanner.plan(home, work);
+  assert.deepEqual(plan.rides, []);
+  const { points } = sim.net.walk.pathBetweenNodes(home, work);
+  assert.deepEqual(plan.accessPath, points);
+  const meters = points.slice(1).reduce((sum, point, i) => (
+    sum + Math.hypot(point.x - points[i].x, point.y - points[i].y) * M_PER_PX
+  ), 0);
+  assert.ok(Math.abs(plan.seconds - meters / WALK_SPEED) < 1e-8);
   assert.equal(sim.trains.length, 0);
-  const person = sim.people.find(p => p.mode === 'metro');
-  for (let i = 0; i < 1000; i++) sim.step(0.1);
-  assert.equal(person.state, 'walking_to_dest');
-  assert.equal(person.trainId, null);
 
   doc.roads = doc.roads.map(r => ({ ...r, walkable: false }));
-  assert.throws(() => buildEditedNetwork(doc), /步行|接驳|地铁/);
+  assert.equal(simulate(doc).metroPlanner.plan(home, work), null);
 });
 
 test('轨道几何相交但没有共享站时不会生成换乘', () => {
@@ -116,7 +159,10 @@ test('调整有序车站、列车与锚点可撤销，导航保留两次乘车�
   assert.deepEqual(sim.net.metro.lineById.get(8).stationIds, [99, 10]);
   assert.equal(sim.trains.length, 7);
   const layer = createPathLayer(sim);
-  const rider = sim.people.find(p => p.mode === 'metro');
+  const [rider] = sim.people;
+  assert.deepEqual(layer.build(rider), []);
+  while (rider.state === 'home' && sim.time < 20) sim.step(0.1);
+  assert.equal(rider.mode, 'metro');
   const paths = layer.build(rider).filter(leg => leg.kind === 'metro');
   assert.equal(paths.length, 2);
   assert.ok(paths.every(leg => leg.pts.length >= 2 && leg.meters > 0));

@@ -1,4 +1,7 @@
-import { M_PER_PX, MAX_SPEED } from './constants.js';
+import { M_PER_PX, MAX_SPEED, GREEN, ALL_RED, STOP_SIGN_WAIT } from './constants.js';
+
+const SIGNAL_RED = GREEN + 2 * ALL_RED;
+const EXPECTED_SIGNAL_WAIT = (SIGNAL_RED / (2 * (GREEN + ALL_RED))) * (SIGNAL_RED / 2);
 
 // 寻路只读路网；拥堵信息由当前仿真实例提供。
 export function createRouter(net, random = Math.random, carsOnEdge = () => []) {
@@ -42,7 +45,16 @@ function edgeCost(edge, mode, incoming) {
     const cong = Math.max(0, 1 - avg / edge.speed);
     cost = free * (1 + 2.5 * cong * cong) + 0.02 + random() * 0.02;
   }
-  if (incoming) cost += turnPenalty(incoming, edge);
+  if (incoming) {
+    cost += turnPenalty(incoming, edge);
+    if (mode === 'congestion') {
+      const node = nodes[edge.from];
+      if (node.signalized) cost += EXPECTED_SIGNAL_WAIT;
+      else if (!node.express) cost += STOP_SIGN_WAIT;
+      const conn = net.getConnector(incoming.id, edge.id);
+      cost += conn.len / Math.max(1, conn.vCap);
+    }
+  }
   return cost;
 }
 
@@ -74,7 +86,7 @@ function aStar(startEdges, dest, mode, startEdgeIsCurrent) {
         id = came.get(id);
       }
       list.reverse();
-      return list;
+      return { list, seconds: g.get(cur.id) };
     }
 
     for (const nxt of outgoing.get(e.to)) {
@@ -98,22 +110,24 @@ function aStar(startEdges, dest, mode, startEdgeIsCurrent) {
 function findRoute(origin, dest, mode) {
   if (origin === dest) return null;
   const starts = outgoing.get(origin) || [];
-  const list = aStar(starts, dest, mode, false);
-  if (!list) return null;
+  const result = aStar(starts, dest, mode, false);
+  if (!result) return null;
+  const { list, seconds } = result;
   const nodesPath = [origin, ...list.map(e => e.to)];
   let freeFlow = 0;
   for (const e of list) freeFlow += e.length / e.speed;
-  return { nodes: nodesPath, edges: list, freeFlow };
+  return { nodes: nodesPath, edges: list, freeFlow, seconds };
 }
 
 function findRouteFromEdge(startEdge, dest, mode) {
-  if (startEdge.to === dest) return { nodes: [dest], edges: [], freeFlow: 0 };
-  const list = aStar([startEdge], dest, mode, true);
-  if (!list) return null;
+  if (startEdge.to === dest) return { nodes: [dest], edges: [], freeFlow: 0, seconds: 0 };
+  const result = aStar([startEdge], dest, mode, true);
+  if (!result) return null;
+  const { list, seconds } = result;
   const nodesPath = list.map(e => e.to);
   let freeFlow = 0;
   for (let i = 1; i < list.length; i++) freeFlow += list[i].length / list[i].speed;
-  return { nodes: nodesPath, edges: list, freeFlow };
+  return { nodes: nodesPath, edges: list, freeFlow, seconds };
 }
 
   return { findRoute, findRouteFromEdge };

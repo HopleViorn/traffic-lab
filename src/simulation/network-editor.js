@@ -275,8 +275,9 @@ function validateDemand(net) {
       for (const [from, to] of [[home, work], [work, home]]) {
         const a = net.nodes[from].sourceId;
         const b = net.nodes[to].sourceId;
-        if (!router.findRoute(from, to, 'free')) fail(`通勤路口 ${a} → ${b} 没有可行的驾车路线。`, { nodeId: a });
-        if (!metro.plan(from, to)) fail(`通勤路口 ${a} → ${b} 缺少可步行的地铁接驳路线或直接步行路线。`, { nodeId: a });
+        if (!router.findRoute(from, to, 'free') && !metro.plan(from, to)) {
+          fail(`通勤路口 ${a} → ${b} 没有可行的驾车、地铁或步行路线。`, { nodeId: a });
+        }
       }
     }
   }
