@@ -253,6 +253,17 @@ function strokeSeg(x1, y1, x2, y2, width, color) {
   ctx.stroke();
 }
 
+// 同向相邻车道之间的分隔线相对道路中线的偏移（像素）：取两条车道中心的中点。
+// 直接读 laneCenters，标线永远和仿真真正用的车道对齐；单车道路段没有分隔线。
+function laneDividerOffsets(edge) {
+  const centers = edge.laneCenters;
+  if (!centers || centers.length < 2) return [];
+  const offsets = centers.map(c => c.offset).filter(Number.isFinite).sort((a, b) => a - b);
+  const mids = [];
+  for (let i = 0; i + 1 < offsets.length; i++) mids.push((offsets[i] + offsets[i + 1]) / 2);
+  return mids;
+}
+
 function drawRoads() {
   ctx.lineCap = 'butt';
   for (const e of edges) {
@@ -279,16 +290,18 @@ function drawRoads() {
     strokeSeg(x0, y0, x1, y1, 1.2, 'rgba(226,232,240,.3)');
     ctx.setLineDash([]);
 
-    // 主干路：每个方向两条车道，画内侧车道线
-    if (arterial) {
-      const off = width * 0.25;
+    // 多车道路段：每个方向在相邻车道中心的中点画一条车道分隔线
+    const dividers = laneDividerOffsets(e);
+    if (dividers.length) {
       ctx.setLineDash([5, 9]);
-      for (const sgn of [-1, 1]) {
-        strokeSeg(
-          x0 + rx * off * sgn, y0 + ry * off * sgn,
-          x1 + rx * off * sgn, y1 + ry * off * sgn,
-          1, 'rgba(226,232,240,.14)'
-        );
+      for (const off of dividers) {
+        for (const sgn of [-1, 1]) {
+          strokeSeg(
+            x0 + rx * off * sgn, y0 + ry * off * sgn,
+            x1 + rx * off * sgn, y1 + ry * off * sgn,
+            1, 'rgba(226,232,240,.14)'
+          );
+        }
       }
       ctx.setLineDash([]);
     }
@@ -573,6 +586,16 @@ function drawExpressway() {
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(a.x + ux * len, a.y + uy * len);
       ctx.stroke();
+
+      // 每个方向两条车道：分隔线落在两条车道中心的中点，和仿真用的车道一致
+      for (const off of laneDividerOffsets(s.e)) {
+        for (const sgn of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(a.x + nx * off * sgn, a.y + ny * off * sgn);
+          ctx.lineTo(a.x + ux * len + nx * off * sgn, a.y + uy * len + ny * off * sgn);
+          ctx.stroke();
+        }
+      }
       ctx.setLineDash([]);
       ctx.lineWidth = 1.4;
     }

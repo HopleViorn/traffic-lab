@@ -1,7 +1,7 @@
 import {
   COLS, ROWS, GRID_COUNT, SPACING, MARGIN, M_PER_PX,
   LOCAL_SPEED, ARTERIAL_SPEED, EXPRESS_SPEED, RAMP_SPEED, MAX_SPEED,
-  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R,
+  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, CAR_BODY_PX, CAR_BODY_W_PX,
   EXPRESS_NODES, EXPRESS_RAMPS, STATION_COLS, LINE_ROW, NUM_TRAINS, GREEN
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
@@ -9,6 +9,27 @@ import { createWalkNetwork } from './walk.js';
 import { clamp, lerp } from './utils.js';
 
 const gridId = (gx, gy) => gy * COLS + gx;
+const JUNCTION_MARGIN_PX = 0.25;
+
+// 每一条折线段上的朝向固定：把车身矩形沿该段平移，其扫掠区域恰好是一个矩形。
+function sweptBox(a, b, ux, uy) {
+  return {
+    x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, ux, uy,
+    length: (CAR_BODY_PX + Math.hypot(b.x - a.x, b.y - a.y)) / 2 + JUNCTION_MARGIN_PX,
+    width: CAR_BODY_W_PX / 2 + JUNCTION_MARGIN_PX
+  };
+}
+
+function sweptBoxesOverlap(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const cos = Math.abs(a.ux * b.ux + a.uy * b.uy);
+  const sin = Math.abs(a.ux * b.uy - a.uy * b.ux);
+  return Math.abs(dx * a.ux + dy * a.uy) <= a.length + b.length * cos + b.width * sin
+    && Math.abs(dy * a.ux - dx * a.uy) <= a.width + b.length * sin + b.width * cos
+    && Math.abs(dx * b.ux + dy * b.uy) <= b.length + a.length * cos + a.width * sin
+    && Math.abs(dy * b.ux - dx * b.uy) <= b.width + a.length * sin + a.width * cos;
+}
 
 export function createDefaultNetworkDefinition() {
   const nodes = [];
@@ -67,6 +88,8 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const outgoing = new Map(nodes.map(n => [n.id, []]));
   const incomingEdges = new Map(nodes.map(n => [n.id, []]));
   const connectors = new Map();
+  const connectorSweeps = new WeakMap();
+  const connectorConflicts = new WeakMap();
   const homeColumns = definition.homeColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const workColumns = definition.workColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const bounds = nodes.reduce((bounds, n) => ({
@@ -99,7 +122,7 @@ function addRoad(a, b, road) {
   const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
   const { id: roadId, roadClass, speed, walkable } = road;
   const spec = ROAD_SPEC[roadClass];
-  const { lanes = spec.lanes } = road;
+  const lanes = clamp(Math.round(road.lanes ?? spec.lanes) || 1, 1, spec.lanes);
 
   const props = {
     roadId,
@@ -121,6 +144,32 @@ function addRoad(a, b, road) {
   outgoing.get(b.id).push(e2);
   incomingEdges.get(b.id).push(e1);
   incomingEdges.get(a.id).push(e2);
+}
+
+/**
+ * 每个方向的车道中心相对道路中线的偏移（像素，右侧通行，正值朝右）。
+ * 内侧（lane 0）沿用原来的 spec.laneOff，保证单车道和既有路径不变；
+ * 外侧按整条路幅均分：路面半宽 half，单向 lanes 条，最外侧中心 = half - 车道宽/2。
+ * arterial：4.1 → 9.75，expressway：4.8 → 12.75，与 5px 车宽留出净距且不压出路缘。
+ */
+function laneOffsetsFor(spec, lanes) {
+  const count = Math.max(1, Math.round(lanes) || 1);
+  if (count === 1) return [spec.laneOff];
+  const half = spec.width / 2;
+  const laneWidth = spec.width / (2 * count);
+  const outer = half - laneWidth / 2;
+  const inner = Math.min(spec.laneOff, outer);
+  const offsets = [];
+  for (let i = 0; i < count; i++) {
+    offsets.push(inner + (outer - inner) * (i / (count - 1)));
+  }
+  return offsets;
+}
+
+function laneAt(edge, lane = 0) {
+  const lanes = edge.laneCenters;
+  const index = Math.max(0, Math.min(lanes.length - 1, lane | 0));
+  return { lane: lanes[index], index };
 }
 
 // 从路口中心沿着 (ux,uy) 走到路口铺装边缘的距离（像素）
@@ -178,11 +227,22 @@ function finalizeGeometry() {
     e.inDist = dA;
     e.outDist = dB;
     e.length = Math.max(8, e.lenPx - dA - dB) * M_PER_PX;
-    // 右侧通行：右法线 = (-uy, ux)
-    e.ax = A.x + e.ux * dA - e.uy * e.laneOff;
-    e.ay = A.y + e.uy * dA + e.ux * e.laneOff;
-    e.ex = B.x - e.ux * dB - e.uy * e.laneOff;
-    e.ey = B.y - e.uy * dB + e.ux * e.laneOff;
+    // 右侧通行：右法线 = (-uy, ux)。laneCenters[0] 就是原来的单车道，
+    // e.ax/e.ay/e.ex/e.ey/e.laneOff 继续指向它，老代码和路径无需改动。
+    const offsets = laneOffsetsFor(e.spec, e.lanes);
+    e.laneCenters = offsets.map((off) => ({
+      ax: A.x + e.ux * dA - e.uy * off,
+      ay: A.y + e.uy * dA + e.ux * off,
+      ex: B.x - e.ux * dB - e.uy * off,
+      ey: B.y - e.uy * dB + e.ux * off,
+      offset: off,   // 车道中心相对道路中线的横向偏移；内侧最小，向外递增
+      peers: [],
+      startPeers: []
+    }));
+    e.ax = e.laneCenters[0].ax;
+    e.ay = e.laneCenters[0].ay;
+    e.ex = e.laneCenters[0].ex;
+    e.ey = e.laneCenters[0].ey;
   }
 
   buildLanePeers();
@@ -190,33 +250,43 @@ function finalizeGeometry() {
 }
 
 /**
- * 同车道并线：两条有向路段并入同一个停止线、行驶方向一致、车道中心线重合时
- * （典型情况是高架匝道正好落在地面道路的车道正上方），它们在平面上就是同一条车道。
- * 仿真必须按一条车道排队、共用净距，否则两条路段各自排一辆车，画面上就是两台车叠在一起。
+ * 按车道建立并线关系：两条有向路段并入同一个停止线、行驶方向一致、
+ * 车道中心线重合时（典型情况是高架匝道正好落在地面道路的车道上），
+ * 它们在平面上就是同一条车道。仿真必须按一条车道排队、共用净距，
+ * 否则两条路段各自排一辆车，画面上就是两台车叠在一起。
  * shift = 本路段长度 − 对端长度，把对端路段的 s 换算成本路段的 s：
  * s_this = s_other + shift（两条车道的终点是同一个停止线）。
  * 只并“进同一条停止线”的合流侧：出路口后重新分岔的两条路段各自排队，
  * 若也强行并线会把路口出口堵死（出口排队 = 路口进不去 = 全网点堵）。
+ * 车道中心相距 5px 以上，0.6px 容差不会把相邻车道误判成并线。
  */
 function buildLanePeers() {
   for (const e of edges) {
-    e.peers = [];
-    e.startPeers = [];
+    for (const lane of e.laneCenters) {
+      lane.peers = [];
+      lane.startPeers = [];
+    }
   }
   for (let i = 0; i < edges.length; i++) {
     for (let j = i + 1; j < edges.length; j++) {
       const a = edges[i];
       const b = edges[j];
       if (a.ux * b.ux + a.uy * b.uy < 0.9995) continue;   // 不是同向
-      // 合流：终点（停止线）重合 —— 一条车道，排队和净距都要共用
-      if (Math.hypot(a.ex - b.ex, a.ey - b.ey) <= 0.6) {
-        a.peers.push({ edgeId: b.id, shift: a.length - b.length });
-        b.peers.push({ edgeId: a.id, shift: b.length - a.length });
-      }
-      // 分岔：起点（停止线）重合 —— 出路口后共用一小段，只用来避免同时放车
-      if (Math.hypot(a.ax - b.ax, a.ay - b.ay) <= 0.6) {
-        a.startPeers.push({ edgeId: b.id, shift: 0 });
-        b.startPeers.push({ edgeId: a.id, shift: 0 });
+      for (let la = 0; la < a.laneCenters.length; la++) {
+        const ca = a.laneCenters[la];
+        for (let lb = 0; lb < b.laneCenters.length; lb++) {
+          const cb = b.laneCenters[lb];
+          // 合流：终点（停止线）重合 —— 一条车道，排队和净距都要共用
+          if (Math.hypot(ca.ex - cb.ex, ca.ey - cb.ey) <= 0.6) {
+            ca.peers.push({ edgeId: b.id, lane: lb, shift: a.length - b.length });
+            cb.peers.push({ edgeId: a.id, lane: la, shift: b.length - a.length });
+          }
+          // 分岔：起点（停止线）重合 —— 出路口后共用一小段，只用来避免同时放车
+          if (Math.hypot(ca.ax - cb.ax, ca.ay - cb.ay) <= 0.6) {
+            ca.startPeers.push({ edgeId: b.id, lane: lb, shift: 0 });
+            cb.startPeers.push({ edgeId: a.id, lane: la, shift: 0 });
+          }
+        }
       }
     }
   }
@@ -264,11 +334,12 @@ function nearestStation(nodeIndex) {
   return best;
 }
 
-function lanePointAt(edge, sMeters) {
+function lanePointAt(edge, sMeters, lane = 0) {
+  const { lane: c } = laneAt(edge, lane);
   const px = sMeters / M_PER_PX;
   return {
-    x: edge.ax + edge.ux * px,
-    y: edge.ay + edge.uy * px,
+    x: c.ax + edge.ux * px,
+    y: c.ay + edge.uy * px,
     angle: Math.atan2(edge.uy, edge.ux)
   };
 }
@@ -282,13 +353,15 @@ function bezier3(p0, c1, c2, p1, t) {
 }
 
 /**
- * 生成 fromEdge 出口停止线 → toEdge 入口停止线的连接线。
+ * 生成 fromEdge 出口车道 → toEdge 入口车道的连接线。
  * 两端分别落在两条车道的中心线上、切线分别与两条路段平行，
  * 因此车身的位置和朝向在两端都是连续的；直行时就是一条直线。
  */
-function makeConnector(fromEdge, toEdge) {
-  const p0 = { x: fromEdge.ex, y: fromEdge.ey };
-  const p1 = { x: toEdge.ax, y: toEdge.ay };
+function makeConnector(fromEdge, toEdge, fromLane, toLane) {
+  const from = laneAt(fromEdge, fromLane).lane;
+  const to = laneAt(toEdge, toLane).lane;
+  const p0 = { x: from.ex, y: from.ey };
+  const p1 = { x: to.ax, y: to.ay };
   const crs = fromEdge.ux * toEdge.uy - fromEdge.uy * toEdge.ux;
   const dot = fromEdge.ux * toEdge.ux + fromEdge.uy * toEdge.uy;
   const chord = Math.hypot(p1.x - p0.x, p1.y - p0.y);
@@ -343,6 +416,8 @@ function makeConnector(fromEdge, toEdge) {
   return {
     fromId: fromEdge.id,
     toId: toEdge.id,
+    fromLane: laneAt(fromEdge, fromLane).index,
+    toLane: laneAt(toEdge, toLane).index,
     pts,
     cum,
     totalPx,
@@ -351,11 +426,13 @@ function makeConnector(fromEdge, toEdge) {
   };
 }
 
-function getConnector(fromEdgeId, toEdgeId) {
-  const k = fromEdgeId + '>' + toEdgeId;
+function getConnector(fromEdgeId, toEdgeId, fromLane = 0, toLane = 0) {
+  const fl = laneAt(edges[fromEdgeId], fromLane).index;
+  const tl = laneAt(edges[toEdgeId], toLane).index;
+  const k = fromEdgeId + '>' + toEdgeId + ':' + fl + ':' + tl;
   let c = connectors.get(k);
   if (!c) {
-    c = makeConnector(edges[fromEdgeId], edges[toEdgeId]);
+    c = makeConnector(edges[fromEdgeId], edges[toEdgeId], fl, tl);
     connectors.set(k, c);
   }
   return c;
@@ -381,10 +458,46 @@ function connPoint(conn, dMeters) {
   };
 }
 
+// 覆盖车头刚进路口到车尾完全驶离，包括两端仍在直线车道上的车身中心。
+function connectorSweep(conn) {
+  let sweep = connectorSweeps.get(conn);
+  if (sweep) return sweep;
+
+  const from = edges[conn.fromId];
+  const to = edges[conn.toId];
+  const halfBody = CAR_BODY_PX * M_PER_PX / 2;
+  const first = conn.pts[0];
+  const last = conn.pts.at(-1);
+  sweep = [sweptBox(lanePointAt(from, from.length - halfBody, conn.fromLane), first, from.ux, from.uy)];
+  for (let i = 1; i < conn.pts.length; i++) {
+    const a = conn.pts[i - 1];
+    const b = conn.pts[i];
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    sweep.push(sweptBox(a, b, Math.cos(angle), Math.sin(angle)));
+  }
+  sweep.push(sweptBox(last, lanePointAt(to, halfBody, conn.toLane), to.ux, to.uy));
+  connectorSweeps.set(conn, sweep);
+  return sweep;
+}
+
+function connectorsConflict(a, b) {
+  if (a === b) return true;
+  if (edges[a.fromId].to !== edges[b.fromId].to) return false;
+  let pairs = connectorConflicts.get(a);
+  if (pairs?.has(b)) return pairs.get(b);
+  const reverse = connectorConflicts.get(b);
+  if (reverse?.has(a)) return reverse.get(a);
+
+  const conflict = connectorSweep(a).some(boxA => connectorSweep(b).some(boxB => sweptBoxesOverlap(boxA, boxB)));
+  if (!pairs) connectorConflicts.set(a, pairs = new WeakMap());
+  pairs.set(b, conflict);
+  return conflict;
+}
+
   return {
     nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro, walk,
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     nodeId, key, pointOf, stationPoint, nearestStation,
-    lanePointAt, getConnector, connPoint
+    lanePointAt, getConnector, connPoint, connectorsConflict
   };
 }
