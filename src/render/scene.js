@@ -1,5 +1,5 @@
 import {
-  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, METRO_CAPACITY,
+  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, METRO_CAPACITY,
   CAR_BODY_W_PX, M_PER_PX
 } from '../simulation/constants.js';
 import { clamp, lerp } from '../simulation/utils.js';
@@ -295,104 +295,332 @@ function drawRoads() {
   }
 }
 
+// 高架与匝道统一分层绘制：投影 → 桥面描边 → 路面 → 护栏/车道线 → 桥墩。
+// 节点处不画圆盘：各路臂按方向角排好，相邻路臂之间用圆角过渡，节点处的半宽统一成
+// 最宽那条，窄匝道汇入时宽度连续渐变；尽头没有接续时收成半圆端头。
 function drawExpressway() {
-  ctx.lineCap = 'round';
+  const elevated = edges.filter(e =>
+    (e.roadClass === 'expressway' || e.roadClass === 'ramp') && e.from < e.to);
+  if (!elevated.length) return;
 
-  for (const e of edges) {
-    if (e.roadClass !== 'expressway' && e.roadClass !== 'ramp') continue;
-    if (e.from > e.to) continue;
-
+  const segments = elevated.map(e => {
     const a = nodes[e.from];
     const b = nodes[e.to];
-    const express = e.roadClass === 'expressway';
-    const width = express ? 34 : 16;
-    const ang = Math.atan2(b.y - a.y, b.x - a.x);
-    const nx = -Math.sin(ang);
-    const ny = Math.cos(ang);
+    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { e, a, b, len, width: e.spec.width, ux: (b.x - a.x) / len, uy: (b.y - a.y) / len };
+  });
 
-    // 高架投影
-    ctx.strokeStyle = 'rgba(0,0,0,.32)';
-    ctx.lineWidth = width + 8;
-    ctx.beginPath();
-    ctx.moveTo(a.x + 4, a.y + 4);
-    ctx.lineTo(b.x + 4, b.y + 4);
-    ctx.stroke();
+  // 每个节点的路臂：方向从节点指向路段内部；节点处半宽统一成最宽那条，向外渐变回各自宽度
+  const byNode = new Map();
+  for (const s of segments) {
+    for (const [node, sign] of [[s.a, 1], [s.b, -1]]) {
+      if (!byNode.has(node)) byNode.set(node, []);
+      byNode.get(node).push({
+        s, node,
+        ux: s.ux * sign, uy: s.uy * sign,
+        nx: -s.uy * sign, ny: s.ux * sign,
+        angle: Math.atan2(s.uy * sign, s.ux * sign),
+        h: s.width / 2
+      });
+    }
+  }
+  const junctions = [...byNode.values()].map(arms => {
+    const lead = arms.reduce((best, arm) => (arm.h > best.h ? arm : best), arms[0]);
+    const H = lead.h;
+    arms.sort((p, q) => p.angle - q.angle);
+    for (const arm of arms) {
+      arm.H = H;
+      arm.d = clamp(2.4 * H, 10, 0.45 * arm.s.len);   // 接线区长度：宽度渐变 + 圆角
+      if (arm.node === arm.s.a) {
+        arm.s.d0 = arm.d;
+        arm.s.H0 = H;
+      } else {
+        arm.s.d1 = arm.d;
+        arm.s.H1 = H;
+      }
+    }
+    return { arms, H, lead, fillet: clamp(1.5 * H, 12, 30) };
+  });
 
-    // 桥面
-    ctx.strokeStyle = '#151d2a';
-    ctx.lineWidth = width + 4;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+  const crossPoint = (p1, p2, p3, p4) => {
+    const d1x = p2.x - p1.x, d1y = p2.y - p1.y;
+    const d2x = p4.x - p3.x, d2y = p4.y - p3.y;
+    const den = d1x * d2y - d1y * d2x;
+    if (Math.abs(den) < 1e-6) return null;
+    const t = ((p3.x - p1.x) * d2y - (p3.y - p1.y) * d2x) / den;
+    return { x: p1.x + d1x * t, y: p1.y + d1y * t };
+  };
 
-    ctx.strokeStyle = express ? '#465a74' : '#34475e';
-    ctx.lineWidth = width;
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+  // 同一路径内的子路径绕向统一，重叠处按并集填充，半透明投影不会叠黑
+  const addPolygon = (path, pts) => {
+    const area = pts.reduce((sum, p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      return sum + p.x * q.y - q.x * p.y;
+    }, 0);
+    const ordered = area < 0 ? [...pts].reverse() : pts;
+    path.moveTo(ordered[0].x, ordered[0].y);
+    for (let i = 1; i < ordered.length; i++) path.lineTo(ordered[i].x, ordered[i].y);
+    path.closePath();
+  };
 
-    // 护栏
-    ctx.strokeStyle = express ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)';
-    ctx.lineWidth = 1.4;
-    for (const sgn of [-1, 1]) {
-      const off = sgn * (width / 2 - 2);
-      ctx.beginPath();
-      ctx.moveTo(a.x + nx * off, a.y + ny * off);
-      ctx.lineTo(b.x + nx * off, b.y + ny * off);
-      ctx.stroke();
+  // 节点接线：相邻两条路臂之间的缝隙各填一个楔形（顶点是节点中心），边线交点处倒圆角；
+  // 只有一条路臂时收成半圆端头。夹角太小的缝隙用两条边线的交点做硬拐角，
+  // 圆角会把曲线压成自相交的缺口。
+  // rimOut 收集缝隙外缘折线，给护栏用。
+  const traceJunction = (junction, grow, dx, dy, fillPath, rimOut) => {
+    const g = grow / 2;
+    const node = junction.arms[0].node;
+    const apex = { x: node.x + dx, y: node.y + dy };
+    const arms = junction.arms.map(arm => {
+      const at = (t, off) => ({
+        x: arm.node.x + arm.ux * t + arm.nx * off + dx,
+        y: arm.node.y + arm.uy * t + arm.ny * off + dy
+      });
+      return {
+        angle: arm.angle,
+        rootCCW: at(0, junction.H + g), rootCW: at(0, -(junction.H + g)),
+        exitCCW: at(arm.d, arm.h + g), exitCW: at(arm.d, -(arm.h + g))
+      };
+    });
+
+    if (arms.length === 1) {
+      const a1 = Math.atan2(junction.arms[0].ny, junction.arms[0].nx);
+      const r = junction.H + g;
+      const arc = [];
+      for (let i = 0; i <= 24; i++) {
+        const a = a1 + Math.PI * i / 24;
+        arc.push({ x: apex.x + Math.cos(a) * r, y: apex.y + Math.sin(a) * r });
+      }
+      const pts = [arms[0].exitCCW, ...arc, arms[0].exitCW];
+      addPolygon(fillPath, [apex, ...pts]);
+      if (rimOut) rimOut.push(pts);
+      return;
     }
 
-    // 车道线
+    for (let i = 0; i < arms.length; i++) {
+      const cur = arms[i];
+      const next = arms[(i + 1) % arms.length];
+      let span = next.angle - cur.angle;
+      if (span <= 0) span += Math.PI * 2;
+
+      const pts = [cur.exitCCW];
+      const v = crossPoint(cur.rootCCW, cur.exitCCW, next.rootCW, next.exitCW);
+      if (v) {
+        const d1 = Math.hypot(cur.exitCCW.x - v.x, cur.exitCCW.y - v.y);
+        const d2 = Math.hypot(next.exitCW.x - v.x, next.exitCW.y - v.y);
+        if (span >= 0.7) {
+          const cos = d1 && d2
+            ? ((cur.exitCCW.x - v.x) * (next.exitCW.x - v.x) + (cur.exitCCW.y - v.y) * (next.exitCW.y - v.y)) / (d1 * d2)
+            : 1;
+          const phi = Math.acos(clamp(cos, -1, 1));
+          const tanHalf = Math.tan(phi / 2);
+          const reach = Math.min(junction.fillet / tanHalf, 0.8 * Math.min(d1, d2));
+          if (reach > 0.5) {
+            const r = reach * tanHalf;
+            const t1 = { x: v.x + (cur.exitCCW.x - v.x) / d1 * reach, y: v.y + (cur.exitCCW.y - v.y) / d1 * reach };
+            const t2 = { x: v.x + (next.exitCW.x - v.x) / d2 * reach, y: v.y + (next.exitCW.y - v.y) / d2 * reach };
+            const bx = (cur.exitCCW.x - v.x) / d1 + (next.exitCW.x - v.x) / d2;
+            const by = (cur.exitCCW.y - v.y) / d1 + (next.exitCW.y - v.y) / d2;
+            const bl = Math.hypot(bx, by) || 1;
+            const dist = r / Math.sin(phi / 2);
+            const cx = v.x + bx / bl * dist;
+            const cy = v.y + by / bl * dist;
+            const a1 = Math.atan2(t1.y - cy, t1.x - cx);
+            let sweep = Math.atan2(t2.y - cy, t2.x - cx) - a1;
+            while (sweep > Math.PI) sweep -= Math.PI * 2;
+            while (sweep < -Math.PI) sweep += Math.PI * 2;
+            const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 0.2));
+            pts.push(t1);
+            for (let k = 0; k <= steps; k++) {
+              const a = a1 + sweep * k / steps;
+              pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+            }
+            pts.push(t2);
+          }
+        }
+      }
+      pts.push(next.exitCW);
+      addPolygon(fillPath, [apex, ...pts]);
+      if (rimOut) rimOut.push(pts);
+    }
+  };
+
+  // 整条高架（含匝道）用同一种铺装色：汇入处才不会有深浅两块的接缝，
+  // 匝道靠宽度和护栏样式区分。
+  const deckFill = ROAD_SPEC.expressway.fill;
+  const deckCasing = ROAD_SPEC.expressway.casing;
+
+  const paintLayer = (color, grow, dx, dy) => {
+    const g = grow / 2;
+    const path = new Path2D();
+    for (const s of segments) {
+      const nx = -s.uy, ny = s.ux;
+      const at = (t, off) => ({ x: s.a.x + s.ux * t + nx * off + dx, y: s.a.y + s.uy * t + ny * off + dy });
+      const h = s.width / 2 + g;
+      addPolygon(path, [
+        at(0, s.H0 + g), at(s.d0, h), at(s.len - s.d1, h), at(s.len, s.H1 + g),
+        at(s.len, -(s.H1 + g)), at(s.len - s.d1, -h), at(s.d0, -h), at(0, -(s.H0 + g))
+      ]);
+    }
+    for (const j of junctions) traceJunction(j, grow, dx, dy, path, null);
+    ctx.fillStyle = color;
+    ctx.fill(path);
+  };
+
+  paintLayer('rgba(0,0,0,.32)', 8, 4, 4);
+  paintLayer(deckCasing, 4, 0, 0);
+  paintLayer(deckFill, 0, 0, 0);
+
+  // 护栏线沿边偏移 off 后，被其他路段桥面占用的 t 区间（平行相接不算，护栏自然连续）
+  const blocked = (s, off) => {
+    const nx = -s.uy, ny = s.ux;
+    const cuts = [];
+    for (const o of segments) {
+      if (o === s) continue;
+      const along = s.ux * o.ux + s.uy * o.uy;
+      const across = s.ux * o.uy - s.uy * o.ux;
+      if (Math.abs(across) < 0.15) continue;
+      const h = o.width / 2 + 1;
+      // 垂直于 o 桥面的距离落在 ±h 内
+      const lateral = (s.a.x - o.a.x) * o.uy - (s.a.y - o.a.y) * o.ux
+        + off * (nx * o.uy - ny * o.ux);
+      let start = Math.min((-h - lateral) / across, (h - lateral) / across);
+      let end = Math.max((-h - lateral) / across, (h - lateral) / across);
+      // 同时要落在 o 的桥面长度范围内
+      const base = (s.a.x - o.a.x) * o.ux + (s.a.y - o.a.y) * o.uy
+        + off * (nx * o.ux + ny * o.uy);
+      if (Math.abs(along) < 1e-6) {
+        if (base < -h || base > o.len + h) continue;
+      } else {
+        const reach0 = Math.min((-h - base) / along, (o.len + h - base) / along);
+        const reach1 = Math.max((-h - base) / along, (o.len + h - base) / along);
+        start = Math.max(start, reach0);
+        end = Math.min(end, reach1);
+      }
+      if (end > start) cuts.push([start, end]);
+    }
+    return cuts.sort((p, q) => p[0] - q[0]);
+  };
+
+  // 护栏：路臂上只画接线区以外的部分，接线处的圆角外缘由节点轮廓承担。
+  // 外缘内缩到和路臂护栏相同的 2px，两段护栏才能接上；
+  // 落在别的桥面里的部分不画，否则窄夹角处会留下悬空的弧钩。
+  const inDeck = (x, y) => segments.some(s => {
+    const px = x - s.a.x;
+    const py = y - s.a.y;
+    const along = px * s.ux + py * s.uy;
+    return Math.abs(px * s.uy - py * s.ux) < s.width / 2 - 3 && along > 0.5 && along < s.len - 0.5;
+  });
+  ctx.lineCap = 'butt';
+  ctx.lineWidth = 1.4;
+  for (const j of junctions) {
+    const rims = [];
+    traceJunction(j, -4, 0, 0, new Path2D(), rims);
+    ctx.strokeStyle = j.lead.s.e.roadClass === 'expressway' ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)';
+    for (const pts of rims) {
+      let run = [];
+      const flush = () => {
+        if (run.length > 1) {
+          ctx.beginPath();
+          ctx.moveTo(run[0].x, run[0].y);
+          for (let i = 1; i < run.length; i++) ctx.lineTo(run[i].x, run[i].y);
+          ctx.stroke();
+        }
+        run = [];
+      };
+      for (const p of pts) {
+        if (inDeck(p.x, p.y)) flush();
+        else run.push(p);
+      }
+      flush();
+    }
+  }
+
+  for (const s of segments) {
+    const { a, ux, uy, width, len } = s;
+    const nx = -uy, ny = ux;
+    const express = s.e.roadClass === 'expressway';
+
+    ctx.strokeStyle = express ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)';
+    for (const sgn of [-1, 1]) {
+      const off = sgn * (width / 2 - 2);
+      const limit = len - s.d1;
+      let from = s.d0;
+      const flush = (to) => {
+        if (to - from > 0.5) {
+          ctx.beginPath();
+          ctx.moveTo(a.x + ux * from + nx * off, a.y + uy * from + ny * off);
+          ctx.lineTo(a.x + ux * to + nx * off, a.y + uy * to + ny * off);
+          ctx.stroke();
+        }
+      };
+      for (const [lo, hi] of blocked(s, off)) {
+        const start = Math.max(s.d0, lo);
+        const end = Math.min(limit, hi);
+        if (end <= from) continue;
+        flush(start);
+        from = Math.max(from, end);
+      }
+      flush(limit);
+    }
+
+    // 主线车道线贯穿整条边，在节点处与下一段自然接续
     if (express) {
       ctx.strokeStyle = 'rgba(226,232,240,.5)';
       ctx.lineWidth = 1;
       ctx.setLineDash([10, 10]);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(a.x + ux * len, a.y + uy * len);
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.lineWidth = 1.4;
     }
   }
 
-  // 高架桥墩
-  for (const e of edges) {
-    if (e.roadClass !== 'expressway' || e.from > e.to) continue;
-    const a = nodes[e.from];
-    const b = nodes[e.to];
-    for (const t of [0.33, 0.66]) {
-      const x = a.x + (b.x - a.x) * t;
-      const y = a.y + (b.y - a.y) * t;
-      ctx.fillStyle = '#0e1624';
-      ctx.fillRect(x - 2, y + 19, 4, 11);
-      ctx.fillStyle = 'rgba(148,163,184,.18)';
-      ctx.fillRect(x - 2, y + 19, 1, 11);
-    }
-  }
-
-  // 互通节点
-  const interchanges = nodes.filter(n => n.express);
-  for (const n of interchanges) {
-    ctx.fillStyle = '#111a28';
-    ctx.strokeStyle = '#5b708c';
-    ctx.lineWidth = 2;
+  // 桥墩：从桥面背光一侧（与投影同向）伸出来，随道路方向旋转，避开两端接线区
+  const quad = (cx, cy, ux, uy, nx, ny, u0, u1, n0, n1) => {
     ctx.beginPath();
-    ctx.arc(n.x, n.y, 16, 0, Math.PI * 2);
+    ctx.moveTo(cx + ux * u0 + nx * n0, cy + uy * u0 + ny * n0);
+    ctx.lineTo(cx + ux * u1 + nx * n0, cy + uy * u1 + ny * n0);
+    ctx.lineTo(cx + ux * u1 + nx * n1, cy + uy * u1 + ny * n1);
+    ctx.lineTo(cx + ux * u0 + nx * n1, cy + uy * u0 + ny * n1);
+    ctx.closePath();
     ctx.fill();
-    ctx.stroke();
+  };
+  for (const s of segments) {
+    if (s.e.roadClass !== 'expressway') continue;
+    const { a, ux, uy, width, len } = s;
+    const side = ux - uy >= 0 ? 1 : -1;        // 取朝向投影方向 (+1,+1) 的那一侧法线
+    const nx = -uy * side, ny = ux * side;
+    const near = width / 2 + 2;
+    const far = near + 11;
+    const clear = width / 2 + 8;
+    for (const t of [0.33, 0.66]) {
+      const d = len * t;
+      if (d < s.d0 + clear || d > len - s.d1 - clear) continue;
+      const cx = a.x + ux * d;
+      const cy = a.y + uy * d;
+      ctx.fillStyle = '#0e1624';
+      quad(cx, cy, ux, uy, nx, ny, -2, 2, near, far);
+      ctx.fillStyle = 'rgba(148,163,184,.18)';
+      quad(cx, cy, ux, uy, nx, ny, -2, -1, near, far);
+    }
   }
 
-  // 快速路标识
-  const top = interchanges.sort((a, b) => a.x - b.x)[Math.floor(interchanges.length / 2)];
+  // 快速路标识：压在中间那个互通的主线桥面上
+  const interchanges = nodes.filter(n => n.express);
+  const top = [...interchanges].sort((p, q) => p.x - q.x)[Math.floor(interchanges.length / 2)];
   if (!top) return;
+  ctx.save();
+  ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(226,232,240,.72)';
   ctx.font = '7px ui-monospace, monospace';
-  ctx.fillText('EXPWY', top.x - 16, top.y + 2);
+  ctx.fillText('EXPWY', top.x, top.y - 1);
   ctx.fillStyle = 'rgba(226,232,240,.55)';
   ctx.font = '7px system-ui, sans-serif';
-  ctx.fillText('快速路', top.x - 10, top.y + 12);
+  ctx.fillText('快速路', top.x, top.y + 7);
+  ctx.restore();
 }
 
 function drawMetro() {
@@ -458,21 +686,8 @@ function roadArms(n) {
 // 铺装比路面多盖 CURB_PAD（路缘线宽），这样路面描边不会在路口里切出一个黑框。
 function drawIntersections() {
   for (const n of nodes) {
-    if (n.express) {
-      // 快速路互通：环形铺装
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, PLAZA_R, 0, Math.PI * 2);
-      ctx.fillStyle = ROAD_SPEC.expressway.fill;
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(186,230,253,.35)';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, PLAZA_R - 4, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(226,232,240,.12)';
-      ctx.stroke();
-      continue;
-    }
+    // 高架互通的铺装和外缘由 drawExpressway 统一分层绘制
+    if (n.express) continue;
 
     const fill = n.fill || ROAD_SPEC.local.fill;
     if (n.oblique) {
