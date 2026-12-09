@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { METRO_CAPACITY, METRO_DWELL, METRO_SPEED, M_PER_PX, WALK_SPEED } from '../src/simulation/constants.js';
+import { DAY_LENGTH, METRO_CAPACITY, METRO_DWELL, METRO_SPEED, M_PER_PX, WALK_SPEED } from '../src/simulation/constants.js';
 import { METRO_TRANSFER_TIME, STATION_OFFSET } from '../src/simulation/metro.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
 import { createSimulation } from '../src/simulation/simulation.js';
@@ -92,7 +92,7 @@ test('换乘者在共享车站等待正确线路并完成往返，列车不超�
   const boardings = [];
   let firstTransferAt;
   let secondBoardingAt;
-  for (let i = 0; i < 5990; i++) {
+  for (let i = 0; i < (DAY_LENGTH - 1) / 0.1 && rider.state !== 'done'; i++) {
     sim.step(0.1);
     if (rider.state === 'waiting' && rider.originStation === 99 && rider.leg === 'morning') {
       firstTransferAt ??= rider.waitStart;

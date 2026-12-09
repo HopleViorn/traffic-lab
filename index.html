@@ -20,7 +20,7 @@
         </div>
       </div>
       <div class="stats">
-        <div class="stat"><b id="statPopulation">100</b><small>人口</small></div>
+        <div class="stat"><b id="statPopulation">—</b><small>人口</small></div>
         <div class="stat"><b id="statClock">06:00</b><small>时间</small></div>
         <div class="stat"><b id="statCars">0</b><small>驾车在途</small></div>
         <div class="stat"><b id="statMetro">0</b><small>地铁在车</small></div>
@@ -57,8 +57,8 @@
           <div class="field">
             <label>路径显示</label>
             <div class="segmented" id="pathSeg" role="group" aria-label="路径显示">
-              <button class="seg-btn active" data-path="all">全部</button>
-              <button class="seg-btn" data-path="selected">选中</button>
+              <button class="seg-btn" data-path="all">全部</button>
+              <button class="seg-btn active" data-path="selected">选中</button>
               <button class="seg-btn" data-path="off">关闭</button>
             </div>
           </div>
@@ -107,7 +107,7 @@
           </div>
 
           <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
-          <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">0/100</span> · <span id="statEvening">0/100</span></b></div>
+          <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">—</span> · <span id="statEvening">—</span></b></div>
 
           <p class="hint">滚轮 / 双指缩放，拖动平移，双击放大；点车辆或行人看个体。快捷键：空格暂停，<kbd>N</kbd> 换人，<kbd>F</kbd> 跟随，<kbd>P</kbd> 切路径，<kbd>0</kbd> 回到全图。</p>
         </div>
@@ -184,6 +184,7 @@
           <label>道路等级
             <select id="roadClass">
               <option value="local">支路</option>
+              <option value="collector">次干路</option>
               <option value="arterial">主干路</option>
               <option value="expressway">快速路</option>
               <option value="ramp">匝道</option>
@@ -289,6 +290,7 @@
       <span><i style="background:#465a74"></i>快速路</span>
       <span><i style="background:#34475e"></i>匝道</span>
       <span><i style="background:#3a4c63"></i>主干路</span>
+      <span><i style="background:#324155"></i>次干路</span>
       <span><i style="background:#2b3748"></i>支路</span>
       <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
     </div>

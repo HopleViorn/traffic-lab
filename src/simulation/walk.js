@@ -1,5 +1,5 @@
 import {
-  CROSSWALK_W, CURB_PAD, M_PER_PX, ROAD_SPEC, WALK_SPEED
+  CROSSWALK_W, CURB_PAD, M_PER_PX, ROAD_SPEC, WALK_SPEED, isGroundRoadClass
 } from './constants.js';
 
 const EPS = 1e-6;
@@ -7,7 +7,8 @@ const PARALLEL_EPS = 1e-4;
 // 人行道中线相对路缘再外扩一点，让行人站在车行道外侧
 const WALK_INSET = 1.6;
 
-export const isGroundArm = (roadClass) => roadClass === 'local' || roadClass === 'arterial';
+// 兼容旧导出：地面等级判断的真源在 constants.js 的 isGroundRoadClass。
+export const isGroundArm = (roadClass) => isGroundRoadClass(roadClass);
 
 // 出口编号 A…Z、AA、AB…，任意路臂数都不重名。
 function exitLabel(index) {
@@ -273,7 +274,7 @@ export function groundArmsFromRoads(nodes, roads, nodeId) {
   const byId = nodes instanceof Map ? nodes : new Map(nodes.map(n => [n.id, n]));
   const arms = [];
   for (const road of roads) {
-    if (!isGroundArm(road.roadClass)) continue;
+    if (!isGroundRoadClass(road.roadClass)) continue;
     if (road.from !== nodeId && road.to !== nodeId) continue;
     const other = byId.get(road.from === nodeId ? road.to : road.from);
     if (!other) continue;
@@ -298,7 +299,7 @@ export function buildArmRects(nodes, roads) {
   const byId = nodes instanceof Map ? nodes : new Map(nodes.map(n => [n.id, n]));
   const rects = [];
   for (const road of roads) {
-    if (!isGroundArm(road.roadClass)) continue;
+    if (!isGroundRoadClass(road.roadClass)) continue;
     const a = byId.get(road.from);
     const b = byId.get(road.to);
     if (!a || !b) continue;
@@ -402,7 +403,7 @@ export function createWalkNetwork(net) {
   for (const node of nodes) {
     if (node.express) continue;
     for (const e of outgoing.get(node.id) || []) {
-      if (!isGroundArm(e.roadClass)) continue;
+      if (!isGroundRoadClass(e.roadClass)) continue;
       armRects.push({
         center: node,
         ux: e.ux, uy: e.uy,
@@ -444,7 +445,7 @@ export function createWalkNetwork(net) {
   for (const node of nodes) {
     if (node.express) continue;
     const arms = (outgoing.get(node.id) || [])
-      .filter(e => isGroundArm(e.roadClass))
+      .filter(e => isGroundRoadClass(e.roadClass))
       .map(e => ({
         edgeId: e.id,
         roadId: e.roadId,
@@ -514,7 +515,7 @@ export function createWalkNetwork(net) {
 
   // ---------- 道路两侧的纵向人行道（显式双向弧） ----------
   for (const e of edges) {
-    if (!isGroundArm(e.roadClass) || !e.walkable) continue;
+    if (!isGroundRoadClass(e.roadClass) || !e.walkable) continue;
     const r = edgeMap.get(net.key(e.to, e.from));
     if (!r || e.id > r.id) continue;
     const aL = ports.get(portKey(e.id, 'L'));

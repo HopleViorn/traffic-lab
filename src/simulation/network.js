@@ -1,14 +1,12 @@
 import {
-  COLS, ROWS, GRID_COUNT, SPACING, MARGIN, M_PER_PX,
-  LOCAL_SPEED, ARTERIAL_SPEED, EXPRESS_SPEED, RAMP_SPEED, MAX_SPEED,
-  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, CAR_BODY_PX, CAR_BODY_W_PX,
-  EXPRESS_NODES, EXPRESS_RAMPS, STATION_COLS, LINE_ROW, NUM_TRAINS, GREEN
+  MARGIN, M_PER_PX, LOCAL_SPEED, COLLECTOR_SPEED, ARTERIAL_SPEED, EXPRESS_SPEED, RAMP_SPEED, MAX_SPEED,
+  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, CAR_BODY_PX, CAR_BODY_W_PX, GREEN, isGroundRoadClass
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
 import { createWalkNetwork } from './walk.js';
 import { clamp, lerp } from './utils.js';
 
-const gridId = (gx, gy) => gy * COLS + gx;
+const gridKey = (gx, gy) => `${gx},${gy}`;
 const JUNCTION_MARGIN_PX = 0.25;
 
 // 每一条折线段上的朝向固定：把车身矩形沿该段平移，其扫掠区域恰好是一个矩形。
@@ -34,47 +32,96 @@ function sweptBoxesOverlap(a, b) {
 export function createDefaultNetworkDefinition() {
   const nodes = [];
   const roads = [];
-  const stations = STATION_COLS.map((c, id) => ({ id, nodeId: gridId(c, LINE_ROW), name: `S${id}` }));
-  const lines = [{ id: 0, name: 'M1', color: '#38bdf8', stationIds: stations.map(s => s.id), trainCount: NUM_TRAINS }];
-  const demandColumns = (columns) => columns.map(gx => [1, 2, 3, 4].map(gy => gridId(gx, gy)));
-  const homeColumns = demandColumns([0, 1]);
-  const workColumns = demandColumns([3, 4]);
-
-  for (let gy = 0; gy < ROWS; gy++) {
-    for (let gx = 0; gx < COLS; gx++) {
-      const id = gridId(gx, gy);
-      nodes.push({
-        id, gx, gy, x: MARGIN + gx * SPACING, y: MARGIN + gy * SPACING,
-        express: false,
-        signalized: [0, 3, 5].includes(gy) || [0, 2, 4].includes(gx),
-        signalOffset: (gx * 1.7 + gy * 2.3) % GREEN
-      });
+  const ground = new Map();
+  const elevated = new Map();
+  const byClass = { arterial: ARTERIAL_SPEED, collector: COLLECTOR_SPEED, local: LOCAL_SPEED,
+    expressway: EXPRESS_SPEED, ramp: RAMP_SPEED };
+  const nodeAt = ([x, y], express = false) => {
+    const layer = express ? elevated : ground;
+    const key = gridKey(x, y);
+    if (!layer.has(key)) {
+      layer.set(key, nodes.length);
+      nodes.push({ id: nodes.length, x, y, express, signalized: false, signalOffset: (x / 55 + y / 67) % GREEN });
     }
-  }
-  for (const [i, point] of EXPRESS_NODES.entries()) {
-    nodes.push({ id: GRID_COUNT + i, gx: null, gy: null, ...point, express: true });
-  }
-
-  const add = (from, to, roadClass, speed, walkable = true) => {
-    roads.push({ id: roads.length, from, to, roadClass, speed, walkable, lanes: ROAD_SPEC[roadClass].lanes });
+    return layer.get(key);
   };
-  for (const { id, gx, gy, express } of nodes) {
-    if (express) continue;
-    if (gx < COLS - 1) {
-      const arterial = [0, 3, 5].includes(gy);
-      add(id, gridId(gx + 1, gy), arterial ? 'arterial' : 'local', arterial ? ARTERIAL_SPEED : LOCAL_SPEED);
-    }
-    if (gy < ROWS - 1) {
-      const arterial = [0, 2, 4].includes(gx);
-      add(id, gridId(gx, gy + 1), arterial ? 'arterial' : 'local', arterial ? ARTERIAL_SPEED : LOCAL_SPEED);
+  const add = (from, to, roadClass, name) => {
+    roads.push({ id: roads.length, from, to, roadClass, name, speed: byClass[roadClass],
+      walkable: isGroundRoadClass(roadClass), lanes: ROAD_SPEC[roadClass].lanes });
+  };
+  const corridor = (roadClass, points, name) => {
+    const ids = points.map(point => nodeAt(point, roadClass === 'expressway'));
+    for (let i = 1; i < ids.length; i++) add(ids[i - 1], ids[i], roadClass, name);
+  };
+
+  // 三条跨河干线串联岸内纵向骨架，不在每条线上都设置通穿的横向街道。
+  corridor('arterial', [[215, 265], [370, 265], [455, 265], [850, 265], [1000, 265], [1130, 265], [1255, 265]], '北岸大道');
+  corridor('arterial', [[125, 470], [215, 470], [355, 470], [455, 470], [850, 470], [1000, 470], [1130, 470], [1280, 470]], '东西大道');
+  corridor('arterial', [[215, 690], [355, 690], [455, 690], [850, 690], [1000, 690], [1130, 690], [1255, 690]], '南港大道');
+  corridor('arterial', [[215, 150], [215, 265], [215, 365], [215, 470], [215, 590], [215, 690], [215, 830]], '西城大道');
+  corridor('arterial', [[1130, 150], [1130, 265], [1130, 380], [1130, 470], [1130, 590], [1130, 690], [1130, 830]], '东城大道');
+  corridor('arterial', [[455, 265], [455, 365], [455, 470], [455, 545], [455, 625], [455, 690], [455, 830]], '西滨河路');
+  corridor('arterial', [[850, 470], [850, 590], [850, 690]], '东滨河路');
+
+  // 次干路收集街区流量，支路在片区内结束，不复制整城的棋盘网格。
+  for (const points of [
+    [[215, 365], [335, 365], [370, 265]], [[215, 590], [295, 590], [355, 690]],
+    [[215, 830], [350, 830], [455, 830]], [[1000, 265], [1000, 380], [1130, 380]],
+    [[850, 590], [1000, 590], [1130, 590]], [[1130, 830], [1240, 830]],
+    [[355, 470], [355, 545], [455, 545], [540, 545]], [[1000, 470], [1000, 380]],
+    [[335, 365], [455, 365]]
+  ]) corridor('collector', points);
+  for (const points of [
+    [[125, 470], [125, 365]], [[215, 150], [330, 150], [425, 150]],
+    [[295, 590], [295, 500]], [[350, 830], [350, 745]], [[1130, 150], [1250, 150]],
+    [[1130, 380], [1240, 380]], [[1280, 470], [1280, 575]], [[1000, 690], [950, 805], [850, 805]],
+    [[1240, 830], [1240, 750]], [[540, 545], [540, 625], [455, 625]]
+  ]) corridor('local', points);
+
+  const degree = Array(nodes.length).fill(0);
+  const onArterial = new Set();
+  for (const { from, to, roadClass } of roads) {
+    for (const id of [from, to]) {
+      degree[id]++;
+      if (roadClass === 'arterial') onArterial.add(id);
     }
   }
-  add(GRID_COUNT, GRID_COUNT + 1, 'expressway', EXPRESS_SPEED, false);
-  add(GRID_COUNT + 1, GRID_COUNT + 2, 'expressway', EXPRESS_SPEED, false);
-  for (const [i, gx, gy] of EXPRESS_RAMPS) {
-    add(GRID_COUNT + i, gridId(gx, gy), 'ramp', RAMP_SPEED, false);
-  }
-  return { nodes, roads, homeColumns, workColumns, stations, lines };
+  for (const n of nodes) n.signalized = degree[n.id] >= 3 && onArterial.has(n.id);
+
+  // 外环只经匝道连接地面；两次跨河，四角用独立斜段过渡。
+  const ring = [[65, 200], [180, 85], [365, 85], [1000, 85], [1225, 85], [1340, 200],
+    [1340, 420], [1340, 820], [1225, 935], [990, 935], [365, 935], [180, 935], [65, 820], [65, 405]];
+  corridor('expressway', [...ring, ring[0]], '外环快速路');
+  for (const [high, surface] of [
+    [[365, 85], [455, 265]], [[1000, 85], [1000, 265]], [[1340, 420], [1280, 470]],
+    [[990, 935], [1130, 830]], [[365, 935], [355, 690]], [[65, 405], [125, 470]]
+  ]) add(nodeAt(high, true), nodeAt(surface), 'ramp');
+
+  const stations = [
+    [[125, 470], '西苑'], [[355, 470], '老城'], [[850, 470], '滨江中心'], [[1130, 470], '东城'], [[1280, 470], '东湖'],
+    [[1130, 150], '北站'], [[1000, 380], '大学城'], [[850, 590], '科创园'], [[1130, 830], '南站']
+  ].map(([point, name], id) => ({ id, nodeId: nodeAt(point), name }));
+  const lines = [
+    { id: 0, name: 'M1 东西线', color: '#38bdf8', stationIds: [0, 1, 2, 3, 4], trainCount: 8 },
+    { id: 1, name: 'M2 南北线', color: '#c084fc', stationIds: [5, 6, 2, 7, 8], trainCount: 6 }
+  ];
+  const districts = groups => groups.map(group => group.map(point => nodeAt(point)));
+  const homeColumns = districts([
+    [[125, 365], [215, 365], [335, 365], [455, 365], [330, 150]],
+    [[295, 500], [215, 830], [350, 830], [350, 745], [455, 830]],
+    [[1250, 150], [1255, 265], [1240, 380], [1280, 470]],
+    [[1280, 575], [1255, 690], [1240, 750], [1240, 830]]
+  ]);
+  const workColumns = districts([
+    [[355, 470], [355, 545], [455, 545], [455, 625]],
+    [[1130, 150], [1000, 265], [1000, 380], [1130, 380]],
+    [[850, 470], [1000, 470], [1130, 470], [1000, 590]],
+    [[850, 590], [1000, 690], [950, 805], [1130, 830]]
+  ]);
+  const river = [[685, 0], [673, 175], [701, 402], [682, 560], [714, 760], [696, 1013]];
+  // 方式选择计入寻位及停车后步行；车辆行驶时间仍由实际路况决定。
+  const parkingSeconds = 50;
+  return { nodes, roads, homeColumns, workColumns, stations, lines, river, parkingSeconds };
 }
 
 // 文档 ID 保持稳定；密集的运行时编号只在本次仿真中有效。
@@ -82,7 +129,7 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const nodes = definition.nodes.map((n, id) => ({ ...n, sourceId: n.id, id }));
   const runtimeBySource = new Map(nodes.map(n => [n.sourceId, n.id]));
   const gridNodes = new Map(nodes.filter(n => n.gx != null && n.gy != null)
-    .map(n => [gridId(n.gx, n.gy), n.id]));
+    .map(n => [gridKey(n.gx, n.gy), n.id]));
   const edges = [];
   const edgeMap = new Map();
   const outgoing = new Map(nodes.map(n => [n.id, []]));
@@ -97,7 +144,7 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
     maxX: Math.max(bounds.maxX, n.x + MARGIN), maxY: Math.max(bounds.maxY, n.y + MARGIN)
   }), { minX: 0, minY: 0, maxX: 0, maxY: 0 });
 
-  const nodeId = (gx, gy) => gridNodes.get(gridId(gx, gy));
+  const nodeId = (gx, gy) => gridNodes.get(gridKey(gx, gy));
   const key = (a, b) => a + '>' + b;
 
 function blendHex(list) {
@@ -120,7 +167,7 @@ function addRoad(a, b, road) {
   const ux = dx / lenPx;
   const uy = dy / lenPx;
   const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
-  const { id: roadId, roadClass, speed, walkable } = road;
+  const { id: roadId, roadClass, name, speed, walkable } = road;
   const spec = ROAD_SPEC[roadClass];
   const lanes = clamp(Math.round(road.lanes ?? spec.lanes) || 1, 1, spec.lanes);
 
@@ -129,7 +176,7 @@ function addRoad(a, b, road) {
     length: lenPx * M_PER_PX,   // finalizeGeometry 会用箱体边界重算
     lenPx,
     ux, uy,
-    speed, axis, roadClass, lanes, walkable,
+    speed, axis, roadClass, name, lanes, walkable,
     halfWidth: spec.width / 2,
     laneOff: spec.laneOff,
     spec
@@ -362,35 +409,40 @@ function makeConnector(fromEdge, toEdge, fromLane, toLane) {
   const to = laneAt(toEdge, toLane).lane;
   const p0 = { x: from.ex, y: from.ey };
   const p1 = { x: to.ax, y: to.ay };
-  const crs = fromEdge.ux * toEdge.uy - fromEdge.uy * toEdge.ux;
   const dot = fromEdge.ux * toEdge.ux + fromEdge.uy * toEdge.uy;
-  const chord = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+  const crs = fromEdge.ux * toEdge.uy - fromEdge.uy * toEdge.ux;
+  const nearlyStraight = dot >= Math.cos(0.35);
+  // 多车道转弯或跨车道衔接先顺着进口走出半个车身，避免提前外摆。
+  const leadIn = fromEdge.lanes > 1 && (!nearlyStraight || fromLane !== toLane) ? CAR_BODY_PX / 2 : 0;
+  const start = leadIn ? { x: p0.x + fromEdge.ux * leadIn, y: p0.y + fromEdge.uy * leadIn } : p0;
+  const chord = Math.hypot(p1.x - start.x, p1.y - start.y);
 
   let c1, c2;
-  if (Math.abs(crs) < 0.02 && dot > 0) {
-    // 同向（直行）：控制点沿切线，横向偏移用 S 形缓过来
-    const d = Math.max(2, chord * 0.5);
-    c1 = { x: p0.x + fromEdge.ux * d, y: p0.y + fromEdge.uy * d };
+  if (nearlyStraight) {
+    // 近似同向时两条切线可能在远处相交，改用有限长度的 S 形衔接。
+    const d = Math.max(2, chord / 3);
+    c1 = { x: start.x + fromEdge.ux * d, y: start.y + fromEdge.uy * d };
     c2 = { x: p1.x - toEdge.ux * d, y: p1.y - toEdge.uy * d };
   } else {
-    // 转弯：控制点放在两条切线的交点上，曲线会自然外摆，半径接近真实转弯轨迹
+    // 转弯：控制点沿两端切线布置，避免急转时控制点越过切线交点。
     let t = chord * 0.5;
     const rx = toEdge.ux;
     const ry = toEdge.uy;
     const den = fromEdge.ux * (-ry) - fromEdge.uy * (-rx);
     if (Math.abs(den) > 1e-6) {
-      t = ((p1.x - p0.x) * (-ry) - (p1.y - p0.y) * (-rx)) / den;
+      t = ((p1.x - start.x) * (-ry) - (p1.y - start.y) * (-rx)) / den;
     }
-    const T = { x: p0.x + fromEdge.ux * t, y: p0.y + fromEdge.uy * t };
-    const armIn = Math.max(1.5, Math.hypot(T.x - p0.x, T.y - p0.y));
-    const armOut = Math.max(1.5, Math.hypot(T.x - p1.x, T.y - p1.y));
-    c1 = { x: p0.x + fromEdge.ux * armIn * 0.62, y: p0.y + fromEdge.uy * armIn * 0.62 };
+    const T = { x: start.x + fromEdge.ux * t, y: start.y + fromEdge.uy * t };
+    const armIn = Math.max(1.5, t);
+    const armOut = Math.max(1.5, (p1.x - T.x) * rx + (p1.y - T.y) * ry);
+    c1 = { x: start.x + fromEdge.ux * armIn * 0.62, y: start.y + fromEdge.uy * armIn * 0.62 };
     c2 = { x: p1.x - toEdge.ux * armOut * 0.62, y: p1.y - toEdge.uy * armOut * 0.62 };
   }
 
-  const N = 40;
-  const pts = [];
-  for (let i = 0; i <= N; i++) pts.push(bezier3(p0, c1, c2, p1, i / N));
+  const pts = leadIn ? [p0] : [];
+  const divisions = 40;
+  for (let i = 0; i <= divisions; i++) pts.push(bezier3(start, c1, c2, p1, i / divisions));
+  const N = pts.length - 1;
 
   const cum = [0];
   for (let i = 1; i <= N; i++) {
@@ -515,6 +567,7 @@ function connectorsConflict(a, b) {
   return {
     nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro, walk,
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
+    river: definition.river ?? [], parkingSeconds: definition.parkingSeconds ?? 0,
     nodeId, key, pointOf, stationPoint, nearestStation,
     lanePointAt, getConnector, connPoint, connectorsConflict, connectorClearance
   };

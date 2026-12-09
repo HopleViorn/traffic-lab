@@ -47,11 +47,17 @@ function makeStraightCorridor(segments = 2) {
   };
 }
 
-test('人口固定 100 人，出发前不分配交通方式', () => {
+test('默认初始化 400 人，各居住组和就业中心都有通勤者，出发前不分配方式', () => {
   const sim = makeSim();
+  assert.equal(sim.people.length, 400);
   assert.equal(sim.people.length, POPULATION);
-  assert.ok(sim.people.every(p => p.mode === null));
-  assert.equal(sim.trains.length, 4);
+  assert.equal(sim.trains.length, 14);
+  assert.ok(sim.people.every((p, i) => p.id === i + 1 && p.mode === null && p.morningDepart < p.eveningBase));
+  assert.ok(sim.net.homeColumns.every(group => sim.people.some(p => group.includes(p.home))));
+  assert.ok(sim.net.workColumns.every(group => sim.people.some(p => group.includes(p.work))));
+  const west = id => sim.net.nodes[id].x < sim.net.river[0][0];
+  assert.ok(sim.people.some(p => west(p.home) === west(p.work)));
+  assert.ok(sim.people.some(p => west(p.home) !== west(p.work)));
 });
 
 test('同一通勤者早晨见到道路拥堵改乘地铁，傍晚道路畅通再驾车', () => {
@@ -228,11 +234,48 @@ test('跨路段跟驰：两辆车依次通过连接线，全程不重叠并真�
   assert.equal(stats.stuckInJunction, 0);
 });
 
-test('路网几何：5×6 方格 + 3 个快速路互通', () => {
-  const sim = makeSim();
-  assert.equal(sim.net.nodes.length, 5 * 6 + 3);
-  assert.equal(sim.net.stationNodes.length, 3);
-  assert.ok(sim.net.edges.length > 0);
+test('两岸默认路网通过编辑器校验，并连通跨河道路和地铁换乘', () => {
+  const definition = createDefaultNetworkDefinition();
+  const { nodes, roads, stations, lines, river } = definition;
+  const net = buildEditedNetwork(JSON.parse(JSON.stringify(definition)));
+  const sim = createSimulation({ network: net });
+  assert.ok(roads.length < 100, '不得退回密集的整城格子');
+  assert.deepEqual(net.river, river);
+  assert.equal(net.parkingSeconds, definition.parkingSeconds);
+  assert.throws(() => buildEditedNetwork({ ...definition, river: [[0, 0], [null, 10]] }), /河道坐标无效/);
+  assert.throws(() => buildEditedNetwork({ ...definition, parkingSeconds: -1 }), /停车接驳用时无效/);
+  const crossesRiver = r => (nodes[r.from].x < river[0][0]) !== (nodes[r.to].x < river[0][0]);
+  const bridges = roads.filter(r => r.walkable && crossesRiver(r));
+  assert.equal(bridges.length, 3);
+  assert.ok(bridges.every(r => r.roadClass === 'arterial' && nodes[r.from].y === nodes[r.to].y));
+  const axisAligned = ({ from, to }) => nodes[from].x === nodes[to].x || nodes[from].y === nodes[to].y;
+  assert.ok(roads.filter(r => r.roadClass === 'arterial').every(axisAligned));
+  assert.ok(roads.filter(axisAligned).length >= roads.length * 0.8);
+  const surfaceDegree = nodes.map(n => roads.filter(r => r.walkable && (r.from === n.id || r.to === n.id)).length);
+  assert.ok(surfaceDegree.filter(n => n === 1 || n === 3).length > surfaceDegree.filter(n => n >= 4).length);
+  const ring = roads.filter(r => r.roadClass === 'expressway');
+  const ringNodes = new Set(ring.flatMap(r => [r.from, r.to]));
+  assert.equal(ring.filter(crossesRiver).length, 2);
+  assert.ok([...ringNodes].every(id => nodes[id].express && !nodes[id].signalized
+    && ring.filter(r => r.from === id || r.to === id).length === 2));
+  const seen = new Set([ring[0].from]);
+  for (const id of seen) for (const r of ring) {
+    if (r.from === id) seen.add(r.to);
+    if (r.to === id) seen.add(r.from);
+  }
+  assert.equal(seen.size, ringNodes.size, '高架主线构成一条连通的闭环');
+  const ramps = roads.filter(r => r.roadClass === 'ramp');
+  assert.equal(ramps.length, 6);
+  for (const { from, to } of ramps) {
+    assert.ok(ringNodes.has(from) && !nodes[to].express);
+    assert.ok(roads.some(r => r.roadClass === 'arterial' && (r.from === to || r.to === to)));
+  }
+  assert.equal(stations.length, 9);
+  assert.equal(lines.length, 2);
+  const [west, north] = [net.metro.stations[0].nodeId, net.metro.stations[5].nodeId];
+  const transfer = sim.metroPlanner.plan(west, north, { requireRide: true });
+  assert.deepEqual(transfer.rides.map(r => r.lineId), [0, 1]);
+  assert.equal(transfer.rides[0].to, transfer.rides[1].from);
 
   for (const e of sim.net.edges) {
     assert.ok(e.length > 0, `edge ${e.id} 长度必须为正`);
@@ -338,6 +381,22 @@ test('路口连接线按车道生成：两端落在源/目标车道中心线上'
   const defaults = sim.net.getConnector(from.id, to.id);
   assert.equal(defaults.fromLane, 0);
   assert.equal(defaults.toLane, 0);
+});
+
+test('斜接双车道路口跨车道直行不会向进口方向折返', () => {
+  const doc = makeStraightCorridor();
+  doc.nodes[2].y = 36;
+  doc.roads.forEach(road => Object.assign(road, { roadClass: 'arterial', lanes: 2 }));
+  const { net } = makeSim(1, doc);
+  const from = net.edgeMap.get(net.key(0, 1));
+  const to = net.edgeMap.get(net.key(1, 2));
+  const conn = net.getConnector(from.id, to.id, 1, 0);
+  const [start, next] = conn.pts;
+  assert.ok(Math.abs((next.x - start.x) * from.uy - (next.y - start.y) * from.ux) < 1e-8);
+  for (let i = 1; i < conn.pts.length; i++) {
+    const [a, b] = [conn.pts[i - 1], conn.pts[i]];
+    assert.ok((b.x - a.x) * from.ux + (b.y - a.y) * from.uy > 0);
+  }
 });
 
 test('固定种子下车辆真的会换道，并且两车道路段两条车道都被使用', () => {
@@ -470,7 +529,8 @@ test('存读档保留编辑路网、在途状态、站台队列顺序和随机�
   }
   assert.notEqual(restored.selectedPerson, archive.snapshot.people[restored.selectedPerson.id - 1]);
   sim.paused = restored.paused = false;
-  for (let i = 0; i < 7500; i++) {
+  const steps = Math.ceil((DAY_LENGTH + 125 - sim.time) / 0.1);
+  for (let i = 0; i < steps; i++) {
     sim.step(0.1);
     restored.step(0.1);
     if (i % 250 === 0) assert.deepEqual(restored.createSnapshot(), sim.createSnapshot());
@@ -580,14 +640,20 @@ test('存读档恢复换道、同一路口的并行预约和驾驶统计，并�
 test('运行一天：地铁不超载，所有人完成往返，位置有效', () => {
   const sim = makeSim(7);
   const steps = Math.floor((DAY_LENGTH - 1) / 0.1);
+  let usedTransfer = false;
+  let usedRing = false;
 
   for (let i = 0; i < steps; i++) {
     sim.step(0.1);
     for (const t of sim.trains) {
       assert.ok(t.load.length <= METRO_CAPACITY, `列车 ${t.id} 载客 ${t.load.length} 超过容量`);
     }
+    usedTransfer ||= sim.people.some(p => p.state === 'on_train' && p.metroRideIndex > 0);
+    usedRing ||= sim.cars.some(c => sim.net.edges[c.edge].roadClass === 'expressway');
   }
 
+  assert.ok(usedRing, '外环应被实际驶入，而不只是画在地图上');
+  assert.ok(usedTransfer, '默认场景应有通勤者完成换乘并搭上第二条线路');
   assert.equal(sim.dayIndex, 1);
   assert.equal(sim.counts.morningDone, POPULATION);
   assert.equal(sim.counts.eveningDone, POPULATION);
@@ -599,7 +665,7 @@ test('运行一天：地铁不超载，所有人完成往返，位置有效', ()
   // 驾车趟数不能再靠“超时也算到达”凑出来：到达 / 超时 / 卡死必须能对上账，
   // 并且确实有车是开到终点停止线才算到达的。
   const stats = sim.drivingStats;
-  assert.ok(stats.arrived > 0, '一天里应有车辆真实到达');
+  assert.ok(stats.arrived / carLegs >= 0.98, '至少 98% 的驾驶行程应到达实际终点');
   assert.equal(
     stats.arrived + stats.timedOut + stats.stuckOnRoad + stats.stuckInJunction,
     carLegs,
@@ -614,9 +680,9 @@ test('运行一天：地铁不超载，所有人完成往返，位置有效', ()
   assert.equal(sim.cars.length, 0, '一天结束后路上不应还有车');
 });
 
-test('跨日：600 秒后进入第 2 天并重置人口状态', () => {
+test('跨日：一日结束后进入第 2 天并重置人口状态', () => {
   const sim = makeSim(3);
-  for (let i = 0; i < 6001; i++) sim.step(0.1);
+  for (let i = 0; i <= DAY_LENGTH / 0.1; i++) sim.step(0.1);
 
   assert.equal(sim.dayIndex, 2);
   assert.equal(sim.counts.morningDone, 0);

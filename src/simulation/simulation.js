@@ -214,12 +214,14 @@ function depart(person, leg) {
   const origin = leg === 'morning' ? person.home : person.work;
   const destination = leg === 'morning' ? person.work : person.home;
   const samePlace = origin === destination;
-  const carOption = samePlace ? null : router.findRoute(origin, destination, 'congestion');
+  const parkingSeconds = net.parkingSeconds ?? 0;
+  const liveRoute = !samePlace && parkingSeconds > 0 ? navigation.plan(origin, destination) : null;
+  const carOption = samePlace ? null : liveRoute ?? router.findRoute(origin, destination, 'congestion');
   const rail = samePlace ? null : metroPlanner.plan(origin, destination, { requireRide: true });
-  const drive = carOption && (!rail || carOption.seconds <= rail.seconds);
+  const drive = carOption && (!rail || carOption.seconds + parkingSeconds <= rail.seconds);
   const plan = drive || samePlace ? null : rail ?? metroPlanner.plan(origin, destination);
 
-  if (drive && !createCar(person, navigation.plan(origin, destination) ?? carOption, destination, leg)) {
+  if (drive && !createCar(person, liveRoute ?? navigation.plan(origin, destination) ?? carOption, destination, leg)) {
     person.nextDepartureTry = simTime + 0.4 + random() * 0.6;
     return;
   }
@@ -525,8 +527,8 @@ function updateCar(car, dt) {
       car.yieldTimer = STOP_SIGN_WAIT;
     }
     if (car.yieldNode === edge.to && car.yieldTimer > 0) {
-      // 车停稳在停止线附近才开始计时（IDM 稳态会停在 1.6m 左右，不能按精确距离判断）
-      if (car.v < 0.6 && edge.length - car.s < 6) {
+      // 停稳在等候线附近再计时，兼顾多车道的路口留距和 IDM 静止净距。
+      if (car.v < 0.6 && toStop < STOP_LINE_BUFFER + IDM_S0 + 2) {
         car.yieldTimer = Math.max(0, car.yieldTimer - dt);
       }
       stopSignHold = true;

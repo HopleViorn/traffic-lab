@@ -1,5 +1,5 @@
 import {
-  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, METRO_CAPACITY,
+  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, METRO_CAPACITY,
   CAR_BODY_W_PX, M_PER_PX
 } from '../simulation/constants.js';
 import { clamp, lerp } from '../simulation/utils.js';
@@ -10,7 +10,7 @@ import {
   fmtDistance
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
-import { drawEditorOverlay } from './editor-overlay.js';
+import { drawEditorOverlay, drawRiver } from './editor-overlay.js';
 import { drawRoadTraffic, drawNavigationRoute } from './navigation-overlay.js';
 import { carPoint, trainPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
 
@@ -50,6 +50,7 @@ export function createScene(canvas, sim) {
   let net = sim.net;
   let { nodes, edges, metro } = net;
   let metroTracks = trackSegments(metro);
+  let roadLabels = corridorLabels(edges);
   let zones = zoneBounds(net);
   let pathLayer = createPathLayer(sim);
   let editorPreview = null;
@@ -65,6 +66,7 @@ export function createScene(canvas, sim) {
     net = sim.net;
     ({ nodes, edges, metro } = net);
     metroTracks = trackSegments(metro);
+    roadLabels = corridorLabels(edges);
     zones = zoneBounds(net);
     pathLayer = createPathLayer(sim);
     setFollow(null);
@@ -91,7 +93,7 @@ export function createScene(canvas, sim) {
   let follow = null;             // 跟随某个 agent
   let fling = { vx: 0, vy: 0 };  // 拖拽松手后的惯性
   let flow = 0;                  // 导航流光相位（屏幕像素）
-  let pathMode = 'all';          // all | selected | off
+  let pathMode = 'selected';     // all | selected | off
   let selectedRoute = null;
 
   function sync() {
@@ -222,28 +224,28 @@ function drawStreetlights() {
 
 // ---------- 绘制 ----------
 function zoneBounds(network) {
-  return [network.homeColumns, network.workColumns].map(columns => {
-    const anchors = columns.flat().map(id => network.nodes[id]);
-    if (!anchors.length) return null;
+  return [network.homeColumns, network.workColumns].map(districts => districts.map(ids => {
+    const anchors = ids.map(id => network.nodes[id]);
     return {
       minX: Math.min(...anchors.map(n => n.x)), maxX: Math.max(...anchors.map(n => n.x)),
       minY: Math.min(...anchors.map(n => n.y)), maxY: Math.max(...anchors.map(n => n.y))
     };
-  });
+  }));
 }
 
 function drawZones() {
-  const [home, work] = zones;
-  const pad = SPACING * 0.55;
-  const drawZone = ({ minX, minY, maxX, maxY }, fill, label, color, labelX) => {
+  const [homes, workplaces] = zones;
+  const pad = 29;
+  const drawZone = ({ minX, minY, maxX, maxY }, fill, label, color) => {
     ctx.fillStyle = fill;
-    ctx.fillRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
-    ctx.font = '600 11px ui-monospace, monospace';
+    roundRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2, 12);
+    ctx.fill();
+    ctx.font = '600 12px system-ui, sans-serif';
     ctx.fillStyle = color;
-    ctx.fillText(label, labelX, minY - pad - 8);
+    ctx.fillText(label, minX - pad + 8, minY - pad - 4);
   };
-  if (home) drawZone(home, 'rgba(52,211,153,.055)', '居住区', 'rgba(52,211,153,.75)', home.minX - 18);
-  if (work) drawZone(work, 'rgba(251,191,36,.055)', '工作区', 'rgba(251,191,36,.8)', work.maxX - 36);
+  for (const home of homes) drawZone(home, 'rgba(52,211,153,.075)', '居住区', 'rgba(110,231,183,.85)');
+  for (const work of workplaces) drawZone(work, 'rgba(251,191,36,.075)', '就业区', 'rgba(252,211,77,.85)');
 }
 
 function strokeSeg(x1, y1, x2, y2, width, color) {
@@ -308,6 +310,36 @@ function drawRoads() {
       ctx.setLineDash([]);
     }
   }
+}
+
+function corridorLabels(edges) {
+  const longest = new Map();
+  for (const edge of edges) {
+    if (!edge.name || edge.from > edge.to) continue;
+    if (edge.lenPx > (longest.get(edge.name)?.lenPx ?? 0)) longest.set(edge.name, edge);
+  }
+  return [...longest.values()];
+}
+
+function drawCorridorLabels() {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const edge of roadLabels) {
+    const a = nodes[edge.from], b = nodes[edge.to];
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    ctx.save();
+    ctx.translate((a.x + b.x) / 2, (a.y + b.y) / 2);
+    ctx.rotate(angle > Math.PI / 2 ? angle - Math.PI : angle < -Math.PI / 2 ? angle + Math.PI : angle);
+    ctx.font = `600 ${edge.roadClass === 'expressway' ? 15 : 12}px system-ui, sans-serif`;
+    ctx.fillStyle = edge.roadClass === 'expressway' ? '#dbeafe' : '#b6cbdc';
+    ctx.strokeStyle = '#162338';
+    ctx.lineWidth = 3;
+    ctx.strokeText(edge.name, 0, 0);
+    ctx.fillText(edge.name, 0, 0);
+    ctx.restore();
+  }
+  ctx.restore();
 }
 
 // 高架与匝道统一分层绘制：投影 → 桥面描边 → 路面 → 护栏/车道线 → 桥墩。
@@ -633,19 +665,16 @@ function drawExpressway() {
     }
   }
 
-  // 快速路标识：压在中间那个互通的主线桥面上
-  const interchanges = nodes.filter(n => n.express);
-  const top = [...interchanges].sort((p, q) => p.x - q.x)[Math.floor(interchanges.length / 2)];
-  if (!top) return;
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(226,232,240,.72)';
-  ctx.font = '7px ui-monospace, monospace';
-  ctx.fillText('EXPWY', top.x, top.y - 1);
-  ctx.fillStyle = 'rgba(226,232,240,.55)';
-  ctx.font = '7px system-ui, sans-serif';
-  ctx.fillText('快速路', top.x, top.y + 7);
-  ctx.restore();
+  const unnamed = segments.find(({ e }) => e.roadClass === 'expressway' && !e.name);
+  if (unnamed && !segments.some(({ e }) => e.roadClass === 'expressway' && e.name)) {
+    const { a, b } = unnamed;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(226,232,240,.72)';
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.fillText('快速路', (a.x + b.x) / 2, (a.y + b.y) / 2);
+    ctx.restore();
+  }
 }
 
 function drawMetro() {
@@ -1306,6 +1335,7 @@ function draw() {
     ctx.restore();
     return;
   }
+  drawRiver(ctx, net.river);
   drawZones();
   drawRoads();
   drawRoadTraffic(ctx, net, navigationOverlay?.traffic, view.scale, false);
@@ -1315,6 +1345,7 @@ function draw() {
   drawWalkways();
   drawCrosswalks();
   drawStopLines();
+  drawCorridorLabels();
   drawMetro();
   drawSignals();
   drawStreetlights();
