@@ -9,21 +9,9 @@ export function createPathLayer(sim) {
   const { nodes, edges, edgeMap, metro } = net;
   const key = net.key;
 
-  const walkCache = new Map();   // "from>to" → 偏移后的人行道折线
   const planCache = new Map();   // person.id → { sig, leg } 出发前的计划路线
 
   const pointOf = (i) => ({ x: nodes[i].x, y: nodes[i].y });
-
-  function plannedWalk(from, to) {
-    const k = from + '>' + to;
-    let pts = walkCache.get(k);
-    if (!pts) {
-      const path = sim.router.findWalkPath(from, to, { requireRoads: true });
-      pts = path ? sim.router.offsetWalkPath(path) : [];
-      walkCache.set(k, pts);
-    }
-    return pts;
-  }
 
   // 去重：连续两个点重合会让虚线相位看起来一顿
   function push(pts, p) {
@@ -249,7 +237,8 @@ export function createPathLayer(sim) {
 
     if (p.state === 'walking_to_dest' || !plan.rides.length) {
       if (idle) {
-        legs.push(walkLeg(plannedWalk(plan.accessFrom, plan.accessTo)));
+        const pts = plan.direct ? plan.accessPath : plan.egressPath;
+        if (pts?.length) legs.push(walkLeg(pts));
       } else if (p.walk) {
         const pts = [];
         pushWalkRemaining(pts, p.walk, p.x, p.y);
@@ -264,9 +253,8 @@ export function createPathLayer(sim) {
       pushWalkRemaining(pts, p.walk, p.x, p.y);
       legs.push(walkLeg(pts));
     } else if (idle) {
-      const pts = [...plannedWalk(plan.accessFrom, plan.accessTo)];
-      push(pts, stationPoint(rides[0].from));
-      legs.push(walkLeg(pts));
+      // 地面步行只到出口，站厅/轨道锚点不当作步行路径。
+      if (plan.accessPath?.length) legs.push(walkLeg(plan.accessPath));
     }
 
     const nextRide = idle ? 0 : p.metroRideIndex;
@@ -279,9 +267,7 @@ export function createPathLayer(sim) {
       legs.push(metroLeg(ride, i === nextRide ? train : null, transferAt, transferSeconds));
     }
 
-    const pts = [stationPoint(rides.at(-1).to)];
-    for (const pt of plannedWalk(plan.egressFrom, plan.egressTo)) push(pts, pt);
-    legs.push(walkLeg(pts));
+    if (plan.egressPath?.length) legs.push(walkLeg(plan.egressPath));
 
     return legs;
   }

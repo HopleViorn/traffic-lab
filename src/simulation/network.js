@@ -5,6 +5,7 @@ import {
   EXPRESS_NODES, EXPRESS_RAMPS, STATION_COLS, LINE_ROW, NUM_TRAINS, GREEN
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
+import { createWalkNetwork } from './walk.js';
 import { clamp, lerp } from './utils.js';
 
 const gridId = (gx, gy) => gy * COLS + gx;
@@ -195,7 +196,8 @@ function finalizeGeometry() {
   }
   finalizeGeometry();
 
-  const metro = createMetroNetwork(definition, runtimeBySource, nodes);
+  const walk = createWalkNetwork({ nodes, edges, edgeMap, outgoing, key });
+  const metro = createMetroNetwork(definition, runtimeBySource, nodes, walk);
   // 旧单线路接口仅供兼容；仿真与渲染使用 metro 的真实折线和车站。
   const firstLine = metro.lines[0];
   const stationNodes = firstLine?.stationIds.map(id => metro.stationById.get(id).nodeId) ?? [];
@@ -346,7 +348,7 @@ function connPoint(conn, dMeters) {
 }
 
   return {
-    nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro,
+    nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro, walk,
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     nodeId, key, pointOf, stationPoint, nearestStation,
     lanePointAt, getConnector, connPoint

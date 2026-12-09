@@ -74,7 +74,7 @@ export function drawEditorOverlay(ctx, preview, scale) {
   const {
     nodes, roads, stations = [], lines = [], homes = new Set(), works = new Set(),
     roadId, nodeId, stationId, lineId, linkFrom, errorRoadId, errorNodeId, errorStationId, errorLineId, tool,
-    pickNodes = new Set()
+    pickNodes = new Set(), stationExits = new Map()
   } = preview;
   const px = 1 / scale;
   const metroMode = tool === 'station' || tool === 'line';
@@ -98,14 +98,16 @@ export function drawEditorOverlay(ctx, preview, scale) {
   for (const road of roads) if (road.id === roadId || road.id === errorRoadId) drawRoad(road);
 
   const { points: trackPoints, segments } = metroTrackGeometry(nodes, stations, lines, px);
+  // 编辑器同样只画“站厅锚点 → 实际街角出口”的地下连线。
+  ctx.setLineDash([1.2 * px, 3 * px]);
   for (const station of stations) {
-    const node = nodes.get(station.nodeId);
     const p = trackPoints.get(station.id);
-    if (!node || !p) continue;
-    ctx.setLineDash([2 * px, 3 * px]);
-    strokeSegment(ctx, node, p, px, '#59798f');
-    ctx.setLineDash([]);
+    if (!p) continue;
+    for (const exit of stationExits.get(station.id) || []) {
+      strokeSegment(ctx, exit, p, px, 'rgba(89,121,143,.45)');
+    }
   }
+  ctx.setLineDash([]);
   const memberships = new Map();
   for (const line of lines) {
     line.stationIds.forEach((id, i) => {
@@ -189,6 +191,18 @@ export function drawEditorOverlay(ctx, preview, scale) {
       const label = served.length > 1 ? `${station.name} ↔` : station.name;
       ctx.strokeText(label, p.x + r + 4 * px, p.y);
       ctx.fillText(label, p.x + r + 4 * px, p.y);
+    }
+
+    // 街角出口与运行图一致；草稿移动/改路后重新发布预览即可刷新。
+    const exits = stationExits.get(station.id) || [];
+    for (const exit of exits) {
+      ctx.beginPath();
+      ctx.arc(exit.x, exit.y, 2.2 * px, 0, Math.PI * 2);
+      ctx.fillStyle = '#0b1728';
+      ctx.fill();
+      ctx.strokeStyle = served[0]?.line.color ?? '#94a3b8';
+      ctx.lineWidth = 1.2 * px;
+      ctx.stroke();
     }
   }
   ctx.restore();

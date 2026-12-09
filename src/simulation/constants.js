@@ -28,7 +28,6 @@ export const STATION_COLS = [0, 2, 4];
 export const LINE_ROW = 3;
 export const DAY_LENGTH = 600;
 export const WALK_SPEED = 7;
-export const SIDEWALK_OFFSET = 10;
 export const CAR_LENGTH = 8;          // 车身长度（米），s 以“前保险杠”为基准
 export const ENTRY_CLEARANCE = 10;    // 出口 stop line 之后至少留这么长，前车车尾过线才进路口
 export const MAX_CAR_LEG_TIME = 220;

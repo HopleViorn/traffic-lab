@@ -265,7 +265,7 @@ function validateLine(line, stationIds, requireStops) {
 
 function validateDemand(net) {
   const router = createRouter(net);
-  const metro = createMetroPlanner(net, router);
+  const metro = createMetroPlanner(net);
   const homes = net.homeColumns.flat();
   const works = net.workColumns.flat();
 
