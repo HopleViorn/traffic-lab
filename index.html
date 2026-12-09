@@ -42,6 +42,7 @@
             <button id="pauseBtn" class="btn primary" aria-pressed="false">暂停</button>
             <button id="resetBtn" class="btn">重置</button>
             <button id="lookBtn" class="btn">看一个人</button>
+            <button id="editNetwork" class="btn" aria-controls="networkEditor" aria-expanded="false">编辑路网</button>
           </div>
 
           <div class="field">
@@ -114,6 +115,40 @@
         </div>
       </aside>
     </div>
+
+    <aside id="networkEditor" aria-labelledby="editorTitle" hidden>
+      <div class="panel-head"><h2 id="editorTitle">路网编辑器</h2><span class="badge">草稿 · 仿真暂停</span></div>
+      <div class="panel-body">
+        <div class="segmented" id="editorTools" role="group" aria-label="编辑工具">
+          <button class="seg-btn" data-tool="select" aria-pressed="true">选择 / 移动</button>
+          <button class="seg-btn" data-tool="node" aria-pressed="false">加路口</button>
+          <button class="seg-btn" data-tool="road" aria-pressed="false">连道路</button>
+          <button class="seg-btn" data-tool="delete" aria-pressed="false">删除</button>
+          <button class="seg-btn" data-tool="properties" aria-pressed="false">属性</button>
+        </div>
+        <p id="editorHint" class="editor-note"></p>
+        <p id="editorSelection" class="editor-note" hidden></p>
+        <form id="roadProperties" hidden>
+          <label>道路等级
+            <select id="roadClass">
+              <option value="local">支路</option>
+              <option value="arterial">主干路</option>
+            </select>
+          </label>
+          <label>限速 (km/h)
+            <input id="roadSpeed" type="number" inputmode="decimal" min="10" max="100" step="any" required />
+          </label>
+          <button class="btn" type="submit">保存属性</button>
+        </form>
+        <p id="editorError" class="editor-note" role="alert"></p>
+        <div class="row editor-actions">
+          <button class="btn" id="editorUndo">撤销</button>
+          <button class="btn" id="editorRedo">重做</button>
+          <button class="btn" id="editorCancel">取消</button>
+          <button class="btn primary" id="editorApply">应用路网</button>
+        </div>
+      </div>
+    </aside>
 
     <div id="zoomControls" role="group" aria-label="视图控制">
       <button id="zoomIn" class="zoom-btn" title="放大 (+)" aria-label="放大">+</button>

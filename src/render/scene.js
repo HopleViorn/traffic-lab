@@ -1,6 +1,5 @@
 import {
-  COLS, ROWS, SPACING, MARGIN, GRID_COUNT, ROAD_SPEC,
-  CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, EXPRESS_NODES
+  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R
 } from '../simulation/constants.js';
 import { clamp, lerp } from '../simulation/utils.js';
 import {
@@ -10,6 +9,7 @@ import {
   fmtDistance
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
+import { drawEditorOverlay } from './editor-overlay.js';
 import { carPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
 
 const LEG_COLOR = { drive: '#fbbf24', walk: '#7dd3fc', metro: '#38bdf8' };
@@ -19,12 +19,28 @@ const MOBILE_BREAKPOINT = 820;
 export function createScene(canvas, sim) {
   const ctx = canvas.getContext('2d');
   const $ = (id) => document.getElementById(id);
-  const net = sim.net;
-  const { nodes, edges, stationNodes, lineLength, lineY } = net;
-  const pathLayer = createPathLayer(sim);
+  let net = sim.net;
+  let { nodes, edges, stationNodes, lineLength, lineY } = net;
+  let zones = zoneBounds(net);
+  let pathLayer = createPathLayer(sim);
+  let editorPreview = null;
 
-  const worldW = (COLS - 1) * SPACING + 2 * MARGIN;
-  const worldH = (ROWS - 1) * SPACING + 2 * MARGIN;
+  function worldBounds() {
+    const b = editorPreview?.bounds || net.bounds;
+    return { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+  }
+
+  function setSimulation(next) {
+    sim = next;
+    net = sim.net;
+    ({ nodes, edges, stationNodes, lineLength, lineY } = net);
+    zones = zoneBounds(net);
+    pathLayer = createPathLayer(sim);
+    setFollow(null);
+    stopMotion();
+    selectedRoute = null;
+    sync();
+  }
 
   let people = sim.people;
   let cars = sim.cars;
@@ -174,24 +190,28 @@ function drawStreetlights() {
 }
 
 // ---------- 绘制 ----------
+function zoneBounds(network) {
+  return [network.homeColumns, network.workColumns].map(columns => {
+    const anchors = columns.flat().map(id => network.nodes[id]);
+    return {
+      minX: Math.min(...anchors.map(n => n.x)), maxX: Math.max(...anchors.map(n => n.x)),
+      minY: Math.min(...anchors.map(n => n.y)), maxY: Math.max(...anchors.map(n => n.y))
+    };
+  });
+}
+
 function drawZones() {
-  const left0 = nodes[net.nodeId(0, 1)];
-  const left1 = nodes[net.nodeId(1, 4)];
-  const right0 = nodes[net.nodeId(3, 1)];
-  const right1 = nodes[net.nodeId(4, 4)];
-
+  const [home, work] = zones;
   const pad = SPACING * 0.55;
-
-  ctx.fillStyle = 'rgba(52,211,153,.055)';
-  ctx.fillRect(left0.x - pad, left0.y - pad, left1.x - left0.x + pad * 2, left1.y - left0.y + pad * 2);
-  ctx.fillStyle = 'rgba(251,191,36,.055)';
-  ctx.fillRect(right0.x - pad, right0.y - pad, right1.x - right0.x + pad * 2, right1.y - right0.y + pad * 2);
-
-  ctx.font = '600 11px ui-monospace, monospace';
-  ctx.fillStyle = 'rgba(52,211,153,.75)';
-  ctx.fillText('居住区', left0.x - 18, left0.y - pad - 8);
-  ctx.fillStyle = 'rgba(251,191,36,.8)';
-  ctx.fillText('工作区', right1.x - 36, right0.y - pad - 8);
+  const drawZone = ({ minX, minY, maxX, maxY }, fill, label, color, labelX) => {
+    ctx.fillStyle = fill;
+    ctx.fillRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
+    ctx.font = '600 11px ui-monospace, monospace';
+    ctx.fillStyle = color;
+    ctx.fillText(label, labelX, minY - pad - 8);
+  };
+  drawZone(home, 'rgba(52,211,153,.055)', '居住区', 'rgba(52,211,153,.75)', home.minX - 18);
+  drawZone(work, 'rgba(251,191,36,.055)', '工作区', 'rgba(251,191,36,.8)', work.maxX - 36);
 }
 
 function strokeSeg(x1, y1, x2, y2, width, color) {
@@ -323,8 +343,8 @@ function drawExpressway() {
   }
 
   // 互通节点
-  for (let i = 0; i < EXPRESS_NODES.length; i++) {
-    const n = nodes[GRID_COUNT + i];
+  const interchanges = nodes.filter(n => n.express);
+  for (const n of interchanges) {
     ctx.fillStyle = '#111a28';
     ctx.strokeStyle = '#5b708c';
     ctx.lineWidth = 2;
@@ -335,7 +355,8 @@ function drawExpressway() {
   }
 
   // 快速路标识
-  const top = nodes[GRID_COUNT + 1];
+  const top = interchanges.sort((a, b) => a.x - b.x)[Math.floor(interchanges.length / 2)];
+  if (!top) return;
   ctx.fillStyle = 'rgba(226,232,240,.72)';
   ctx.font = '7px ui-monospace, monospace';
   ctx.fillText('EXPWY', top.x - 16, top.y + 2);
@@ -531,8 +552,9 @@ function drawSignals() {
       continue;
     }
 
-    const ns = n.phase === 0;
-    const ew = n.phase === 2;
+    const phase = sim.signalPhase(n.id);
+    const ns = phase === 0;
+    const ew = phase === 2;
     const lamp = (x, y, green) => {
       ctx.fillStyle = '#0b1220';
       ctx.beginPath();
@@ -877,6 +899,11 @@ function draw() {
   ctx.scale(view.scale, view.scale);
 
   drawZones();
+  if (editorPreview) {
+    drawEditorOverlay(ctx, editorPreview, view.scale, drawMetroLine);
+    ctx.restore();
+    return;
+  }
   drawRoads();
   drawExpressway();
   drawIntersections();
@@ -915,7 +942,7 @@ function draw() {
 
 // ---------- 视图 ----------
 function isMobileLayout() {
-  return W < MOBILE_BREAKPOINT;
+  return W <= MOBILE_BREAKPOINT;
 }
 
 function rectOf(id) {
@@ -940,15 +967,19 @@ function insets() {
 
   if (isMobileLayout()) {
     let dockTop = Infinity;
-    for (const id of ['inspector', 'trainStrip', 'controls']) {
+    for (const id of ['inspector', 'trainStrip', 'controls', 'networkEditor']) {
       const r = rectOf(id);
       if (r) dockTop = Math.min(dockTop, r.top);
     }
     if (dockTop < Infinity) bottom = Math.max(bottom, H - dockTop + 10);
+    if (editorPreview) {
+      const z = rectOf('zoomControls');
+      if (z) right = Math.max(right, W - z.left + 8);
+    }
   } else {
     const lg = rectOf('legend');
     if (lg) bottom = Math.max(bottom, H - lg.top + 8);
-    const c = rectOf('controls');
+    const c = rectOf(editorPreview ? 'networkEditor' : 'controls');
     if (c) left = Math.max(left, c.right + 12);
     const i = rectOf('inspector');
     if (i) right = Math.max(right, W - i.left + 12);
@@ -962,19 +993,20 @@ function computeFit() {
   const availH = Math.max(80, H - ins.top - ins.bottom);
   const fullW = Math.max(80, W - 20);
   const sideW = Math.max(80, W - ins.left - ins.right);
+  const { x, y, w, h } = worldBounds();
 
-  const noSide = Math.min(fullW / worldW, availH / worldH);
-  const withSide = Math.min(sideW / worldW, availH / worldH);
-  // 侧边面板把地图挤得太小就不让了，让用户自己平移
-  const useSide = !isMobileLayout() && withSide >= noSide * 0.7;
+  const noSide = Math.min(fullW / w, availH / h);
+  const withSide = Math.min(sideW / w, availH / h);
+  // 编辑时地图必须让开工具；普通视图仍允许地图填满较窄的桌面。
+  const useSide = !!editorPreview || (!isMobileLayout() && withSide >= noSide * 0.7);
   const scale = Math.max(0.01, useSide ? withSide : noSide);
   const areaW = useSide ? sideW : fullW;
   const areaLeft = useSide ? ins.left : 10;
 
   return {
     scale,
-    ox: areaLeft + (areaW - worldW * scale) / 2,
-    oy: ins.top + (availH - worldH * scale) / 2
+    ox: areaLeft + (areaW - w * scale) / 2 - x * scale,
+    oy: ins.top + (availH - h * scale) / 2 - y * scale
   };
 }
 
@@ -984,12 +1016,11 @@ function maxScale() { return Math.max(fitScale * 14, 12); }
 function clampView(v) {
   if (!W || !H) return;
   v.scale = clamp(v.scale, minScale(), maxScale());
-  const ww = worldW * v.scale;
-  const wh = worldH * v.scale;
+  const { x, y, w, h } = worldBounds();
   const padX = Math.min(W * 0.45, 140);
   const padY = Math.min(H * 0.45, 140);
-  v.ox = clamp(v.ox, padX - ww, W - padX);
-  v.oy = clamp(v.oy, padY - wh, H - padY);
+  v.ox = clamp(v.ox, padX - (x + w) * v.scale, W - padX - x * v.scale);
+  v.oy = clamp(v.oy, padY - (y + h) * v.scale, H - padY - y * v.scale);
 }
 
 function setTarget(scale, ox, oy, animate) {
@@ -1002,6 +1033,12 @@ function setTarget(scale, ox, oy, animate) {
     view.ox = target.ox;
     view.oy = target.oy;
   }
+}
+
+function setEditorPreview(preview) {
+  const switching = !!editorPreview !== !!preview;
+  editorPreview = preview;
+  if (switching) resize();
 }
 
 // 回到“全图刚好放下”的视图
@@ -1153,8 +1190,9 @@ function resize() {
   } else {
     // 用户动过相机：保持缩放和屏幕中心对应的世界坐标
     const s = target.scale;
-    const cx = prevW ? (prevW / 2 - view.ox) / view.scale : worldW / 2;
-    const cy = prevH ? (prevH / 2 - view.oy) / view.scale : worldH / 2;
+    const { x, y, w, h } = worldBounds();
+    const cx = prevW ? (prevW / 2 - view.ox) / view.scale : x + w / 2;
+    const cy = prevH ? (prevH / 2 - view.oy) / view.scale : y + h / 2;
     setTarget(s, W / 2 - cx * s, H / 2 - cy * s, false);
   }
 }
@@ -1223,6 +1261,8 @@ function resize() {
   sync();
 
   return {
+    setSimulation,
+    setEditorPreview,
     resize,
     resizeIfNeeded,
     draw,

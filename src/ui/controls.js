@@ -1,6 +1,6 @@
 import { installGestures } from './gestures.js';
 
-export function installControls({ sim, scene, hud }) {
+export function installControls({ getSimulation, scene, editor }) {
   const canvas = document.getElementById('canvas');
   const $ = (id) => document.getElementById(id);
 
@@ -8,33 +8,42 @@ export function installControls({ sim, scene, hud }) {
   installGestures({
     canvas,
     scene,
+    onDragStart: editor.onDragStart,
+    allowDoubleTap: () => !editor.isActive(),
     onTap: (sx, sy, ev) => {
+      if (editor.isActive()) {
+        editor.onTap(sx, sy, ev);
+        return;
+      }
       const w = scene.screenToWorld(sx, sy);
       const radius = ev.pointerType === 'touch' ? 26 : 18;
-      sim.selectPerson(scene.pick(w.x, w.y, radius));
+      getSimulation().selectPerson(scene.pick(w.x, w.y, radius));
     }
   });
 
   // ---------- 仿真 ----------
   const pauseBtn = $('pauseBtn');
   const syncPause = () => {
-    pauseBtn.textContent = sim.paused ? '继续' : '暂停';
-    pauseBtn.classList.toggle('primary', !sim.paused);
-    pauseBtn.setAttribute('aria-pressed', String(sim.paused));
+    const { paused } = getSimulation();
+    pauseBtn.textContent = paused ? '继续' : '暂停';
+    pauseBtn.classList.toggle('primary', !paused);
+    pauseBtn.setAttribute('aria-pressed', String(paused));
   };
 
   pauseBtn.addEventListener('click', () => {
+    if (editor.isActive()) return;
+    const sim = getSimulation();
     sim.paused = !sim.paused;
     syncPause();
   });
 
   $('resetBtn').addEventListener('click', () => {
-    sim.reset();
+    if (editor.isActive()) return;
+    getSimulation().reset();
     syncPause();
-    hud.update(true);
   });
 
-  const nextPerson = () => {
+  const nextPerson = (sim) => {
     const people = sim.people;
     if (!people.length) return null;
     const active = people.filter(p => p.state !== 'home' && p.state !== 'done');
@@ -46,7 +55,9 @@ export function installControls({ sim, scene, hud }) {
   };
 
   $('lookBtn').addEventListener('click', () => {
-    const next = nextPerson();
+    if (editor.isActive()) return;
+    const sim = getSimulation();
+    const next = nextPerson(sim);
     if (!next) return;
     sim.selectPerson(next);
     // 已经在放大看局部时，把镜头带过去；全图视图下不打扰
@@ -74,12 +85,15 @@ export function installControls({ sim, scene, hud }) {
   };
 
   const syncSpeed = bindSegmented('speedSeg', 'speed', (v) => {
+    if (editor.isActive()) return;
+    const sim = getSimulation();
     sim.speed = Number(v);
     syncSpeed(sim.speed);
   });
 
   const PATH_MODES = ['all', 'selected', 'off'];
   const syncPath = bindSegmented('pathSeg', 'path', (mode) => {
+    if (editor.isActive()) return;
     scene.setPathMode(mode);
     syncPath(mode);
   });
@@ -91,11 +105,14 @@ export function installControls({ sim, scene, hud }) {
 
   const followBtn = $('followBtn');
   const syncFollow = () => {
-    followBtn.classList.toggle('active', !!sim.selectedPerson && scene.isFollowing(sim.selectedPerson));
+    const { selectedPerson } = getSimulation();
+    followBtn.classList.toggle('active', !!selectedPerson && scene.isFollowing(selectedPerson));
   };
   followBtn.addEventListener('click', () => {
+    if (editor.isActive()) return;
+    const sim = getSimulation();
     if (!sim.selectedPerson) {
-      const next = nextPerson();
+      const next = nextPerson(sim);
       if (!next) return;
       sim.selectPerson(next);
     }
@@ -119,13 +136,14 @@ export function installControls({ sim, scene, hud }) {
   bindCollapse('toggleInspector', 'inspector');
 
   $('closeInspector').addEventListener('click', () => {
+    if (editor.isActive()) return;
     scene.setFollow(null);
-    sim.selectPerson(null);
+    getSimulation().selectPerson(null);
   });
 
   // ---------- 键盘 ----------
   window.addEventListener('keydown', (ev) => {
-    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    if (editor.onKeyDown(ev) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const tag = ev.target && ev.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -155,6 +173,7 @@ export function installControls({ sim, scene, hud }) {
         $('lookBtn').click();
         break;
       case 'p': case 'P': {
+        if (editor.isActive()) return;
         const next = PATH_MODES[(PATH_MODES.indexOf(scene.getPathMode()) + 1) % PATH_MODES.length];
         scene.setPathMode(next);
         syncPath(next);
@@ -168,10 +187,14 @@ export function installControls({ sim, scene, hud }) {
   window.addEventListener('resize', () => scene.resize());
   window.addEventListener('orientationchange', () => scene.resize());
 
-  syncPause();
-  syncSpeed(sim.speed);
-  syncPath(scene.getPathMode());
+  function syncSimulation() {
+    syncPause();
+    syncSpeed(getSimulation().speed);
+    syncPath(scene.getPathMode());
+    syncFollow();
+  }
+  syncSimulation();
 
   // 每帧轻量同步：手势取消跟随时按钮要立刻灭掉
-  return { sync: syncFollow };
+  return { sync: syncFollow, syncSimulation };
 }

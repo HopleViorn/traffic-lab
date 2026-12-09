@@ -1,6 +1,6 @@
 import {
   POPULATION, DAY_LENGTH, ENTRY_CLEARANCE, CAR_LENGTH, MAX_CAR_LEG_TIME,
-  GREEN, ALL_RED, GRID_COUNT, IDM_A, IDM_B, IDM_T, IDM_S0,
+  GREEN, ALL_RED, IDM_A, IDM_B, IDM_T, IDM_S0,
   METRO_CAPACITY, METRO_SPEED, METRO_DWELL, WALK_SPEED,
   M_PER_PX, MAX_SPEED
 } from './constants.js';
@@ -10,17 +10,19 @@ import { createRouter } from './routing.js';
 import { createPeople, createTrains } from './scenario.js';
 
 // 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
-export function createSimulation({ random = Math.random } = {}) {
-  const net = createNetwork();
-  const router = createRouter(net, random);
+export function createSimulation({ network: net = createNetwork(), random = Math.random } = {}) {
   const { nodes, edges, edgeMap, stationNodes, stationPositions, lineLength } = net;
   const key = net.key;
+  const carsByEdge = edges.map(() => []);
+  const carsOnEdge = (id) => carsByEdge[id];
+  const router = createRouter(net, random, carsOnEdge);
+  const signals = nodes.map(n => ({ phase: 0, timer: n.signalOffset ?? 0 }));
 
   let people = [];
   let cars = [];
   let nodeBusy = new Array(nodes.length).fill(null);
   let trains = [];
-  let stationQueues = [[], [], []];
+  let stationQueues = stationNodes.map(() => []);
   let selectedPerson = null;
 
   let simTime = 0;
@@ -46,13 +48,13 @@ export function createSimulation({ random = Math.random } = {}) {
 
   function initTrains() {
     trains = createTrains(net);
-    stationQueues = [[], [], []];
+    stationQueues = stationNodes.map(() => []);
   }
 
   function resetSignals() {
     for (const n of nodes) {
-      n.phase = 0;
-      n.timer = ((n.gx * 1.7 + n.gy * 2.3) % GREEN);
+      signals[n.id].phase = 0;
+      signals[n.id].timer = n.signalOffset ?? 0;
     }
   }
 
@@ -60,21 +62,18 @@ export function createSimulation({ random = Math.random } = {}) {
 function updateSignals(dt) {
   for (const n of nodes) {
     if (!n.signalized) continue;
-    n.timer += dt;
-    const dur = (n.phase % 2 === 0) ? GREEN : ALL_RED;
-    if (n.timer >= dur) {
-      n.timer = 0;
-      n.phase = (n.phase + 1) % 4;
+    const signal = signals[n.id];
+    signal.timer += dt;
+    const dur = signal.phase % 2 === 0 ? GREEN : ALL_RED;
+    if (signal.timer >= dur) {
+      signal.timer = 0;
+      signal.phase = (signal.phase + 1) % 4;
     }
   }
 }
 
 function isGreen(nodeIndex, axis) {
-  if (nodeIndex >= GRID_COUNT) return true;
-  const n = nodes[nodeIndex];
-  if (!n.signalized) return true;
-  if (axis === 'h') return n.phase === 2;
-  return n.phase === 0;
+  return !nodes[nodeIndex].signalized || signals[nodeIndex].phase === (axis === 'h' ? 2 : 0);
 }
 
   function reset() {
@@ -91,7 +90,7 @@ function isGreen(nodeIndex, axis) {
     carLegs = 0;
     metroLegs = 0;
     nextCarId = 1;
-    for (const e of edges) e.cars = [];
+    for (const edgeCars of carsByEdge) edgeCars.length = 0;
     nodeBusy = new Array(nodes.length).fill(null);
     initPeople();
     initTrains();
@@ -104,7 +103,7 @@ function isGreen(nodeIndex, axis) {
     dayIndex++;
     dayStart = simTime;
     cars = [];
-    for (const e of edges) e.cars = [];
+    for (const edgeCars of carsByEdge) edgeCars.length = 0;
     nodeBusy = new Array(nodes.length).fill(null);
     selectedPerson = null;
     morningDeparted = 0;
@@ -267,7 +266,7 @@ function createCar(person) {
   if (!firstEdge) return false;
 
   // 起点排满时先不生成，等下一帧再试
-  if (firstEdge.cars.some(c => c.s - c.length < ENTRY_CLEARANCE + 8)) return false;
+  if (carsOnEdge(firstEdge.id).some(c => c.s - c.length < ENTRY_CLEARANCE + 8)) return false;
 
   const car = {
     id: nextCarId++,
@@ -290,7 +289,7 @@ function createCar(person) {
     yieldTimer: 0
   };
 
-  firstEdge.cars.push(car);
+  carsOnEdge(firstEdge.id).push(car);
   cars.push(car);
   person.carId = car.id;
   return true;
@@ -345,13 +344,13 @@ function updateCar(car, dt) {
       && !stopSignHold
       && isGreen(edge.to, edge.axis)
       && nodeBusy[edge.to] === null
-      && !nextEdge.cars.some(c => c.s - c.length < ENTRY_CLEARANCE);
+      && !carsOnEdge(nextEdge.id).some(c => c.s - c.length < ENTRY_CLEARANCE);
   }
 
   // 同车道前车：前保险杠到前车车尾
   let leadRear = Infinity;
   let leadV = 0;
-  for (const o of edge.cars) {
+  for (const o of carsOnEdge(edge.id)) {
     if (o === car || o.s <= car.s) continue;
     const rear = o.s - o.length;
     if (rear < leadRear) { leadRear = rear; leadV = o.v; }
@@ -423,7 +422,7 @@ function updateCross(car, dt) {
 
   // 出口能停到哪里（toEdge 的 s 坐标，前保险杠上限）
   let leadRear = Infinity;
-  for (const o of toEdge.cars) {
+  for (const o of carsOnEdge(toEdge.id)) {
     const rear = o.s - o.length;
     if (rear < leadRear) leadRear = rear;
   }
@@ -456,13 +455,13 @@ function updateCross(car, dt) {
 function finishCross(car) {
   const c = car.cross;
   const toEdge = edges[c.toEdgeId];
-  const fromEdge = edges[c.fromEdgeId];
+  const fromCars = carsOnEdge(c.fromEdgeId);
 
-  const i = fromEdge.cars.indexOf(car);
-  if (i >= 0) fromEdge.cars.splice(i, 1);
+  const i = fromCars.indexOf(car);
+  if (i >= 0) fromCars.splice(i, 1);
 
   let leadRear = Infinity;
-  for (const o of toEdge.cars) {
+  for (const o of carsOnEdge(toEdge.id)) {
     const rear = o.s - o.length;
     if (rear < leadRear) leadRear = rear;
   }
@@ -474,7 +473,7 @@ function finishCross(car) {
   car.yieldNode = null;
   car.yieldTimer = 0;
   car.v = Math.min(car.v, toEdge.speed);
-  toEdge.cars.push(car);
+  carsOnEdge(toEdge.id).push(car);
   if (car.route.length > 1) car.route.shift();
   car.planTime = 0;
   car.stuckTime = 0;
@@ -487,9 +486,9 @@ function arriveCar(car) {
     if (nodeBusy[car.cross.nodeId] === car.id) nodeBusy[car.cross.nodeId] = null;
     car.cross = null;
   }
-  const edge = edges[car.edge];
-  const i = edge.cars.indexOf(car);
-  if (i >= 0) edge.cars.splice(i, 1);
+  const edgeCars = carsOnEdge(car.edge);
+  const i = edgeCars.indexOf(car);
+  if (i >= 0) edgeCars.splice(i, 1);
   const j = cars.indexOf(car);
   if (j >= 0) cars.splice(j, 1);
 
@@ -602,8 +601,8 @@ function update(dt) {
   updateTrains(dt);
 
   // 从前往后更新，后车用到的前车位置是本帧最新的
-  for (const e of edges) {
-    if (e.cars.length > 1) e.cars.sort((a, b) => b.s - a.s);
+  for (const edgeCars of carsByEdge) {
+    if (edgeCars.length > 1) edgeCars.sort((a, b) => b.s - a.s);
   }
   for (const car of [...cars]) updateCar(car, dt);
 }
@@ -618,6 +617,7 @@ function update(dt) {
     router,
     reset,
     step: update,
+    signalPhase: (id) => signals[id].phase,
     selectPerson,
     findPerson: (id) => people.find(p => p.id === id) || null,
     get people() { return people; },

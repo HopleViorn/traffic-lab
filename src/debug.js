@@ -125,7 +125,7 @@ export function installDebugApi({ sim, scene, hud }) {
       pathMode: scene.getPathMode()
     }),
     getGeometry: () => sim.net.nodes.map(n => ({
-      id: n.id, gx: n.gx, gy: n.gy, x: n.x, y: n.y,
+      id: n.id, sourceId: n.sourceId, gx: n.gx, gy: n.gy, x: n.x, y: n.y,
       bx: n.bx, by: n.by, signalized: n.signalized,
       arms: Object.fromEntries(Object.entries(n.arms || {}).map(([k, e]) => [k, e.halfWidth]))
     })),
@@ -133,7 +133,8 @@ export function installDebugApi({ sim, scene, hud }) {
       from: c.fromId, to: c.toId, len: c.len, vCap: c.vCap, pts: c.pts
     })),
     getEdges: () => sim.net.edges.map(e => ({
-      id: e.id, from: e.from, to: e.to, roadClass: e.roadClass,
+      id: e.id, roadId: e.roadId, from: e.from, to: e.to, roadClass: e.roadClass,
+      speed: e.speed,
       length: e.length, inDist: e.inDist, outDist: e.outDist,
       ax: e.ax, ay: e.ay, ex: e.ex, ey: e.ey
     })),

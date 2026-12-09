@@ -6,21 +6,82 @@ import {
 } from './constants.js';
 import { clamp, lerp } from './utils.js';
 
-// 路网是静态几何：建一次，reset 时只重置信号和交通参与者。
-export function createNetwork() {
+const gridId = (gx, gy) => gy * COLS + gx;
+
+export function createDefaultNetworkDefinition() {
   const nodes = [];
+  const roads = [];
+  const stationIds = STATION_COLS.map(c => gridId(c, LINE_ROW));
+  const demandColumns = (columns) => columns.map(gx => [1, 2, 3, 4].map(gy => gridId(gx, gy)));
+  const homeColumns = demandColumns([0, 1]);
+  const workColumns = demandColumns([3, 4]);
+  const locked = new Set([
+    ...stationIds, ...homeColumns.flat(), ...workColumns.flat(),
+    ...EXPRESS_RAMPS.map(([, gx, gy]) => gridId(gx, gy))
+  ]);
+
+  for (let gy = 0; gy < ROWS; gy++) {
+    for (let gx = 0; gx < COLS; gx++) {
+      const id = gridId(gx, gy);
+      nodes.push({
+        id, gx, gy, x: MARGIN + gx * SPACING, y: MARGIN + gy * SPACING,
+        express: false, locked: locked.has(id),
+        signalized: [0, 3, 5].includes(gy) || [0, 2, 4].includes(gx),
+        signalOffset: (gx * 1.7 + gy * 2.3) % GREEN
+      });
+    }
+  }
+  for (const [i, point] of EXPRESS_NODES.entries()) {
+    nodes.push({ id: GRID_COUNT + i, gx: null, gy: null, ...point, express: true, locked: true });
+  }
+
+  const add = (from, to, roadClass, speed, locked = false) => {
+    roads.push({ id: roads.length, from, to, roadClass, speed, locked,
+      walkable: !locked, lanes: ROAD_SPEC[roadClass].lanes });
+  };
+  for (const { id, gx, gy, express } of nodes) {
+    if (express) continue;
+    if (gx < COLS - 1) {
+      const arterial = [0, 3, 5].includes(gy);
+      add(id, gridId(gx + 1, gy), arterial ? 'arterial' : 'local', arterial ? ARTERIAL_SPEED : LOCAL_SPEED);
+    }
+    if (gy < ROWS - 1) {
+      const arterial = [0, 2, 4].includes(gx);
+      add(id, gridId(gx, gy + 1), arterial ? 'arterial' : 'local', arterial ? ARTERIAL_SPEED : LOCAL_SPEED);
+    }
+  }
+  add(GRID_COUNT, GRID_COUNT + 1, 'expressway', EXPRESS_SPEED, true);
+  add(GRID_COUNT + 1, GRID_COUNT + 2, 'expressway', EXPRESS_SPEED, true);
+  for (const [i, gx, gy] of EXPRESS_RAMPS) {
+    add(GRID_COUNT + i, gridId(gx, gy), 'ramp', RAMP_SPEED, true);
+  }
+  return { nodes, roads, stationIds, homeColumns, workColumns };
+}
+
+// 文档 ID 保持稳定；密集的运行时编号只在本次仿真中有效。
+export function createNetwork(definition = createDefaultNetworkDefinition()) {
+  const nodes = definition.nodes.map((n, id) => ({ ...n, sourceId: n.id, id }));
+  const runtimeBySource = new Map(nodes.map(n => [n.sourceId, n.id]));
+  const gridNodes = new Map(nodes.filter(n => n.gx != null && n.gy != null)
+    .map(n => [gridId(n.gx, n.gy), n.id]));
   const edges = [];
   const edgeMap = new Map();
-  const outgoing = new Map();
-  const incomingEdges = new Map();
+  const outgoing = new Map(nodes.map(n => [n.id, []]));
+  const incomingEdges = new Map(nodes.map(n => [n.id, []]));
   const connectors = new Map();
+  const stationNodes = definition.stationIds.map(id => runtimeBySource.get(id));
+  const homeColumns = definition.homeColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
+  const workColumns = definition.workColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
+  const firstStation = nodes[stationNodes[0]];
+  const stationPositions = stationNodes.map(id => (nodes[id].x - firstStation.x) * M_PER_PX);
+  const lineLength = stationPositions.at(-1);
+  const lineY = firstStation.y + 40;
+  const bounds = nodes.reduce((bounds, n) => ({
+    minX: Math.min(bounds.minX, n.x - MARGIN), minY: Math.min(bounds.minY, n.y - MARGIN),
+    maxX: Math.max(bounds.maxX, n.x + MARGIN), maxY: Math.max(bounds.maxY, n.y + MARGIN)
+  }), { minX: 0, minY: 0, maxX: 0, maxY: 0 });
 
-  let stationNodes = [];
-  let stationPositions = [];
-  let lineLength = 0;
-  let lineY = 0;
-
-  const nodeId = (gx, gy) => gy * COLS + gx;
+  const nodeId = (gx, gy) => gridNodes.get(gridId(gx, gy));
   const key = (a, b) => a + '>' + b;
 
 function blendHex(list) {
@@ -36,33 +97,18 @@ function blendHex(list) {
   return '#' + h(r) + h(g) + h(b);
 }
 
-function gridRoadOptions(a, b) {
-  const horizontal = a.gy === b.gy;
-  const arterial = horizontal
-    ? [0, 3, 5].includes(a.gy)
-    : [0, 2, 4].includes(a.gx);
-  return {
-    roadClass: arterial ? 'arterial' : 'local',
-    speed: arterial ? ARTERIAL_SPEED : LOCAL_SPEED,
-    lanes: arterial ? 2 : 1,
-    walkable: true
-  };
-}
-
-function addRoad(a, b, options = {}) {
+function addRoad(a, b, road) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const lenPx = Math.hypot(dx, dy);
   const ux = dx / lenPx;
   const uy = dy / lenPx;
   const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
-  const roadClass = options.roadClass || 'local';
+  const { id: roadId, roadClass, speed, lanes, walkable } = road;
   const spec = ROAD_SPEC[roadClass];
-  const speed = options.speed || LOCAL_SPEED;
-  const lanes = options.lanes || spec.lanes;
-  const walkable = options.walkable !== false;
 
   const props = {
+    roadId,
     length: lenPx * M_PER_PX,   // finalizeGeometry 会用箱体边界重算
     lenPx,
     ux, uy,
@@ -71,8 +117,8 @@ function addRoad(a, b, options = {}) {
     laneOff: spec.laneOff,
     spec
   };
-  const e1 = { id: edges.length, from: a.id, to: b.id, ...props, cars: [] };
-  const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, ux: -ux, uy: -uy, cars: [] };
+  const e1 = { id: edges.length, from: a.id, to: b.id, ...props };
+  const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, ux: -ux, uy: -uy };
 
   edges.push(e1, e2);
   edgeMap.set(key(a.id, b.id), e1);
@@ -159,81 +205,13 @@ function finalizeGeometry() {
   connectors.clear();
 }
 
-function buildWorld() {
-  for (let gy = 0; gy < ROWS; gy++) {
-    for (let gx = 0; gx < COLS; gx++) {
-      const id = nodeId(gx, gy);
-      const arterialH = [0, 3, 5].includes(gy);
-      const arterialV = [0, 2, 4].includes(gx);
-      nodes.push({
-        id, gx, gy,
-        x: MARGIN + gx * SPACING,
-        y: MARGIN + gy * SPACING,
-        express: false,
-        signalized: arterialH || arterialV,
-        phase: 0,
-        timer: ((gx * 1.7 + gy * 2.3) % GREEN)
-      });
-      outgoing.set(id, []);
-      incomingEdges.set(id, []);
-    }
+  for (const road of definition.roads) {
+    addRoad(nodes[runtimeBySource.get(road.from)], nodes[runtimeBySource.get(road.to)], road);
   }
-
-  for (let i = 0; i < EXPRESS_NODES.length; i++) {
-    const p = EXPRESS_NODES[i];
-    const id = GRID_COUNT + i;
-    nodes.push({
-      id, gx: null, gy: null,
-      x: p.x, y: p.y,
-      express: true,
-      signalized: false,
-      phase: 0,
-      timer: 0
-    });
-    outgoing.set(id, []);
-    incomingEdges.set(id, []);
-  }
-
   for (const n of nodes) {
-    if (n.express) continue;
-    if (n.gx < COLS - 1) {
-      const b = nodes[nodeId(n.gx + 1, n.gy)];
-      addRoad(n, b, gridRoadOptions(n, b));
-    }
-    if (n.gy < ROWS - 1) {
-      const b = nodes[nodeId(n.gx, n.gy + 1)];
-      addRoad(n, b, gridRoadOptions(n, b));
-    }
+    n.signalized = !n.express && (n.signalized ?? outgoing.get(n.id).some(e => e.roadClass === 'arterial'));
   }
-
-  const expressPairs = [[0, 1], [1, 2]];
-  for (const [a, b] of expressPairs) {
-    addRoad(nodes[GRID_COUNT + a], nodes[GRID_COUNT + b], {
-      roadClass: 'expressway',
-      speed: EXPRESS_SPEED,
-      lanes: 2,
-      walkable: false
-    });
-  }
-
-  for (const [ringIndex, gx, gy] of EXPRESS_RAMPS) {
-    addRoad(nodes[GRID_COUNT + ringIndex], nodes[nodeId(gx, gy)], {
-      roadClass: 'ramp',
-      speed: RAMP_SPEED,
-      lanes: 1,
-      walkable: false
-    });
-  }
-
-  stationNodes = STATION_COLS.map(c => nodeId(c, LINE_ROW));
-  stationPositions = STATION_COLS.map(c => c * SPACING * M_PER_PX);
-  lineLength = stationPositions[stationPositions.length - 1];
-  lineY = nodes[stationNodes[0]].y + 40;
-
   finalizeGeometry();
-}
-
-  buildWorld();
 
 function pointOf(nodeIndex) {
   return { x: nodes[nodeIndex].x, y: nodes[nodeIndex].y };
@@ -378,7 +356,7 @@ function connPoint(conn, dMeters) {
 
   return {
     nodes, edges, edgeMap, outgoing, incomingEdges, connectors,
-    stationNodes, stationPositions, lineLength, lineY,
+    stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     nodeId, key, pointOf, stationPoint, nearestStation,
     lanePointAt, getConnector, connPoint
   };

@@ -1,9 +1,8 @@
 import { POPULATION, CAR_SHARE, NUM_TRAINS } from './constants.js';
 
-function randNode(nodeId, random, gxMin, gxMax, gyMin, gyMax) {
-  const gx = gxMin + Math.floor(random() * (gxMax - gxMin + 1));
-  const gy = gyMin + Math.floor(random() * (gyMax - gyMin + 1));
-  return nodeId(gx, gy);
+function randNode(columns, random) {
+  const column = columns[Math.floor(random() * columns.length)];
+  return column[Math.floor(random() * column.length)];
 }
 
 function shuffle(arr, random) {
@@ -15,7 +14,7 @@ function shuffle(arr, random) {
 }
 
 export function createPeople(net, random = Math.random, dayStart = 0) {
-  const { nodes, nodeId } = net;
+  const { nodes, homeColumns, workColumns } = net;
   const people = [];
   const modes = [];
   const carCount = Math.round(POPULATION * CAR_SHARE);
@@ -23,8 +22,8 @@ export function createPeople(net, random = Math.random, dayStart = 0) {
   shuffle(modes, random);
 
   for (let i = 0; i < POPULATION; i++) {
-    const home = randNode(nodeId, random, 0, 1, 1, 4);
-    const work = randNode(nodeId, random, 3, 4, 1, 4);
+    const home = randNode(homeColumns, random);
+    const work = randNode(workColumns, random);
     const morningDepart = dayStart + 6 + (i / POPULATION) * 70 + random() * 6;
     const eveningBase = dayStart + 280 + (i / POPULATION) * 60 + random() * 8;
     people.push({

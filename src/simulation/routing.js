@@ -1,7 +1,7 @@
 import { M_PER_PX, MAX_SPEED, SIDEWALK_OFFSET } from './constants.js';
 
-// 寻路只读路网和路段上的实时车辆，不依赖 DOM。
-export function createRouter(net, random = Math.random) {
+// 寻路只读路网；拥堵信息由当前仿真实例提供。
+export function createRouter(net, random = Math.random, carsOnEdge = () => []) {
   const { nodes, edges, edgeMap, outgoing } = net;
   const pointOf = net.pointOf;
   const key = net.key;
@@ -13,10 +13,11 @@ function heuristic(nodeA, dest) {
 }
 
 function averageSpeed(edge) {
-  if (!edge.cars.length) return edge.speed;
+  const cars = carsOnEdge(edge.id);
+  if (!cars.length) return edge.speed;
   let sum = 0;
-  for (const c of edge.cars) sum += c.v;
-  return sum / edge.cars.length;
+  for (const c of cars) sum += c.v;
+  return sum / cars.length;
 }
 
 function angleOf(edge) {
@@ -118,8 +119,9 @@ function findRouteFromEdge(startEdge, dest, mode) {
 }
 
 // ---------- 步行（沿道路） ----------
-function findWalkPath(from, to) {
+function findWalkPath(from, to, { requireRoads = false } = {}) {
   if (from === to) return [from];
+  const fallback = requireRoads ? null : [from, to];
 
   const dist = new Map();
   const prev = new Map();
@@ -143,13 +145,13 @@ function findWalkPath(from, to) {
     }
   }
 
-  if (!dist.has(to)) return [from, to];
+  if (!dist.has(to)) return fallback;
 
   const path = [to];
   let n = to;
   while (n !== from) {
     n = prev.get(n);
-    if (n === undefined) return [from, to];
+    if (n === undefined) return fallback;
     path.push(n);
   }
   path.reverse();

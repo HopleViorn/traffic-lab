@@ -1,9 +1,11 @@
 import { TIME_SCALE } from './simulation/constants.js';
+import { createDefaultNetworkDefinition, createNetwork } from './simulation/network.js';
 import { createSimulation } from './simulation/simulation.js';
 import { createScene } from './render/scene.js';
 import { createInspector } from './ui/inspector.js';
 import { createHud } from './ui/hud.js';
 import { installControls } from './ui/controls.js';
+import { installEditorControls } from './ui/editor-controls.js';
 import { installDebugApi } from './debug.js';
 
 const canvas = document.getElementById('canvas');
@@ -14,27 +16,78 @@ window.addEventListener('error', (e) => {
   errorBox.textContent = 'JS 错误: ' + (e.message || e.error);
 });
 
-const sim = createSimulation();
+let definition = createDefaultNetworkDefinition();
+let sim = createSimulation({ network: createNetwork(definition) });
 const scene = createScene(canvas, sim);
-const inspector = createInspector(sim, scene);
-const hud = createHud(sim, inspector);
+let hud;
+let editState = null;
 
-const controls = installControls({ sim, scene, hud });
-installDebugApi({ sim, scene, hud });
+function bindSimulation() {
+  const inspector = createInspector(sim, scene);
+  hud = createHud(sim, inspector);
+  sim.onSelectionChange = () => {
+    if (scene.isFollowing()) scene.setFollow(sim.selectedPerson);
+    inspector.update();
+  };
+  sim.onDayChange = () => hud.update(true);
+  sim.onReset = () => {
+    scene.resize();
+    hud.update(true);
+  };
+}
 
-sim.onSelectionChange = () => {
-  // 跟随模式下换人，镜头跟着换
-  if (scene.isFollowing()) scene.setFollow(sim.selectedPerson);
-  inspector.update();
-};
-sim.onDayChange = () => hud.update(true);
-sim.onReset = () => {
-  scene.resize();
-  hud.update(true);
-};
+const editor = installEditorControls({
+  canvas,
+  scene,
+  getDefinition: () => definition,
+  onEnter() {
+    editState = { paused: sim.paused, follow: scene.getFollow() };
+    sim.paused = true;
+    scene.setFollow(null);
+    scene.stopMotion();
+    controls.syncSimulation();
+  },
+  onApply(draft, network) {
+    // 先完整初始化新实例；构建或初始化失败时不触碰活跃实例。
+    const next = createSimulation({ network });
+    next.reset();
+    next.speed = sim.speed;
+    next.paused = true;
+    sim.onSelectionChange = null;
+    sim.onDayChange = null;
+    sim.onReset = null;
+    definition = draft;
+    sim = next;
+    scene.setSimulation(next);
+    bindSimulation();
+  },
+  onClose(applied) {
+    sim.paused = editState.paused;
+    if (!applied) scene.setFollow(editState.follow);
+    editState = null;
+    // HUD 先同步选中面板的显隐，移动端全图适配才能得到最终高度。
+    hud.update(true);
+    scene.resize();
+    if (applied) scene.fit(false);
+    scene.draw();
+    controls.syncSimulation();
+  }
+});
+const controls = installControls({ getSimulation: () => sim, scene, editor });
+// 调试 API 安装一次，按调用时的实例取状态；编辑中禁止手动推进和选人。
+const debugSim = new Proxy({}, {
+  get(_target, key) {
+    if (key === 'step' || key === 'selectPerson') {
+      return (...args) => { if (!editor.isActive()) return sim[key](...args); };
+    }
+    return sim[key];
+  }
+});
+installDebugApi({ sim: debugSim, scene, hud: { update: (...args) => hud.update(...args) } });
 
 document.getElementById('personDetail').open = window.innerWidth >= 820;
 
+bindSimulation();
 sim.reset();
 scene.resize();
 

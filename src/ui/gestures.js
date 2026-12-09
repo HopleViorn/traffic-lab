@@ -1,8 +1,9 @@
 // 画布手势：拖拽平移、滚轮 / 双指缩放、双击放大、松手惯性、点选。
 // 所有交互都落到 scene 的 target 视图上，由 scene.updateView 做平滑。
-export function installGestures({ canvas, scene, onTap }) {
+export function installGestures({ canvas, scene, onTap, onDragStart, allowDoubleTap = () => true }) {
   const pointers = new Map();
   let drag = null;
+  let objectDrag = null;
   let pinch = null;
   let lastTap = { t: 0, x: 0, y: 0 };
 
@@ -41,9 +42,13 @@ export function installGestures({ canvas, scene, onTap }) {
     scene.stopMotion();
 
     if (pointers.size === 1) {
-      drag = newDrag(local(ev), false);
+      const p = pointers.get(ev.pointerId);
+      drag = newDrag(p, false);
+      objectDrag = onDragStart?.(p.x, p.y, ev) ?? null;
       canvas.classList.add('dragging');
     } else if (pointers.size === 2) {
+      objectDrag?.cancel();
+      objectDrag = null;
       drag = null;
       pinch = pinchState();
     }
@@ -73,6 +78,10 @@ export function installGestures({ canvas, scene, onTap }) {
     if (!drag.moved && Math.hypot(p.x - drag.sx, p.y - drag.sy) > 5) drag.moved = true;
     if (!drag.moved) return;
 
+    if (objectDrag) {
+      objectDrag.move(p.x, p.y);
+      return;
+    }
     scene.panBy(dx, dy);
 
     // 指数滑动平均估速度，松手后交给 scene 做惯性
@@ -103,15 +112,23 @@ export function installGestures({ canvas, scene, onTap }) {
 
     canvas.classList.remove('dragging');
     const d = drag;
+    const object = objectDrag;
     drag = null;
+    objectDrag = null;
     pinch = null;
     if (!d) return;
 
     const now = performance.now();
+    if (object) {
+      if (d.moved && ev.type === 'pointerup') object.end(p.x, p.y);
+      else object.cancel();
+      if (d.moved) return;
+    }
 
     if (!d.moved && ev.type === 'pointerup' && now - d.t < 500) {
-      const isDouble = now - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 32;
-      lastTap = isDouble ? { t: 0, x: p.x, y: p.y } : { t: now, x: p.x, y: p.y };
+      const doubleTap = allowDoubleTap();
+      const isDouble = doubleTap && lastTap.t > 0 && now - lastTap.t < 320 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 32;
+      lastTap = !doubleTap || isDouble ? { t: 0, x: p.x, y: p.y } : { t: now, x: p.x, y: p.y };
       if (isDouble) scene.zoomAt(p.x, p.y, 1.8, true);
       else if (onTap) onTap(p.x, p.y, ev);
       return;

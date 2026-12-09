@@ -2,6 +2,7 @@ import { clockAt, stateLabel, fmtDistance } from './format.js';
 
 export function createInspector(sim, scene) {
   const $ = (id) => document.getElementById(id);
+  const nodeLabel = (n) => n.gx == null || n.gy == null ? `#${n.sourceId}` : `(${n.gx},${n.gy})`;
   let hadSelection = false;
 
 function update() {
@@ -35,7 +36,7 @@ function update() {
 
   $('personTitle').textContent = 'P' + p.id;
   $('personBadge').textContent = p.mode === 'car' ? '驾车 · 1人/车' : '地铁 · 10人/列';
-  $('personOD').textContent = `(${home.gx},${home.gy}) → (${work.gx},${work.gy})`;
+  $('personOD').textContent = `${nodeLabel(home)} → ${nodeLabel(work)}`;
   $('personMode').textContent = p.mode === 'car'
     ? '驾车（占用 1 辆车）'
     : '地铁（占用 1 个座位）';
@@ -69,7 +70,7 @@ function update() {
     const car = sim.cars.find(c => c.id === p.carId);
     if (car) {
       const edge = sim.net.edges[car.edge];
-      detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 车辆 #${car.id} · 当前 (${nodes[edge.from].gx},${nodes[edge.from].gy}) → (${nodes[edge.to].gx},${nodes[edge.to].gy}) · ${(car.v * 3.6).toFixed(0)} km/h · 剩余 ${Math.max(0, car.route.length - 1)} 段`;
+      detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 车辆 #${car.id} · 当前 ${nodeLabel(nodes[edge.from])} → ${nodeLabel(nodes[edge.to])} · ${(car.v * 3.6).toFixed(0)} km/h · 剩余 ${Math.max(0, car.route.length - 1)} 段`;
     } else {
       detail = '车辆正在进入/离开路网…';
     }
