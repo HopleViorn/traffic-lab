@@ -873,7 +873,7 @@ function update(dt) {
 
     requireState(data && finite(data.simTime, data.dayStart) && data.simTime >= data.dayStart && data.dayStart >= 0
       && uint(data.dayIndex, 1) && uint(data.nextCarId, 1) && typeof data.paused === 'boolean'
-      && Number.isFinite(data.speedMultiplier) && data.speedMultiplier > 0 && data.speedMultiplier <= 3
+      && Number.isFinite(data.speedMultiplier) && data.speedMultiplier > 0 && data.speedMultiplier <= 5   // 面板提供 1/2/3/5×
       && counts.every(k => uint(data.counts?.[k], 0, 2 * POPULATION))
       && uint(data.randomState, 0, 0xffffffff) && typeof random.setState === 'function'
       && (data.selectedPersonId === null || validPersonId(data.selectedPersonId))

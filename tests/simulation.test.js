@@ -551,6 +551,18 @@ test('存档保留不再重试的通勤者，并拒绝无效引用', () => {
   assert.deepEqual(sim.createSnapshot(), snapshot);
 });
 
+test('速度倍率支持到 5×，存档拒绝超范围倍率', () => {
+  const sim = makeSim(7);
+  sim.step(0.1);
+  const base = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  for (const speed of [1, 2, 3, 5]) {
+    const snapshot = { ...base, speedMultiplier: speed };
+    assert.equal(createSimulation({ snapshot }).speed, speed);
+  }
+  assert.throws(() => createSimulation({ snapshot: { ...base, speedMultiplier: 6 } }), /仿真状态无效/);
+  assert.throws(() => createSimulation({ snapshot: { ...base, speedMultiplier: 0 } }), /仿真状态无效/);
+});
+
 test('驾车 ETA 随在途进度更新，真实到达产生样本，超时不产生样本', () => {
   const definition = makeCorridor({ metro: false });
   const sim = makeSim(1, definition);
