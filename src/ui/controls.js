@@ -55,7 +55,7 @@ export function installControls({ getSimulation, scene, editor, navigation, save
       : pool[Math.floor(Math.random() * pool.length)];
   };
 
-  $('lookBtn').addEventListener('click', () => {
+  const lookNextPerson = () => {
     if (editor.isActive()) return;
     const sim = getSimulation();
     const next = nextPerson(sim);
@@ -66,7 +66,10 @@ export function installControls({ getSimulation, scene, editor, navigation, save
       const pos = scene.personPosition(next);
       scene.centerOn(pos.x, pos.y, true);
     }
-  });
+  };
+
+  // 按钮在移动端已移除，键盘 N 仍可换人
+  $('lookBtn')?.addEventListener('click', lookNextPerson);
 
   // ---------- 分段控件 ----------
   const bindSegmented = (id, attr, apply) => {
@@ -193,7 +196,7 @@ export function installControls({ getSimulation, scene, editor, navigation, save
         followBtn.click();
         break;
       case 'n': case 'N':
-        $('lookBtn').click();
+        lookNextPerson();
         break;
       case 'p': case 'P': {
         if (editor.isActive()) return;

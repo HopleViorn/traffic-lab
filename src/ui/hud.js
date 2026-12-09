@@ -54,9 +54,9 @@ export function createHud(sim, inspector) {
     if (roster !== trainRoster) {
       trainRoster = roster;
       const section = $('trainSection');
-      const strip = $('trainStrip');
+      const strip = $('trainStrip');      // 移动端列车条已移除，允许为空
       section.querySelectorAll('.train-row').forEach(row => row.remove());
-      strip.replaceChildren();
+      strip?.replaceChildren();
       const lineCounts = new Map();
       trainLoads = sim.trains.map((train, i) => {
         const line = sim.net.metro.lineById.get(train.lineId);
@@ -74,10 +74,12 @@ export function createHud(sim, inspector) {
           parent.append(row);
           return value;
         }
-        return [add(section, 'train-row', 'train'), add(strip, 'train-chip', 'strip')];
+        return [add(section, 'train-row', 'train'), strip ? add(strip, 'train-chip', 'strip') : null].filter(Boolean);
       });
       if (!trainLoads.length) {
-        for (const [parent, rowClass] of [[section, 'train-row'], [strip, 'train-chip']]) {
+        const targets = [[section, 'train-row']];
+        if (strip) targets.push([strip, 'train-chip']);
+        for (const [parent, rowClass] of targets) {
           const row = document.createElement('span');
           row.className = rowClass;
           row.textContent = '无地铁列车';

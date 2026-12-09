@@ -28,8 +28,6 @@
       </div>
     </header>
 
-    <div id="mobileHint">点“看一个人”查看个体 · 双指缩放 / 拖动平移</div>
-
     <div id="panels">
       <aside id="controls">
         <div class="panel-head">
@@ -41,7 +39,6 @@
           <div class="row">
             <button id="pauseBtn" class="btn primary" aria-pressed="false">暂停</button>
             <button id="resetBtn" class="btn">重置</button>
-            <button id="lookBtn" class="btn">看一个人</button>
             <button id="editNetwork" class="btn" aria-controls="networkEditor" aria-expanded="false">编辑路网</button>
           </div>
 
@@ -66,34 +63,54 @@
 
           <div class="field nav-field" id="navField">
             <button id="navToggle" class="btn" type="button" aria-pressed="false" aria-controls="navPanel">导航图层</button>
+            <div id="navSummary" class="nav-summary">
+              <div class="nav-summary-main">
+                <b id="navSummaryRoute">未设起终点</b>
+                <small id="navSummaryTrip">设好起终点后这里显示行程与到达时刻</small>
+              </div>
+              <button id="navQuickOrigin" class="btn" type="button" aria-label="在地图上设起点">起点</button>
+              <button id="navQuickDest" class="btn" type="button" aria-label="在地图上设终点">终点</button>
+              <button id="navExpand" class="btn" type="button" aria-expanded="false" aria-controls="navPanel">展开</button>
+              <button id="navClose" class="icon-btn" type="button" aria-label="关闭导航图层">×</button>
+            </div>
             <div id="navPanel" class="nav-panel" hidden>
-              <div class="row" role="group" aria-label="在地图上点选起终点">
+              <div class="row nav-pick-row" role="group" aria-label="在地图上点选起终点">
                 <button id="navPickOrigin" class="btn" type="button" aria-pressed="false">设起点</button>
                 <button id="navPickDestination" class="btn" type="button" aria-pressed="false">设终点</button>
+                <button id="navCancelPick" class="btn" type="button" hidden>取消</button>
               </div>
               <div class="nav-selects">
-                <label for="navOriginSelect">起点</label>
-                <select id="navOriginSelect"></select>
-                <label for="navDestinationSelect">终点</label>
-                <select id="navDestinationSelect"></select>
+                <div class="nav-point">
+                  <label for="navOriginSelect">起点</label>
+                  <select id="navOriginSelect"></select>
+                </div>
+                <div class="nav-point">
+                  <label for="navDestinationSelect">终点</label>
+                  <select id="navDestinationSelect"></select>
+                </div>
               </div>
-              <div class="row">
+              <div class="nav-actions">
                 <button id="navSwap" class="btn" type="button" title="交换起点和终点" aria-label="交换起点和终点">交换</button>
                 <button id="navClear" class="btn" type="button">清除</button>
               </div>
               <p id="navStatus" class="nav-note" role="status" aria-live="polite"></p>
               <p id="navCandidate" class="nav-note nav-candidate"></p>
-              <div class="nav-kv"><span>模拟时钟</span><b id="navClock">—</b></div>
-              <div class="nav-kv" title="预计到达时刻与行程时间均按仿真秒计"><span>预计到达</span><b id="navEta">—</b></div>
-              <div class="nav-kv" title="行程时间按仿真秒计，含信号等待"><span>行程</span><b id="navTrip">—</b></div>
-              <div class="nav-kv" title="推荐路线各路段拥堵延迟之和，按仿真秒计"><span>拥堵附加</span><b id="navDelay">—</b></div>
+              <div class="nav-readouts">
+                <div class="nav-kv"><span>模拟时钟</span><b id="navClock">—</b></div>
+                <div class="nav-kv" title="预计到达时刻与行程时间均按仿真秒计"><span>预计到达</span><b id="navEta">—</b></div>
+                <div class="nav-kv" title="行程时间按仿真秒计，含信号等待"><span>行程</span><b id="navTrip">—</b></div>
+                <div class="nav-kv" title="推荐路线各路段拥堵延迟之和，按仿真秒计"><span>拥堵附加</span><b id="navDelay">—</b></div>
+              </div>
               <div class="nav-legend" aria-label="导航图例">
                 <span><i style="background:#34d399"></i>畅通</span>
                 <span><i style="background:#facc15"></i>缓行</span>
                 <span><i style="background:#fb7185"></i>拥堵</span>
                 <span><i class="nav-route" style="background:#38bdf8"></i>推荐路线</span>
               </div>
-              <p class="nav-note">道路颜色按预计附加时间占自由流时间的比例：&lt;25% 畅通，25–&lt;75% 缓行，≥75% 拥堵。</p>
+              <details class="nav-help" id="navHelp">
+                <summary>颜色说明</summary>
+                <p class="nav-note">道路颜色按预计附加时间占自由流时间的比例：&lt;25% 畅通，25–&lt;75% 缓行，≥75% 拥堵。</p>
+              </details>
             </div>
           </div>
 
@@ -110,11 +127,8 @@
           <div class="kv"><span>时段</span><b id="dayLabel">第 1 天</b></div>
           <div class="kv"><span>早 / 晚高峰</span><b><span id="statMorning">—</span> · <span id="statEvening">—</span></b></div>
 
-          <p class="hint">滚轮 / 双指缩放，拖动平移，双击放大；点车辆或行人看个体。快捷键：空格暂停，<kbd>N</kbd> 换人，<kbd>F</kbd> 跟随，<kbd>P</kbd> 切路径，<kbd>0</kbd> 回到全图。</p>
         </div>
       </aside>
-
-      <div id="trainStrip" aria-label="地铁列车载客量"></div>
 
       <aside id="inspector">
         <div class="panel-head">

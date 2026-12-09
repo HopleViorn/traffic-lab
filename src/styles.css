@@ -171,10 +171,6 @@ canvas.dragging{cursor:grabbing}
 .seg-btn:hover{color:var(--text)}
 .seg-btn.active{background:rgba(56,189,248,.2);color:#bae6fd;box-shadow:0 0 0 1px rgba(56,189,248,.28) inset}
 
-.hint{
-  font-size:11px;line-height:1.6;color:var(--muted);
-  margin:12px 0 0;border-top:1px solid var(--line);padding-top:10px;
-}
 kbd{
   font-family:ui-monospace,monospace;font-size:10px;
   padding:1px 4px;border-radius:5px;
@@ -274,8 +270,6 @@ kbd{
   background:#7f1d1d;color:#fecaca;padding:8px 12px;border-radius:8px;
   font-size:11px;display:none;z-index:99;max-width:90vw;
 }
-#mobileHint{display:none}
-#trainStrip{display:none}
 
 /* ---------- 路网编辑 ---------- */
 #networkEditor{
@@ -360,7 +354,7 @@ kbd{
 #networkEditor.collapsed .editor-actions{display:none}
 .editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
 .btn:disabled{opacity:.42;cursor:default}
-body.is-editing :is(#controls,#inspector,#trainStrip,#mobileHint,#legend,#followBtn){display:none}
+body.is-editing :is(#controls,#inspector,#legend,#followBtn){display:none}
 body.is-editing canvas[data-tool]:not([data-tool="select"]){cursor:crosshair}
 body.is-editing canvas.dragging{cursor:grabbing}
 
@@ -380,17 +374,7 @@ body.is-editing canvas.dragging{cursor:grabbing}
   .stat b{font-size:12px}
   .stat small{font-size:8px;letter-spacing:0;white-space:nowrap}
 
-  #mobileHint{
-    display:block;position:absolute;z-index:12;
-    top:calc(64px + var(--safe-t));left:10px;right:64px;
-    font-size:10px;color:var(--muted);background:rgba(13,23,42,.72);
-    border:1px solid var(--line);padding:4px 9px;border-radius:999px;
-    pointer-events:none;width:fit-content;max-width:calc(100vw - 80px);
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  }
-  body.has-selection #mobileHint{display:none}
-
-  /* 底部堆叠：个体面板 → 列车条 → 控制台 */
+  /* 底部堆叠：个体面板 → 控制台 */
   #panels{
     position:absolute;z-index:15;
     left:calc(10px + var(--safe-l));right:calc(10px + var(--safe-r));
@@ -405,7 +389,6 @@ body.is-editing canvas.dragging{cursor:grabbing}
   body.has-selection:not(.is-editing) #inspector{display:block}
   #controls.collapsed .panel-body{display:flex}
   #inspector.collapsed .panel-body{display:block}
-  #trainStrip{order:2}
   #controls{order:3}
 
   #controls .panel-head{display:none}
@@ -416,7 +399,7 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #controls .field label{font-size:10px;margin-bottom:4px}
   #controls .panel-body{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
   #controls .row{flex:1 1 100%}
-  #controls .kv,#controls .hint{display:none}
+  #controls .kv{display:none}
   #controls .save-field{flex:1 1 100%}
   #controls .save-field .row{margin-bottom:6px}
   .save-note{font-size:10px}
@@ -427,16 +410,6 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #trainSection,#personModeRow{display:none}
   .mobile-only{display:inline-flex}
   .desktop-only{display:none}
-
-  #trainStrip{
-    display:flex;gap:6px;pointer-events:auto;overflow-x:auto;overscroll-behavior-x:contain;
-  }
-  .train-chip{
-    flex:1 0 auto;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;
-    font-size:9px;color:var(--muted);background:rgba(13,23,42,.82);
-    border:1px solid var(--line);border-radius:8px;padding:4px 6px;
-  }
-  .train-chip b{color:#7dd3fc;font-family:ui-monospace,monospace;font-weight:500}
 
   #zoomControls{
     right:calc(10px + var(--safe-r));bottom:auto;
@@ -462,7 +435,6 @@ body.is-editing canvas.dragging{cursor:grabbing}
 
 @media (max-width:820px) and (max-height:520px){
   #inspector{max-height:44vh}
-  #mobileHint{display:none}
 }
 
 /* ---------- 导航图层 ---------- */
@@ -470,16 +442,18 @@ body.is-editing canvas.dragging{cursor:grabbing}
 .nav-panel[hidden]{display:none}
 .nav-panel:not([hidden]){display:grid;gap:8px;margin-top:8px}
 .nav-panel .row{margin:0}
-.nav-selects{
-  display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 8px;align-items:center;
-}
-.nav-selects label{margin:0;font-size:11px;color:var(--muted);white-space:nowrap}
-.nav-selects select{
+.nav-selects{display:grid;gap:6px}
+.nav-point{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
+.nav-point label{margin:0;font-size:11px;color:var(--muted);white-space:nowrap}
+.nav-point select{
   min-width:0;width:100%;height:32px;padding:4px 6px;
   border:1px solid var(--line-strong);border-radius:8px;
   background:#131f34;color:var(--text);font:inherit;font-size:12px;color-scheme:dark;
 }
-.nav-selects select:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.nav-point select:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.nav-actions{display:flex;gap:8px}
+.nav-actions .btn{flex:1}
+.nav-readouts{display:contents}
 .nav-note{font-size:11px;line-height:1.5;margin:0;color:var(--muted);overflow-wrap:anywhere}
 #navStatus{color:#bae6fd}
 /* 候选提示固定占一行，指针移动时面板高度不抖 */
@@ -499,11 +473,99 @@ body.is-editing canvas.dragging{cursor:grabbing}
   margin-right:5px;vertical-align:middle;
 }
 .nav-legend .nav-route{width:12px;height:3px}
+/* 桌面宽度足够，说明文字直接展开，不显示折叠标题 */
+.nav-help summary{display:none}
+@media (min-width:821px){
+  .nav-help:not([open]) > .nav-note{display:block}
+}
+/* 摘要条只在移动端出现，桌面始终是完整面板 */
+.nav-summary{display:none}
 
 @media (max-width:820px){
+  /* 底部控制台整体成为唯一滚动区：导航不再被裁进 34vh 的小窗里再滚一次 */
+  #controls .panel-body{
+    max-height:min(52vh, 460px);
+    max-height:min(52dvh, 460px);
+    overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+  }
+  /* 摘要态：设好起终点后只留一行读数，把地图还回去 */
+  .nav-summary{
+    display:none;align-items:center;gap:8px;justify-content:space-between;
+    margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:12px;
+    background:rgba(9,16,30,.55);
+  }
+  #navField.is-open:not(.is-expanded) .nav-summary{display:flex}
+  #navField.is-open:not(.is-expanded) .nav-panel{display:none}
+  #navField:not(.is-open) .nav-summary,
+  body.nav-picking .nav-summary{display:none}
+  .nav-summary-main{display:grid;gap:2px;min-width:0;flex:1 1 auto}
+  .nav-summary-main b{
+    font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  /* 一个小圆点，表示导航图层正开着 */
+  .nav-summary-main b::before{
+    content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
+    background:#38bdf8;margin-right:6px;vertical-align:1px;
+    box-shadow:0 0 6px rgba(56,189,248,.9);
+  }
+  .nav-summary-main small{
+    font-size:10.5px;color:var(--muted);white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;
+  }
+  #navField:not(.has-route) .nav-summary-main small{display:none}
+  .nav-summary .btn{flex:0 0 auto;width:auto;min-height:36px;padding:0 12px;font-size:12px}
+  .nav-summary #navQuickOrigin,
+  .nav-summary #navQuickDest{padding:0 10px;font-weight:600}
+  .nav-summary #navClose{flex:0 0 auto;width:34px;height:34px;font-size:15px}
+  /* 展开调整时不再挤掉其它控件，面板内部整体滚动即可 */
+  body.nav-compact #controls .panel-body > :not(.nav-field){display:none}
+  body.nav-compact #navToggle{display:none}
+  body.nav-compact .nav-field{margin:0}
+  /* 点选时摘要让位给“提示 + 取消”，面板必须重新露出 */
+  body.nav-picking #navField.is-open .nav-panel{display:grid}
+  body.nav-picking #navField.is-open .nav-summary{display:none}
   /* 导航整块独占一行，仍然留在底部控制台里，不盖地图 */
   #navField{flex:1 1 100%}
-  .nav-panel{max-height:34vh;overflow:auto;overscroll-behavior:contain}
-  .nav-panel .btn{min-height:36px}
-  .nav-selects select{height:36px;font-size:16px}
+  .nav-panel{max-height:none;overflow:visible}
+  .nav-panel:not([hidden]){gap:9px;margin-top:9px}
+  .nav-panel .btn{min-height:40px;font-size:12px}
+  #navCancelPick{
+    flex:0 0 auto;padding:0 12px;color:#fecdd3;
+    background:rgba(251,113,133,.16);border-color:rgba(251,113,133,.5);
+  }
+  /* 起点 / 终点并排，标签压在各自的输入框上 */
+  .nav-selects{grid-template-columns:1fr 1fr;gap:8px}
+  .nav-point{grid-template-columns:1fr;gap:4px}
+  .nav-point label{font-size:10px;letter-spacing:.04em}
+  .nav-point select{height:40px;font-size:15px}
+  .nav-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  /* 读数改成 2×2 小卡片，比四行带分隔线的长条省一半高度 */
+  .nav-readouts{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .nav-kv{
+    display:grid;gap:1px;padding:7px 9px;border-radius:10px;
+    border:1px solid rgba(148,163,184,.16);background:rgba(9,16,30,.5);
+  }
+  .nav-kv span{font-size:10px}
+  .nav-kv b{font-size:12.5px;text-align:left;white-space:normal;line-height:1.35}
+  #navStatus{font-size:11.5px}
+  #navCandidate{display:none}      /* 触屏没有悬停候选，省掉一行 */
+  .nav-legend{font-size:9.5px;gap:2px 8px}
+  .nav-help{font-size:10.5px}
+  .nav-help summary{display:block;color:var(--muted);padding:2px 0;cursor:pointer}
+  .nav-help[open] summary{margin-bottom:3px}
+
+  /* 点选起终点时收起面板，把地图让出来（只留一行提示 + 取消） */
+  body.nav-picking #controls .panel-body > :not(.nav-field){display:none}
+  body.nav-picking .nav-panel > :not(.nav-pick-row):not(#navStatus){display:none}
+  body.nav-picking #navStatus{
+    margin:0;padding:9px 11px;border-radius:10px;color:#e0f2fe;font-size:12px;
+    background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.4);
+  }
 }
+
+@media (max-width:820px) and (max-height:520px){
+  /* 横屏窄高：面板再多也不能吃掉地图 */
+  #controls .panel-body{max-height:min(62dvh, 300px)}
+}
+

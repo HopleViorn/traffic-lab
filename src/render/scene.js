@@ -1405,7 +1405,7 @@ function insets() {
 
   if (isMobileLayout()) {
     let dockTop = Infinity;
-    for (const id of ['inspector', 'trainStrip', 'controls', 'networkEditor']) {
+    for (const id of ['inspector', 'controls', 'networkEditor']) {
       const r = rectOf(id);
       if (r) dockTop = Math.min(dockTop, r.top);
     }
