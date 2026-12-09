@@ -1,14 +1,19 @@
-import { CAR_LENGTH, ENTRY_CLEARANCE, LOCAL_SPEED, MAX_SPEED, M_PER_PX, ROAD_SPEC } from './constants.js';
+import {
+  CAR_LENGTH, ENTRY_CLEARANCE, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_SPEC
+} from './constants.js';
+import { createMetroPlanner } from './metro.js';
 import { createNetwork } from './network.js';
 import { createRouter } from './routing.js';
 
 export const MIN_EDIT_SPEED = 10 / 3.6;
-const isGround = (road) => road.roadClass === 'local' || road.roadClass === 'arterial';
+export const MAX_EDIT_TRAINS = 12;
+const GEOMETRY_EPSILON = 1e-7;
+const isGround = ({ roadClass }) => roadClass === 'local' || roadClass === 'arterial';
 const validId = (id) => Number.isSafeInteger(id) && id >= 0;
 const samePair = (road, a, b) => (road.from === a && road.to === b) || (road.from === b && road.to === a);
 const validSpeed = (speed) => Number.isFinite(speed) && speed >= MIN_EDIT_SPEED && speed <= MAX_SPEED;
-const isAligned = (a, b) => a.x === b.x || a.y === b.y;
 const atSamePoint = (a, b) => a.x === b.x && a.y === b.y;
+const validName = (name) => typeof name === 'string' && name.trim().length > 0;
 
 function fail(message, target = {}) {
   throw Object.assign(new Error(message), target);
@@ -18,8 +23,11 @@ export function createNetworkEditor(definition) {
   let draft = structuredClone(definition);
   const past = [];
   const future = [];
-  let nextNodeId = Math.max(draft.nextNodeId ?? 0, 1 + Math.max(-1, ...draft.nodes.map(n => n.id)));
-  let nextRoadId = Math.max(draft.nextRoadId ?? 0, 1 + Math.max(-1, ...draft.roads.map(r => r.id)));
+  const nextId = (field, items) => items.reduce((id, item) => Math.max(id, item.id + 1), draft[field] ?? 0);
+  let nextNodeId = nextId('nextNodeId', draft.nodes);
+  let nextRoadId = nextId('nextRoadId', draft.roads);
+  let nextStationId = nextId('nextStationId', draft.stations);
+  let nextLineId = nextId('nextLineId', draft.lines);
 
   function commit(update) {
     const next = structuredClone(draft);
@@ -39,6 +47,38 @@ export function createNetworkEditor(definition) {
     return doc.roads.find(r => r.id === id) ?? fail('找不到这条道路。', { roadId: id });
   }
 
+  function getStation(doc, id) {
+    return doc.stations.find(s => s.id === id) ?? fail('找不到这个车站。', { stationId: id });
+  }
+
+  function checkStationNode(doc, nodeId, stationId) {
+    checkStationLocation(nodeId, doc.nodes.find(n => n.id === nodeId), stationId);
+    if (doc.stations.some(s => s.id !== stationId && s.nodeId === nodeId)) {
+      fail('每个路口只能关联一个地铁站。', { nodeId, stationId });
+    }
+  }
+
+  function removeStations(doc, ids) {
+    if (!ids.size) return;
+    doc.stations = doc.stations.filter(s => !ids.has(s.id));
+    for (const line of doc.lines) line.stationIds = line.stationIds.filter(id => !ids.has(id));
+  }
+
+  function updateRole(doc, node, field, value) {
+    if (value === undefined) return false;
+    const columns = doc[field];
+    if (typeof value !== 'boolean') fail('通勤路口属性无效。', { nodeId: node.id });
+    if (columns.some(column => column.includes(node.id)) === value) return false;
+    if (!value) {
+      doc[field] = columns.map(column => column.filter(id => id !== node.id)).filter(column => column.length);
+    } else {
+      const column = node.gx == null ? null : columns.find(ids => ids.some(id => getNode(doc, id).gx === node.gx));
+      if (column) column.push(node.id);
+      else columns.push([node.id]);
+    }
+    return true;
+  }
+
   function checkPosition(doc, x, y, id) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) fail('请输入有效的路口坐标。');
     if (doc.nodes.some(n => n.id !== id && atSamePoint(n, { x, y }))) {
@@ -47,51 +87,102 @@ export function createNetworkEditor(definition) {
   }
 
   return {
-    get draft() { return { ...draft, nextNodeId, nextRoadId }; },
+    get draft() { return { ...draft, nextNodeId, nextRoadId, nextStationId, nextLineId }; },
     get canUndo() { return past.length > 0; },
     get canRedo() { return future.length > 0; },
     addNode: (x, y) => commit(doc => {
       checkPosition(doc, x, y);
       const id = nextNodeId++;
-      doc.nodes.push({ id, x, y, gx: null, gy: null, express: false, locked: false });
+      doc.nodes.push({ id, x, y, gx: null, gy: null, express: false, signalized: false });
       return id;
     }),
     moveNode: (id, x, y) => commit(doc => {
       const n = getNode(doc, id);
-      if (n.locked) fail('场景锚点不能移动。', { nodeId: id });
       checkPosition(doc, x, y, id);
       if (atSamePoint(n, { x, y })) return false;
       Object.assign(n, { x, y });
     }),
+    updateNode: (id, { express, signalized, home, work }) => commit(doc => {
+      const n = getNode(doc, id);
+      let changed = false;
+      for (const [field, value] of Object.entries({ express, signalized })) {
+        if (value === undefined) continue;
+        if (typeof value !== 'boolean') fail('路口属性无效。', { nodeId: id });
+        if ((field === 'express' ? Boolean(n.express) : n.signalized) === value) continue;
+        n[field] = value;
+        changed = true;
+      }
+      const homeChanged = updateRole(doc, n, 'homeColumns', home);
+      const workChanged = updateRole(doc, n, 'workColumns', work);
+      return changed || homeChanged || workChanged ? undefined : false;
+    }),
     removeNode: (id) => commit(doc => {
-      if (getNode(doc, id).locked) fail('场景锚点不能删除。', { nodeId: id });
+      const n = getNode(doc, id);
+      updateRole(doc, n, 'homeColumns', false);
+      updateRole(doc, n, 'workColumns', false);
       doc.nodes = doc.nodes.filter(n => n.id !== id);
       doc.roads = doc.roads.filter(r => r.from !== id && r.to !== id);
+      removeStations(doc, new Set(doc.stations.filter(s => s.nodeId === id).map(s => s.id)));
     }),
     addRoad: (from, to) => commit(doc => {
       const a = getNode(doc, from);
       const b = getNode(doc, to);
-      if (a.express || b.express) fail('只能连接地面路口。');
       if (from === to) fail('请选择两个不同的路口。', { nodeId: from });
-      if (!isAligned(a, b)) fail('两个路口必须在同一水平线或垂直线上。', { nodeId: to });
       if (doc.roads.some(r => samePair(r, from, to))) fail('这两个路口之间已有道路。');
       const id = nextRoadId++;
-      doc.roads.push({ id, from, to, speed: LOCAL_SPEED, roadClass: 'local', lanes: 1, walkable: true, locked: false });
+      const [roadClass, speed] = a.express && b.express ? ['expressway', EXPRESS_SPEED] :
+        a.express || b.express ? ['ramp', RAMP_SPEED] : ['local', LOCAL_SPEED];
+      doc.roads.push({ id, from, to, speed, roadClass, lanes: ROAD_SPEC[roadClass].lanes, walkable: roadClass === 'local' });
       return id;
     }),
-    updateRoad: (id, { roadClass, speed }) => commit(doc => {
+    updateRoad: (id, patch) => commit(doc => {
       const r = getRoad(doc, id);
-      if (r.locked) fail('快速路和匝道不能修改。', { roadId: id });
-      roadClass ??= r.roadClass;
-      speed ??= r.speed;
-      if (!isGround({ roadClass })) fail('请选择支路或主干路。', { roadId: id });
+      const { roadClass = r.roadClass, speed = r.speed, walkable = r.walkable } = patch;
+      if (!Object.hasOwn(ROAD_SPEC, roadClass)) fail('请选择有效的道路等级。', { roadId: id });
       if (!validSpeed(speed)) fail('限速必须在 10–100 km/h 之间。', { roadId: id });
-      if (r.roadClass === roadClass && r.speed === speed) return false;
-      Object.assign(r, { roadClass, speed, lanes: ROAD_SPEC[roadClass].lanes });
+      if (typeof walkable !== 'boolean') fail('道路步行属性无效。', { roadId: id });
+      if (r.roadClass === roadClass && r.speed === speed && r.walkable === walkable) return false;
+      Object.assign(r, { roadClass, speed, walkable, lanes: ROAD_SPEC[roadClass].lanes });
     }),
     removeRoad: (id) => commit(doc => {
-      if (getRoad(doc, id).locked) fail('快速路和匝道不能删除。', { roadId: id });
+      getRoad(doc, id);
       doc.roads = doc.roads.filter(r => r.id !== id);
+    }),
+    addStation: (nodeId) => commit(doc => {
+      checkStationNode(doc, nodeId);
+      const id = nextStationId++;
+      doc.stations.push({ id, nodeId, name: `S${id}` });
+      return id;
+    }),
+    updateStation: (id, patch) => commit(doc => {
+      const station = getStation(doc, id);
+      const { nodeId = station.nodeId, name = station.name } = patch;
+      if (!validName(name)) fail('请输入车站名称。', { stationId: id });
+      // 仅更新名称时，允许暂留由其他草稿更改造成的无效车站关联。
+      if (nodeId !== station.nodeId) checkStationNode(doc, nodeId, id);
+      if (nodeId === station.nodeId && name.trim() === station.name) return false;
+      Object.assign(station, { nodeId, name: name.trim() });
+    }),
+    removeStation: (id) => commit(doc => {
+      getStation(doc, id);
+      removeStations(doc, new Set([id]));
+    }),
+    addLine: () => commit(doc => {
+      const id = nextLineId++;
+      doc.lines.push({ id, name: `M${id + 1}`, color: '#34d399', stationIds: [], trainCount: 2 });
+      return id;
+    }),
+    updateLine: (id, patch) => commit(doc => {
+      const line = doc.lines.find(l => l.id === id) ?? fail('找不到这条地铁线路。', { lineId: id });
+      const { name = line.name, color = line.color, stationIds = line.stationIds, trainCount = line.trainCount } = patch;
+      validateLine({ id, name, color, stationIds, trainCount }, new Set(doc.stations.map(s => s.id)), false);
+      if (name.trim() === line.name && color === line.color && trainCount === line.trainCount &&
+        stationIds.length === line.stationIds.length && stationIds.every((stationId, i) => stationId === line.stationIds[i])) return false;
+      Object.assign(line, { name: name.trim(), color, stationIds: [...stationIds], trainCount });
+    }),
+    removeLine: (id) => commit(doc => {
+      if (!doc.lines.some(l => l.id === id)) fail('找不到这条地铁线路。', { lineId: id });
+      doc.lines = doc.lines.filter(l => l.id !== id);
     }),
     undo() {
       if (!past.length) return;
@@ -107,59 +198,85 @@ export function createNetworkEditor(definition) {
 }
 
 function between(x, a, b) {
-  return x >= Math.min(a, b) && x <= Math.max(a, b);
+  return x >= Math.min(a, b) - GEOMETRY_EPSILON && x <= Math.max(a, b) + GEOMETRY_EPSILON;
+}
+
+function sideOf(point, a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length = Math.hypot(dx, dy);
+  const dist = (dx / length) * (point.y - a.y) - (dy / length) * (point.x - a.x);
+  return Math.abs(dist) <= GEOMETRY_EPSILON ? 0 : Math.sign(dist);
 }
 
 function touches(point, a, b) {
-  return (a.x === b.x && point.x === a.x && between(point.y, a.y, b.y)) ||
-    (a.y === b.y && point.y === a.y && between(point.x, a.x, b.x));
+  return between(point.x, a.x, b.x) && between(point.y, a.y, b.y) && sideOf(point, a, b) === 0;
+}
+
+function overlaps(a, b, c, d) {
+  const axis = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y) ? 'x' : 'y';
+  const start = Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis]));
+  const end = Math.min(Math.max(a[axis], b[axis]), Math.max(c[axis], d[axis]));
+  return end - start > GEOMETRY_EPSILON;
 }
 
 function validateGroundGeometry(roads, nodes) {
-  for (const r of roads) {
-    const a = nodes.get(r.from);
-    const b = nodes.get(r.to);
-    if (!isAligned(a, b)) fail('地面道路必须是水平或垂直直线。', { roadId: r.id });
+  const segments = roads.map(r => ({ id: r.id, a: nodes.get(r.from), b: nodes.get(r.to) }));
+  for (const [i, { id, a, b }] of segments.entries()) {
+    for (let j = i + 1; j < segments.length; j++) {
+      const { id: otherId, a: c, b: d } = segments[j];
+      const s = sideOf(c, a, b), t = sideOf(d, a, b);
+      const u = sideOf(a, c, d), v = sideOf(b, c, d);
+      if (s === 0 && t === 0 && u === 0 && v === 0 && overlaps(a, b, c, d)) {
+        fail('两条地面道路重叠，请移除重复路段。', { roadId: otherId });
+      }
+      if (s * t < 0 && u * v < 0) {
+        fail('两条地面道路相交，请建立共用路口后分段连接。', { roadId: otherId });
+      }
+    }
     for (const n of nodes.values()) {
-      if (!n.express && n.id !== r.from && n.id !== r.to && touches(n, a, b)) {
-        fail('道路经过未连接的路口，请在该路口把道路分成两段。', { roadId: r.id, nodeId: n.id });
+      if (!n.express && n.id !== a.id && n.id !== b.id && touches(n, a, b)) {
+        fail('地面道路经过未连接的路口，请在该路口将道路分段连接。', { roadId: id, nodeId: n.id });
       }
     }
   }
-  const horizontal = roads.filter(r => nodes.get(r.from).y === nodes.get(r.to).y);
-  const vertical = roads.filter(r => nodes.get(r.from).x === nodes.get(r.to).x);
-  for (const h of horizontal) {
-    const a = nodes.get(h.from);
-    const b = nodes.get(h.to);
-    for (const v of vertical) {
-      if ([v.from, v.to].some(id => id === h.from || id === h.to)) continue;
-      const c = nodes.get(v.from);
-      const d = nodes.get(v.to);
-      if (between(c.x, a.x, b.x) && between(a.y, c.y, d.y)) {
-        fail('两条地面道路相交，请建立共用路口后分段连接。', { roadId: h.id });
-      }
-    }
+}
+
+function checkStationLocation(nodeId, node, stationId) {
+  if (!node || node.express) fail('地铁站必须关联存在的地面路口。', { nodeId, stationId });
+}
+
+function validateLine(line, stationIds, requireStops) {
+  const target = { lineId: line.id };
+  if (!validName(line.name)) fail('请输入地铁线路名称。', target);
+  if (typeof line.color !== 'string' || line.color.length !== 7 || !/^#[0-9a-f]{6}$/i.test(line.color)) {
+    fail('地铁线路颜色必须使用 #RRGGBB 格式。', target);
+  }
+  if (!Number.isInteger(line.trainCount) || line.trainCount < 1 || line.trainCount > MAX_EDIT_TRAINS) {
+    fail(`每条地铁线路须配置 1–${MAX_EDIT_TRAINS} 列车。`, target);
+  }
+  if (!Array.isArray(line.stationIds) || (requireStops && line.stationIds.length < 2)) {
+    fail('每条地铁线路至少需要两个不同的车站。', target);
+  }
+  if (new Set(line.stationIds).size !== line.stationIds.length || line.stationIds.some(id => !stationIds.has(id))) {
+    fail('地铁线路的停靠站不存在或重复。', target);
   }
 }
 
 function validateDemand(net) {
   const router = createRouter(net);
-  const canWalk = (from, to) => router.findWalkPath(from, to, { requireRoads: true });
+  const metro = createMetroPlanner(net, router);
   const homes = net.homeColumns.flat();
   const works = net.workColumns.flat();
-  const nearest = new Map([...homes, ...works].map(id => [id, net.nearestStation(id)]));
 
   for (const home of homes) {
     for (const work of works) {
+      if (home === work) continue;
       for (const [from, to] of [[home, work], [work, home]]) {
         const a = net.nodes[from].sourceId;
         const b = net.nodes[to].sourceId;
         if (!router.findRoute(from, to, 'free')) fail(`通勤路口 ${a} → ${b} 没有可行的驾车路线。`, { nodeId: a });
-        const fromStation = nearest.get(from);
-        const toStation = nearest.get(to);
-        const walkable = fromStation === toStation ? canWalk(from, to) :
-          canWalk(from, net.stationNodes[fromStation]) && canWalk(net.stationNodes[toStation], to);
-        if (!walkable) fail(`通勤路口 ${a} → ${b} 缺少可步行的地铁接驳路线。`, { nodeId: a });
+        if (!metro.plan(from, to)) fail(`通勤路口 ${a} → ${b} 缺少可步行的地铁接驳路线或直接步行路线。`, { nodeId: a });
       }
     }
   }
@@ -189,20 +306,35 @@ export function buildEditedNetwork(definition) {
     if (pairs.has(key)) fail('同一对路口不能连接多条道路。', target);
     pairs.add(key);
     if (!Object.hasOwn(ROAD_SPEC, r.roadClass) || !validSpeed(r.speed)) fail('道路等级或限速无效。', target);
+    if (typeof r.walkable !== 'boolean') fail('道路步行属性无效。', target);
     if (isGround(r) && (nodes.get(r.from).express || nodes.get(r.to).express)) fail('地面道路不能连接高架路口。', target);
   }
 
-  const { stationIds, homeColumns, workColumns } = definition;
+  const { stations, lines, homeColumns, workColumns } = definition;
   for (const columns of [homeColumns, workColumns]) {
     if (!columns.length || columns.some(column => !column.length)) fail('场景缺少居住或工作路口。');
     for (const id of columns.flat()) {
       if (!nodes.has(id)) fail('场景的居住或工作路口不存在。', { nodeId: id });
     }
   }
-  const stations = stationIds.map(id => nodes.get(id));
-  if (stations.length !== 3 || stations.some((n, i) => !n || n.express ||
-    (i > 0 && (n.y !== stations[0].y || n.x <= stations[i - 1].x)))) {
-    fail('保留的三座地铁站必须按从左到右的顺序处于同一水平线。');
+
+  const stationIds = new Set();
+  const stationNodes = new Set();
+  for (const station of stations) {
+    const { id, nodeId, name } = station;
+    const target = { stationId: id };
+    if (!validId(id) || stationIds.has(id)) fail('车站编号无效或重复。', target);
+    if (!validName(name)) fail('请输入车站名称。', target);
+    checkStationLocation(nodeId, nodes.get(nodeId), id);
+    if (stationNodes.has(nodeId)) fail('每个路口只能关联一个地铁站。', { ...target, nodeId });
+    stationIds.add(id);
+    stationNodes.add(nodeId);
+  }
+  const lineIds = new Set();
+  for (const line of lines) {
+    if (!validId(line.id) || lineIds.has(line.id)) fail('地铁线路编号无效或重复。', { lineId: line.id });
+    validateLine(line, stationIds, true);
+    lineIds.add(line.id);
   }
 
   validateGroundGeometry(definition.roads.filter(isGround), nodes);

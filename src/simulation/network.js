@@ -2,8 +2,9 @@ import {
   COLS, ROWS, GRID_COUNT, SPACING, MARGIN, M_PER_PX,
   LOCAL_SPEED, ARTERIAL_SPEED, EXPRESS_SPEED, RAMP_SPEED, MAX_SPEED,
   ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R,
-  EXPRESS_NODES, EXPRESS_RAMPS, STATION_COLS, LINE_ROW, GREEN
+  EXPRESS_NODES, EXPRESS_RAMPS, STATION_COLS, LINE_ROW, NUM_TRAINS, GREEN
 } from './constants.js';
+import { createMetroNetwork } from './metro.js';
 import { clamp, lerp } from './utils.js';
 
 const gridId = (gx, gy) => gy * COLS + gx;
@@ -11,33 +12,29 @@ const gridId = (gx, gy) => gy * COLS + gx;
 export function createDefaultNetworkDefinition() {
   const nodes = [];
   const roads = [];
-  const stationIds = STATION_COLS.map(c => gridId(c, LINE_ROW));
+  const stations = STATION_COLS.map((c, id) => ({ id, nodeId: gridId(c, LINE_ROW), name: `S${id}` }));
+  const lines = [{ id: 0, name: 'M1', color: '#38bdf8', stationIds: stations.map(s => s.id), trainCount: NUM_TRAINS }];
   const demandColumns = (columns) => columns.map(gx => [1, 2, 3, 4].map(gy => gridId(gx, gy)));
   const homeColumns = demandColumns([0, 1]);
   const workColumns = demandColumns([3, 4]);
-  const locked = new Set([
-    ...stationIds, ...homeColumns.flat(), ...workColumns.flat(),
-    ...EXPRESS_RAMPS.map(([, gx, gy]) => gridId(gx, gy))
-  ]);
 
   for (let gy = 0; gy < ROWS; gy++) {
     for (let gx = 0; gx < COLS; gx++) {
       const id = gridId(gx, gy);
       nodes.push({
         id, gx, gy, x: MARGIN + gx * SPACING, y: MARGIN + gy * SPACING,
-        express: false, locked: locked.has(id),
+        express: false,
         signalized: [0, 3, 5].includes(gy) || [0, 2, 4].includes(gx),
         signalOffset: (gx * 1.7 + gy * 2.3) % GREEN
       });
     }
   }
   for (const [i, point] of EXPRESS_NODES.entries()) {
-    nodes.push({ id: GRID_COUNT + i, gx: null, gy: null, ...point, express: true, locked: true });
+    nodes.push({ id: GRID_COUNT + i, gx: null, gy: null, ...point, express: true });
   }
 
-  const add = (from, to, roadClass, speed, locked = false) => {
-    roads.push({ id: roads.length, from, to, roadClass, speed, locked,
-      walkable: !locked, lanes: ROAD_SPEC[roadClass].lanes });
+  const add = (from, to, roadClass, speed, walkable = true) => {
+    roads.push({ id: roads.length, from, to, roadClass, speed, walkable, lanes: ROAD_SPEC[roadClass].lanes });
   };
   for (const { id, gx, gy, express } of nodes) {
     if (express) continue;
@@ -50,12 +47,12 @@ export function createDefaultNetworkDefinition() {
       add(id, gridId(gx, gy + 1), arterial ? 'arterial' : 'local', arterial ? ARTERIAL_SPEED : LOCAL_SPEED);
     }
   }
-  add(GRID_COUNT, GRID_COUNT + 1, 'expressway', EXPRESS_SPEED, true);
-  add(GRID_COUNT + 1, GRID_COUNT + 2, 'expressway', EXPRESS_SPEED, true);
+  add(GRID_COUNT, GRID_COUNT + 1, 'expressway', EXPRESS_SPEED, false);
+  add(GRID_COUNT + 1, GRID_COUNT + 2, 'expressway', EXPRESS_SPEED, false);
   for (const [i, gx, gy] of EXPRESS_RAMPS) {
-    add(GRID_COUNT + i, gridId(gx, gy), 'ramp', RAMP_SPEED, true);
+    add(GRID_COUNT + i, gridId(gx, gy), 'ramp', RAMP_SPEED, false);
   }
-  return { nodes, roads, stationIds, homeColumns, workColumns };
+  return { nodes, roads, homeColumns, workColumns, stations, lines };
 }
 
 // 文档 ID 保持稳定；密集的运行时编号只在本次仿真中有效。
@@ -69,13 +66,8 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const outgoing = new Map(nodes.map(n => [n.id, []]));
   const incomingEdges = new Map(nodes.map(n => [n.id, []]));
   const connectors = new Map();
-  const stationNodes = definition.stationIds.map(id => runtimeBySource.get(id));
   const homeColumns = definition.homeColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const workColumns = definition.workColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
-  const firstStation = nodes[stationNodes[0]];
-  const stationPositions = stationNodes.map(id => (nodes[id].x - firstStation.x) * M_PER_PX);
-  const lineLength = stationPositions.at(-1);
-  const lineY = firstStation.y + 40;
   const bounds = nodes.reduce((bounds, n) => ({
     minX: Math.min(bounds.minX, n.x - MARGIN), minY: Math.min(bounds.minY, n.y - MARGIN),
     maxX: Math.max(bounds.maxX, n.x + MARGIN), maxY: Math.max(bounds.maxY, n.y + MARGIN)
@@ -104,8 +96,9 @@ function addRoad(a, b, road) {
   const ux = dx / lenPx;
   const uy = dy / lenPx;
   const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
-  const { id: roadId, roadClass, speed, lanes, walkable } = road;
+  const { id: roadId, roadClass, speed, walkable } = road;
   const spec = ROAD_SPEC[roadClass];
+  const { lanes = spec.lanes } = road;
 
   const props = {
     roadId,
@@ -142,49 +135,38 @@ function boxExitDistance(node, ux, uy) {
 function stopDistance(node, ux, uy) {
   if (node.express) return PLAZA_R + 1.5;
   const m = node.signalized ? CROSSWALK_W + STOP_GAP : 2.0;
-  return boxExitDistance(node, ux, uy) + CURB_PAD + m;
+  const reach = node.oblique ? node.radius : boxExitDistance(node, ux, uy);
+  return reach + CURB_PAD + m;
 }
 
 /**
- * 所有道路建好后统一计算：
- *  - 每个路口的铺装尺寸 bx/by（横向/纵向道路半宽）
- *  - 每条有向路段的车道起终点、停止线位置、可行驶长度
- * 这样 s=0 是入口停止线，s=length 是出口停止线，路口内部完全交给连接线。
+ * 正交路口保留矩形铺装及四向路臂；任一斜向路臂改用圆形铺装，
+ * 渲染从 outgoing 读取完整方向。每条有向路段沿自身方向裁到两端停止线。
  */
 function finalizeGeometry() {
   for (const n of nodes) {
-    n.bx = 0;
-    n.by = 0;
+    const approaches = outgoing.get(n.id);
     n.arms = {};
-  }
-
-  for (const n of nodes) {
-    if (n.express) { n.bx = PLAZA_R; n.by = PLAZA_R; }
-  }
-
-  for (const e of edges) {
-    const n = nodes[e.from];
-    if (n.express) continue;
-    const ax = Math.abs(e.ux);
-    const ay = Math.abs(e.uy);
-    if (ax > ay + 1e-6) n.by = Math.max(n.by, e.halfWidth);
-    else if (ay > ax + 1e-6) n.bx = Math.max(n.bx, e.halfWidth);
-  }
-
-  for (const n of nodes) {
-    if (n.express) continue;
-    for (const e of outgoing.get(n.id)) {
-      const ax = Math.abs(e.ux);
-      const ay = Math.abs(e.uy);
-      if (Math.abs(ax - ay) < 0.02) continue;      // 斜向匝道不参与正交铺装
-      const dir = ax > ay ? (e.ux > 0 ? 'E' : 'W') : (e.uy > 0 ? 'S' : 'N');
-      if (!n.arms[dir]) n.arms[dir] = e;
+    n.bx = n.by = 0;
+    n.radius = n.express ? PLAZA_R : 0;
+    n.oblique = !n.express && approaches.some(e => e.ux !== 0 && e.uy !== 0);
+    if (n.express) {
+      n.bx = n.by = n.radius;
+      continue;
     }
-    const cols = new Set();
-    for (const d of ['N', 'E', 'S', 'W']) {
-      if (n.arms[d]) cols.add(ROAD_SPEC[n.arms[d].roadClass].fill);
+    for (const e of approaches) {
+      if (n.oblique) n.radius = Math.max(n.radius, e.halfWidth);
+      if (e.uy === 0) {
+        n.by = Math.max(n.by, e.halfWidth);
+        n.arms[e.ux > 0 ? 'E' : 'W'] ??= e;
+      } else if (e.ux === 0) {
+        n.bx = Math.max(n.bx, e.halfWidth);
+        n.arms[e.uy > 0 ? 'S' : 'N'] ??= e;
+      }
     }
-    n.fill = blendHex([...cols]);
+    if (n.oblique) n.bx = n.by = n.radius;
+    const arms = n.oblique ? approaches : Object.values(n.arms);
+    n.fill = blendHex([...new Set(arms.map(e => e.spec.fill))]);
   }
 
   for (const e of edges) {
@@ -213,16 +195,25 @@ function finalizeGeometry() {
   }
   finalizeGeometry();
 
+  const metro = createMetroNetwork(definition, runtimeBySource, nodes);
+  // 旧单线路接口仅供兼容；仿真与渲染使用 metro 的真实折线和车站。
+  const firstLine = metro.lines[0];
+  const stationNodes = firstLine?.stationIds.map(id => metro.stationById.get(id).nodeId) ?? [];
+  const stationPositions = firstLine?.stationPositions ?? [];
+  const lineLength = firstLine?.length ?? 0;
+  const lineY = firstLine ? metro.stationById.get(firstLine.stationIds[0]).y : 0;
+
 function pointOf(nodeIndex) {
   return { x: nodes[nodeIndex].x, y: nodes[nodeIndex].y };
 }
 
 function stationPoint(index) {
-  return pointOf(stationNodes[index]);
+  const id = stationNodes[index];
+  return id == null ? null : pointOf(id);
 }
 
 function nearestStation(nodeIndex) {
-  let best = 0;
+  let best = -1;
   let bestD = Infinity;
   for (let i = 0; i < stationNodes.length; i++) {
     const d = Math.hypot(
@@ -355,7 +346,7 @@ function connPoint(conn, dMeters) {
 }
 
   return {
-    nodes, edges, edgeMap, outgoing, incomingEdges, connectors,
+    nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro,
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     nodeId, key, pointOf, stationPoint, nearestStation,
     lanePointAt, getConnector, connPoint

@@ -8,21 +8,23 @@ import { clamp, lerp } from './utils.js';
 import { createNetwork } from './network.js';
 import { createRouter } from './routing.js';
 import { createPeople, createTrains } from './scenario.js';
+import { createMetroPlanner, METRO_TRANSFER_TIME } from './metro.js';
 
 // 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
 export function createSimulation({ network: net = createNetwork(), random = Math.random } = {}) {
-  const { nodes, edges, edgeMap, stationNodes, stationPositions, lineLength } = net;
+  const { nodes, edges, edgeMap, metro } = net;
   const key = net.key;
   const carsByEdge = edges.map(() => []);
   const carsOnEdge = (id) => carsByEdge[id];
   const router = createRouter(net, random, carsOnEdge);
+  const metroPlanner = createMetroPlanner(net, router);
   const signals = nodes.map(n => ({ phase: 0, timer: n.signalOffset ?? 0 }));
 
   let people = [];
   let cars = [];
   let nodeBusy = new Array(nodes.length).fill(null);
   let trains = [];
-  let stationQueues = stationNodes.map(() => []);
+  let stationQueues = metro.stations.map(() => []);
   let selectedPerson = null;
 
   let simTime = 0;
@@ -48,7 +50,7 @@ export function createSimulation({ network: net = createNetwork(), random = Math
 
   function initTrains() {
     trains = createTrains(net);
-    stationQueues = stationNodes.map(() => []);
+    stationQueues = metro.stations.map(() => []);
   }
 
   function resetSignals() {
@@ -120,9 +122,15 @@ function isGreen(nodeIndex, axis) {
     if (onDayChange) onDayChange();
   }
 
-function startWalk(person, fromNode, toNode, state) {
-  const nodePath = router.findWalkPath(fromNode, toNode);
+function startWalk(person, fromNode, toNode, state, { fromStation, toStation } = {}) {
+  const nodePath = router.findWalkPath(fromNode, toNode, { requireRoads: true });
   const pts = router.offsetWalkPath(nodePath);
+  const stationPoint = (id) => {
+    const { x, y } = metro.stationById.get(id);
+    return { x, y };
+  };
+  if (fromStation != null) pts.unshift(stationPoint(fromStation));
+  if (toStation != null) pts.push(stationPoint(toStation));
   const segs = [];
   let total = 0;
 
@@ -177,17 +185,15 @@ function depart(person, leg) {
   person.destination = leg === 'morning' ? person.work : person.home;
   person.arrivedTime = null;
   person.waited = 0;
-
-  if (person.mode === 'car') {
-    if (!createCar(person)) {
-      person.departTime = null;
-      person.nextCarTry = simTime + 0.4 + Math.random() * 0.6;
-      return;
-    }
-    person.departTime = simTime;
-    if (leg === 'morning') morningDeparted++;
-    else eveningDeparted++;
-    person.state = 'driving';
+  const samePlace = person.origin === person.destination;
+  if (!samePlace && person.mode === 'car' && !createCar(person)) {
+    person.departTime = null;
+    person.nextCarTry = simTime + 0.4 + random() * 0.6;
+    return;
+  }
+  const plan = person.mode === 'metro' && !samePlace ? metroPlanner.plan(person.origin, person.destination) : null;
+  if (!samePlace && person.mode === 'metro' && !plan) {
+    person.nextCarTry = Infinity;
     return;
   }
 
@@ -195,19 +201,32 @@ function depart(person, leg) {
   if (leg === 'morning') morningDeparted++;
   else eveningDeparted++;
 
-  person.originStation = net.nearestStation(person.origin);
-  person.destStation = net.nearestStation(person.destination);
-
-  if (person.originStation === person.destStation) {
-    startWalk(person, person.origin, person.destination, 'walking_to_dest');
+  if (samePlace) {
+    finishLeg(person);
+  } else if (person.mode === 'car') {
+    person.state = 'driving';
   } else {
-    startWalk(
-      person,
-      person.origin,
-      stationNodes[person.originStation],
-      'walking_to_station'
-    );
+    person.metroPlan = plan;
+    person.metroRideIndex = 0;
+    person.originStation = plan.rides[0]?.from ?? null;
+    person.destStation = plan.rides[0]?.to ?? null;
+    if (plan.rides.length) {
+      startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_station', { toStation: person.originStation });
+    } else {
+      startWalk(person, plan.accessFrom, plan.accessTo, 'walking_to_dest');
+    }
   }
+}
+
+function queueForTrain(person, transfer = false) {
+  const ride = person.metroPlan.rides[person.metroRideIndex];
+  person.originStation = ride.from;
+  person.destStation = ride.to;
+  person.state = 'waiting';
+  person.waitStart = simTime;
+  person.waited = 0;
+  person.metroReadyAt = simTime + (transfer ? METRO_TRANSFER_TIME : 0);
+  stationQueues[metro.stationById.get(ride.from).index].push(person);
 }
 
 function finishLeg(person) {
@@ -243,9 +262,7 @@ function updatePeople(dt) {
       const done = updateWalk(p, dt);
       if (done) {
         if (p.state === 'walking_to_station') {
-          p.state = 'waiting';
-          p.waitStart = simTime;
-          stationQueues[p.originStation].push(p);
+          queueForTrain(p);
         } else {
           finishLeg(p);
         }
@@ -499,85 +516,72 @@ function arriveCar(car) {
   }
 }
 
+function departureDirection(train, line) {
+  if (train.nextStation === 0) return 1;
+  if (train.nextStation === line.stationIds.length - 1) return -1;
+  return train.dir;
+}
+
 function updateTrains(dt) {
   for (const t of trains) {
+    const line = metro.lineById.get(t.lineId);
     if (t.state === 'dwelling') {
+      boardTrain(t, line);
       t.dwell -= dt;
       if (t.dwell <= 0) {
-        if (t.dir > 0) {
-          if (t.nextStation >= stationPositions.length - 1) {
-            t.dir = -1;
-            t.nextStation = stationPositions.length - 2;
-          } else {
-            t.nextStation++;
-          }
-        } else {
-          if (t.nextStation <= 0) {
-            t.dir = 1;
-            t.nextStation = 1;
-          } else {
-            t.nextStation--;
-          }
-        }
+        t.dir = departureDirection(t, line);
+        t.nextStation += t.dir;
         t.state = 'moving';
       }
       continue;
     }
 
-    const target = stationPositions[t.nextStation];
+    const target = line.stationPositions[t.nextStation];
     t.pos += t.dir * METRO_SPEED * dt;
-
     if ((t.dir > 0 && t.pos >= target) || (t.dir < 0 && t.pos <= target)) {
       t.pos = target;
       t.state = 'dwelling';
       t.dwell = METRO_DWELL;
-      trainStop(t, t.nextStation);
+      alightTrain(t, line.stationIds[t.nextStation]);
+      boardTrain(t, line);
     }
-
-    t.pos = clamp(t.pos, 0, lineLength);
   }
 }
 
-function trainStop(train, stationIndex) {
-  // 下车
+function alightTrain(train, stationId) {
   const remain = [];
   for (const pid of train.load) {
     const p = people[pid - 1];
-    if (!p) continue;
-    if (p.destStation === stationIndex) {
-      p.state = 'walking_to_dest';
-      p.trainId = null;
-      startWalk(
-        p,
-        stationNodes[stationIndex],
-        p.destination,
-        'walking_to_dest'
-      );
-    } else {
+    if (p.destStation !== stationId) {
       remain.push(pid);
+      continue;
+    }
+    p.trainId = null;
+    const plan = p.metroPlan;
+    if (p.metroRideIndex + 1 < plan.rides.length) {
+      p.metroRideIndex++;
+      queueForTrain(p, true);
+    } else {
+      startWalk(p, plan.egressFrom, plan.egressTo, 'walking_to_dest', { fromStation: stationId });
     }
   }
   train.load = remain;
+}
 
-  // 上车：终点站允许朝唯一可行方向上车；中间站按列车方向
-  const queue = stationQueues[stationIndex];
-  const endpoint = stationIndex === 0 || stationIndex === stationPositions.length - 1;
+function boardTrain(train, line) {
+  const stop = train.nextStation;
+  const station = metro.stationById.get(line.stationIds[stop]);
+  const queue = stationQueues[station.index];
+  const dir = departureDirection(train, line);
   let i = 0;
-
   while (i < queue.length && train.load.length < METRO_CAPACITY) {
     const p = queue[i];
-    let ahead;
-    if (endpoint) {
-      ahead = stationIndex === 0 ? p.destStation > 0 : p.destStation < stationPositions.length - 1;
-    } else {
-      ahead = train.dir > 0 ? p.destStation > stationIndex : p.destStation < stationIndex;
-    }
-
-    if (ahead) {
+    const ride = p.metroPlan.rides[p.metroRideIndex];
+    if (ride.lineId === line.id && (line.stopIndex.get(ride.to) - stop) * dir > 0 && p.metroReadyAt <= simTime) {
       queue.splice(i, 1);
       p.state = 'on_train';
       p.trainId = train.id;
-      p.waited = simTime - (p.waitStart || simTime);
+      p.waited = simTime - p.waitStart;
       train.load.push(p.id);
     } else {
       i++;
@@ -615,6 +619,7 @@ function update(dt) {
   return {
     net,
     router,
+    metroPlanner,
     reset,
     step: update,
     signalPhase: (id) => signals[id].phase,

@@ -30,8 +30,17 @@ export function installDebugApi({ sim, scene, hud }) {
         carLegs: counts.carLegs,
         metroLegs: counts.metroLegs,
         cars: sim.cars.length,
-        trains: sim.trains.map(t => ({ id: t.id, pos: t.pos, load: t.load.length, state: t.state })),
+        trains: sim.trains.map(t => ({
+          id: t.id, pos: t.pos, load: t.load.length, state: t.state, lineId: t.lineId, dir: t.dir,
+          nextStationId: sim.net.metro.lineById.get(t.lineId).stationIds[t.nextStation]
+        })),
         queues: sim.stationQueues.map(q => q.length),
+        stations: sim.net.metro.stations.map(({ id, nodeId, name, x, y, lineIds }) => ({
+          id, nodeId, name, x, y, lineIds: [...lineIds]
+        })),
+        lines: sim.net.metro.lines.map(({ id, name, color, stationIds, trainCount, length }) => ({
+          id, name, color, stationIds: [...stationIds], trainCount, length
+        })),
         people: sim.people.map(p => ({
           id: p.id,
           mode: p.mode,
@@ -81,6 +90,11 @@ export function installDebugApi({ sim, scene, hud }) {
         y: p.y,
         origin: p.origin,
         destination: p.destination,
+        originStation: p.originStation,
+        destStation: p.destStation,
+        trainId: p.trainId,
+        metroRideIndex: p.metroRideIndex,
+        metroPlan: p.metroPlan ? { ...p.metroPlan, rides: p.metroPlan.rides.map(ride => ({ ...ride })) } : null,
         walk: p.walk ? {
           pts: p.walk.pts,
           segs: p.walk.segs,
@@ -97,7 +111,10 @@ export function installDebugApi({ sim, scene, hud }) {
       return {
         id: p.id,
         state: p.state,
-        legs: legs.map(l => ({ kind: l.kind, meters: l.meters, seconds: l.seconds, pts: l.pts }))
+        legs: legs.map(({ kind, meters, seconds, pts, lineId, from, to, transferAt }) => ({
+          kind, meters, seconds, pts,
+          ...(kind === 'metro' ? { lineId, from, to, transferAt } : {})
+        }))
       };
     },
     tick: (seconds = 5, step = 0.1) => {
@@ -126,8 +143,9 @@ export function installDebugApi({ sim, scene, hud }) {
     }),
     getGeometry: () => sim.net.nodes.map(n => ({
       id: n.id, sourceId: n.sourceId, gx: n.gx, gy: n.gy, x: n.x, y: n.y,
-      bx: n.bx, by: n.by, signalized: n.signalized,
-      arms: Object.fromEntries(Object.entries(n.arms || {}).map(([k, e]) => [k, e.halfWidth]))
+      bx: n.bx, by: n.by, signalized: n.signalized, oblique: !!n.oblique,
+      arms: Object.fromEntries(Object.entries(n.arms || {}).map(([k, e]) => [k, e.halfWidth])),
+      ...(n.oblique ? { radius: n.radius, approaches: sim.net.outgoing.get(n.id).map(e => e.id) } : {})
     })),
     getConnectors: () => [...sim.net.connectors.values()].map(c => ({
       from: c.fromId, to: c.toId, len: c.len, vCap: c.vCap, pts: c.pts

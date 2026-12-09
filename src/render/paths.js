@@ -1,13 +1,12 @@
 import { M_PER_PX, WALK_SPEED, METRO_SPEED } from '../simulation/constants.js';
-import { carPoint, trainX } from './agents.js';
+import { METRO_TRANSFER_TIME } from '../simulation/metro.js';
+import { carPoint } from './agents.js';
 
-// 只读仿真状态，把每个 agent 的“剩余行程”拼成能直接画的折线：
-//   驾车   → 车道中心线 + 路口连接线，一直画到目的地
-//   地铁   → 步行到站 → 地铁线 → 出站步行
+// 驾车沿车道和路口连接线，地铁沿步行接驳、各线路折线和换乘站。
 // 折线一律按“当前位置 → 目的地”的方向给出，方便做导航式的流动虚线。
 export function createPathLayer(sim) {
   const net = sim.net;
-  const { nodes, edges, edgeMap, stationNodes, lineY } = net;
+  const { nodes, edges, edgeMap, metro } = net;
   const key = net.key;
 
   const walkCache = new Map();   // "from>to" → 偏移后的人行道折线
@@ -19,7 +18,8 @@ export function createPathLayer(sim) {
     const k = from + '>' + to;
     let pts = walkCache.get(k);
     if (!pts) {
-      pts = sim.router.offsetWalkPath(sim.router.findWalkPath(from, to));
+      const path = sim.router.findWalkPath(from, to, { requireRoads: true });
+      pts = path ? sim.router.offsetWalkPath(path) : [];
       walkCache.set(k, pts);
     }
     return pts;
@@ -177,17 +177,34 @@ export function createPathLayer(sim) {
     return { kind: 'walk', pts, meters, seconds: meters / WALK_SPEED };
   }
 
-  function metroLeg(sFrom, sTo, startX) {
-    const a = nodes[stationNodes[sFrom]];
-    const b = nodes[stationNodes[sTo]];
+  function stationPoint(id) {
+    const { x, y } = metro.stationById.get(id);
+    return { x, y };
+  }
+
+  function metroLeg(ride, train, transferAt, transferSeconds) {
+    const { lineId, from, to } = ride;
+    const line = metro.lineById.get(lineId);
+    const fromIndex = line.stopIndex.get(from);
+    const toIndex = line.stopIndex.get(to);
+    const positions = line.stationPositions;
+    const dir = Math.sign(toIndex - fromIndex);
+    const start = train ? train.pos : positions[fromIndex];
+    const end = positions[toIndex];
     const pts = [];
-    if (startX == null) push(pts, { x: a.x, y: a.y });
-    const x0 = startX == null ? a.x : startX;
-    push(pts, { x: x0, y: lineY });
-    push(pts, { x: b.x, y: lineY });
-    push(pts, { x: b.x, y: b.y });
-    const meters = (Math.abs(b.x - x0) + Math.abs(b.y - lineY)) * M_PER_PX;
-    return { kind: 'metro', pts, meters, seconds: meters / METRO_SPEED };
+    if (train) {
+      const { x, y } = metro.pointAt(lineId, start);
+      push(pts, { x, y });
+    } else {
+      push(pts, stationPoint(from));
+    }
+    for (let i = fromIndex + dir; dir * (toIndex - i) > 0; i += dir) {
+      if (dir * (positions[i] - start) > 0) push(pts, stationPoint(line.stationIds[i]));
+    }
+    push(pts, stationPoint(to));
+    const meters = Math.max(0, dir * (end - start));
+    const seconds = meters / METRO_SPEED + transferSeconds;
+    return { kind: 'metro', lineId, from, to, transferAt, color: line.color, pts, meters, seconds };
   }
 
   // 计划路线（人还没出门）每 5 秒仿真时间重算一次，跟上实时拥堵
@@ -227,14 +244,12 @@ export function createPathLayer(sim) {
       return legs;
     }
 
-    const sO = idle ? net.nearestStation(from) : p.originStation;
-    const sD = idle ? net.nearestStation(to) : p.destStation;
-    if (sO == null || sD == null) return legs;
+    const plan = idle ? sim.metroPlanner.plan(from, to) : p.metroPlan;
+    if (!plan) return legs;
 
-    // 起点站和终点站相同：全程步行
-    if (sO === sD) {
+    if (p.state === 'walking_to_dest' || !plan.rides.length) {
       if (idle) {
-        legs.push(walkLeg([...plannedWalk(from, to)]));
+        legs.push(walkLeg(plannedWalk(plan.accessFrom, plan.accessTo)));
       } else if (p.walk) {
         const pts = [];
         pushWalkRemaining(pts, p.walk, p.x, p.y);
@@ -243,38 +258,30 @@ export function createPathLayer(sim) {
       return legs;
     }
 
-    if (p.state === 'walking_to_dest') {
-      if (p.walk) {
-        const pts = [];
-        pushWalkRemaining(pts, p.walk, p.x, p.y);
-        legs.push(walkLeg(pts));
-      }
-      return legs;
-    }
-
-    // 1) 步行到站
+    const rides = plan.rides;
     if (p.state === 'walking_to_station' && p.walk) {
       const pts = [];
       pushWalkRemaining(pts, p.walk, p.x, p.y);
-      push(pts, pointOf(stationNodes[sO]));
       legs.push(walkLeg(pts));
     } else if (idle) {
-      const pts = [...plannedWalk(from, stationNodes[sO])];
-      push(pts, pointOf(stationNodes[sO]));
+      const pts = [...plannedWalk(plan.accessFrom, plan.accessTo)];
+      push(pts, stationPoint(rides[0].from));
       legs.push(walkLeg(pts));
     }
 
-    // 2) 地铁
-    if (p.state === 'on_train') {
-      const train = sim.trains.find(t => t.id === p.trainId);
-      legs.push(metroLeg(sO, sD, train ? trainX(net, train) : null));
-    } else {
-      legs.push(metroLeg(sO, sD, null));
+    const nextRide = idle ? 0 : p.metroRideIndex;
+    const train = p.state === 'on_train' && sim.trains.find(t => t.id === p.trainId);
+    for (let i = nextRide; i < rides.length; i++) {
+      const ride = rides[i];
+      const transferAt = i > 0 && (i > nextRide || p.state === 'waiting') ? ride.from : null;
+      const transferSeconds = transferAt == null ? 0 : (i === nextRide
+        ? Math.max(0, p.metroReadyAt - sim.time) : METRO_TRANSFER_TIME);
+      legs.push(metroLeg(ride, i === nextRide ? train : null, transferAt, transferSeconds));
     }
 
-    // 3) 出站步行到目的地
-    const last = [pointOf(stationNodes[sD]), ...plannedWalk(stationNodes[sD], to)];
-    legs.push(walkLeg(last));
+    const pts = [stationPoint(rides.at(-1).to)];
+    for (const pt of plannedWalk(plan.egressFrom, plan.egressTo)) push(pts, pt);
+    legs.push(walkLeg(pts));
 
     return legs;
   }
@@ -282,11 +289,13 @@ export function createPathLayer(sim) {
   function summarize(legs) {
     let meters = 0;
     let seconds = 0;
+    let transfers = 0;
     for (const l of legs) {
       meters += l.meters;
       seconds += l.seconds;
+      if (l.transferAt != null) transfers++;
     }
-    return { meters, seconds };
+    return { meters, seconds, transfers };
   }
 
   return { build, summarize, isActive };

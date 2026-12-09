@@ -1,5 +1,5 @@
 import {
-  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R
+  SPACING, ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, METRO_CAPACITY
 } from '../simulation/constants.js';
 import { clamp, lerp } from '../simulation/utils.js';
 import {
@@ -10,17 +10,44 @@ import {
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
 import { drawEditorOverlay } from './editor-overlay.js';
-import { carPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
+import { carPoint, trainPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
 
 const LEG_COLOR = { drive: '#fbbf24', walk: '#7dd3fc', metro: '#38bdf8' };
 const MOBILE_BREAKPOINT = 820;
+
+// 同一对站点之间共线的轨道稍微分开，避免最后绘制的线路遮住前面的颜色。
+function trackSegments(metro) {
+  const shared = new Map();
+  for (const line of metro.lines) {
+    for (let i = 1; i < line.stationIds.length; i++) {
+      const from = line.stationIds[i - 1];
+      const to = line.stationIds[i];
+      const a = metro.stationById.get(from);
+      const b = metro.stationById.get(to);
+      const key = JSON.stringify(from < to ? [from, to] : [to, from]);
+      if (!shared.has(key)) shared.set(key, { a, b, colors: [] });
+      shared.get(key).colors.push(line.color);
+    }
+  }
+  return [...shared.values()].flatMap(({ a, b, colors }) => {
+    const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const step = Math.min(5, 12 / Math.max(1, colors.length - 1));
+    return colors.map((color, i) => {
+      const offset = (i - (colors.length - 1) / 2) * step;
+      const dx = (a.y - b.y) / d * offset;
+      const dy = (b.x - a.x) / d * offset;
+      return { x0: a.x + dx, y0: a.y + dy, x1: b.x + dx, y1: b.y + dy, width: Math.min(4, step * 0.8), color };
+    });
+  });
+}
 
 // 只负责把仿真状态画到 canvas 上：不推进时间、不改仿真数据。
 export function createScene(canvas, sim) {
   const ctx = canvas.getContext('2d');
   const $ = (id) => document.getElementById(id);
   let net = sim.net;
-  let { nodes, edges, stationNodes, lineLength, lineY } = net;
+  let { nodes, edges, metro } = net;
+  let metroTracks = trackSegments(metro);
   let zones = zoneBounds(net);
   let pathLayer = createPathLayer(sim);
   let editorPreview = null;
@@ -33,7 +60,8 @@ export function createScene(canvas, sim) {
   function setSimulation(next) {
     sim = next;
     net = sim.net;
-    ({ nodes, edges, stationNodes, lineLength, lineY } = net);
+    ({ nodes, edges, metro } = net);
+    metroTracks = trackSegments(metro);
     zones = zoneBounds(net);
     pathLayer = createPathLayer(sim);
     setFollow(null);
@@ -193,6 +221,7 @@ function drawStreetlights() {
 function zoneBounds(network) {
   return [network.homeColumns, network.workColumns].map(columns => {
     const anchors = columns.flat().map(id => network.nodes[id]);
+    if (!anchors.length) return null;
     return {
       minX: Math.min(...anchors.map(n => n.x)), maxX: Math.max(...anchors.map(n => n.x)),
       minY: Math.min(...anchors.map(n => n.y)), maxY: Math.max(...anchors.map(n => n.y))
@@ -210,8 +239,8 @@ function drawZones() {
     ctx.fillStyle = color;
     ctx.fillText(label, labelX, minY - pad - 8);
   };
-  drawZone(home, 'rgba(52,211,153,.055)', '居住区', 'rgba(52,211,153,.75)', home.minX - 18);
-  drawZone(work, 'rgba(251,191,36,.055)', '工作区', 'rgba(251,191,36,.8)', work.maxX - 36);
+  if (home) drawZone(home, 'rgba(52,211,153,.055)', '居住区', 'rgba(52,211,153,.75)', home.minX - 18);
+  if (work) drawZone(work, 'rgba(251,191,36,.055)', '工作区', 'rgba(251,191,36,.8)', work.maxX - 36);
 }
 
 function strokeSeg(x1, y1, x2, y2, width, color) {
@@ -365,38 +394,50 @@ function drawExpressway() {
   ctx.fillText('快速路', top.x - 10, top.y + 12);
 }
 
-function drawMetroLine() {
-  const a = nodes[stationNodes[0]];
-  const b = nodes[stationNodes[stationNodes.length - 1]];
-
-  ctx.strokeStyle = 'rgba(56,189,248,.22)';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.moveTo(a.x, lineY);
-  ctx.lineTo(b.x, lineY);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#38bdf8';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(a.x, lineY);
-  ctx.lineTo(b.x, lineY);
-  ctx.stroke();
-
-  for (let i = 0; i < stationNodes.length; i++) {
-    const n = nodes[stationNodes[i]];
+function drawMetro() {
+  const k = uiScale();
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.setLineDash([2, 3]);
+  for (const s of metro.stations) {
+    const n = nodes[s.nodeId];
+    strokeSeg(n.x, n.y, s.x, s.y, 1.2, 'rgba(148,163,184,.42)');
+  }
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 0.22;
+  for (const t of metroTracks) strokeSeg(t.x0, t.y0, t.x1, t.y1, t.width + 6, t.color);
+  ctx.globalAlpha = 1;
+  for (const t of metroTracks) strokeSeg(t.x0, t.y0, t.x1, t.y1, t.width, t.color);
+  ctx.font = `${9 * k}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  for (const station of metro.stations) {
+    const { x, y, lineIds } = station;
+    const transfer = lineIds.length > 1;
+    const color = transfer ? '#f1f5f9' : (metro.lineById.get(lineIds[0])?.color || '#94a3b8');
     ctx.fillStyle = '#0b1220';
-    ctx.strokeStyle = '#7dd3fc';
+    ctx.strokeStyle = color;
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(n.x, lineY, 6, 0, Math.PI * 2);
+    ctx.arc(x, y, transfer ? 8 : 6, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+    if (transfer) {
+      ctx.beginPath();
+      ctx.arc(x, y, 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
-    ctx.fillStyle = '#7dd3fc';
-    ctx.font = '8px ui-monospace, monospace';
-    ctx.fillText('S' + i, n.x - 5, lineY + 16);
+    ctx.strokeStyle = '#0b1220';
+    ctx.lineWidth = 2.5;
+    ctx.strokeText(station.name, x, y + 18 * k);
+    ctx.fillStyle = color;
+    ctx.fillText(station.name, x, y + 18 * k);
   }
+  ctx.restore();
+}
+
+function roadArms(n) {
+  return n.oblique ? net.outgoing.get(n.id) : Object.values(n.arms);
 }
 
 // 路口铺装：横/纵两条路带的真实交集 + 四角转弯半径。
@@ -419,10 +460,27 @@ function drawIntersections() {
       continue;
     }
 
+    const fill = n.fill || ROAD_SPEC.local.fill;
+    if (n.oblique) {
+      // 圆形铺装覆盖任意角度的交汇，沿各路臂铺到斑马线内缘。
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.radius + CURB_PAD, 0, Math.PI * 2);
+      ctx.fill();
+      for (const e of roadArms(n)) {
+        const apron = n.signalized ? CROSSWALK_W + STOP_GAP : 2;
+        const half = e.halfWidth + CURB_PAD;
+        ctx.save();
+        ctx.translate(n.x, n.y);
+        ctx.rotate(Math.atan2(e.uy, e.ux));
+        ctx.fillRect(0, -half, Math.max(0, e.inDist - apron), 2 * half);
+        ctx.restore();
+      }
+      continue;
+    }
+
     const arms = n.arms;
     if (!arms.E && !arms.W && !arms.N && !arms.S) continue;
-
-    const fill = n.fill || ROAD_SPEC.local.fill;
     const bx = n.bx + CURB_PAD;
     const by = n.by + CURB_PAD;
 
@@ -476,9 +534,7 @@ function drawIntersections() {
 function drawCrosswalks() {
   for (const n of nodes) {
     if (n.express || !n.signalized) continue;
-    for (const dir of ['N', 'E', 'S', 'W']) {
-      const e = n.arms[dir];
-      if (!e) continue;
+    for (const e of roadArms(n)) {
       const hw = e.halfWidth;
       const ux = e.ux, uy = e.uy;
       const rx = -uy, ry = ux;
@@ -516,9 +572,7 @@ function drawCrosswalks() {
 function drawStopLines() {
   for (const n of nodes) {
     if (n.express) continue;
-    for (const dir of ['N', 'E', 'S', 'W']) {
-      const e = n.arms[dir];
-      if (!e) continue;
+    for (const e of roadArms(n)) {
       const hw = e.halfWidth;
       const ux = e.ux, uy = e.uy;
       const rx = uy, ry = -ux;          // 驶向路口的车辆（-d）的右侧
@@ -534,21 +588,36 @@ function drawStopLines() {
   }
 }
 
+function approachSignPoint(n, e) {
+  const width = e.halfWidth + 4;
+  return {
+    x: n.x + e.ux * e.inDist + e.uy * width,
+    y: n.y + e.uy * e.inDist - e.ux * width
+  };
+}
+
 function drawSignals() {
   for (const n of nodes) {
     if (n.express) continue;
 
     if (!n.signalized) {
-      // 停车标志：放在路口外角
-      const x = n.x + n.bx + 2.6;
-      const y = n.y - n.by - 2.6;
-      ctx.fillStyle = 'rgba(15,23,42,.9)';
-      ctx.strokeStyle = 'rgba(248,113,113,.85)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.rect(x - 2.5, y - 2.5, 5, 5);
-      ctx.fill();
-      ctx.stroke();
+      const stopSign = (x, y) => {
+        ctx.fillStyle = 'rgba(15,23,42,.9)';
+        ctx.strokeStyle = 'rgba(248,113,113,.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.rect(x - 2.5, y - 2.5, 5, 5);
+        ctx.fill();
+        ctx.stroke();
+      };
+      if (n.oblique) {
+        for (const e of roadArms(n)) {
+          const { x, y } = approachSignPoint(n, e);
+          stopSign(x, y);
+        }
+      } else if (Object.keys(n.arms).length) {
+        stopSign(n.x + n.bx + 2.6, n.y - n.by - 2.6);
+      }
       continue;
     }
 
@@ -568,9 +637,16 @@ function drawSignals() {
       ctx.fill();
       ctx.shadowBlur = 0;
     };
-    // 一组管南北，一组管东西，放在对角的路缘外
-    lamp(n.x + n.bx + 3.4, n.y - n.by - 3.4, ew);
-    lamp(n.x - n.bx - 3.4, n.y + n.by + 3.4, ns);
+    if (n.oblique) {
+      for (const e of roadArms(n)) {
+        const { x, y } = approachSignPoint(n, e);
+        lamp(x, y, e.axis === 'h' ? ew : ns);
+      }
+    } else {
+      // 正交路口：一组管南北，一组管东西，放在对角的路缘外
+      lamp(n.x + n.bx + 3.4, n.y - n.by - 3.4, ew);
+      lamp(n.x - n.bx - 3.4, n.y + n.by + 3.4, ns);
+    }
   }
 }
 
@@ -650,42 +726,61 @@ function drawPeople() {
 }
 
 function drawStationQueues() {
+  const k = uiScale();
+  ctx.save();
+  ctx.font = `${8 * k}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
   for (let i = 0; i < stationQueues.length; i++) {
-    const q = stationQueues[i];
-    if (!q.length) continue;
-    const n = nodes[stationNodes[i]];
-
-    ctx.fillStyle = '#7dd3fc';
-    ctx.font = '8px ui-monospace, monospace';
-    ctx.fillText('候车 ' + q.length, n.x + 12, lineY + 16);
-
-    const shown = Math.min(q.length, 10);
+    const queue = stationQueues[i];
+    if (!queue.length) continue;
+    const { x, y } = metro.stations[i];
+    const text = `候车 ${queue.length}`;
+    ctx.fillStyle = '#dbeafe';
+    ctx.strokeStyle = '#0b1220';
+    ctx.lineWidth = 2.5;
+    ctx.strokeText(text, x, y + 29 * k);
+    ctx.fillText(text, x, y + 29 * k);
+    const shown = Math.min(queue.length, 10);
     for (let j = 0; j < shown; j++) {
-      ctx.fillStyle = '#38bdf8';
+      const p = queue[j];
+      const ride = p.metroPlan?.rides[p.metroRideIndex];
+      ctx.fillStyle = metro.lineById.get(ride?.lineId)?.color || '#38bdf8';
       ctx.beginPath();
-      ctx.arc(n.x + 12 + j * 3.2, lineY + 23, 1.3, 0, Math.PI * 2);
+      ctx.arc(x + (j - (shown - 1) / 2) * 3.5 * k, y + 34 * k, 1.3 * k, 0, Math.PI * 2);
       ctx.fill();
     }
   }
+  ctx.restore();
 }
 
 function drawTrains() {
-  const a = nodes[stationNodes[0]];
-  const b = nodes[stationNodes[stationNodes.length - 1]];
-
   for (const t of trains) {
-    const x = a.x + (t.pos / lineLength) * (b.x - a.x);
-
-    ctx.fillStyle = t.state === 'dwelling' ? '#bae6fd' : '#7dd3fc';
-    ctx.strokeStyle = '#0ea5e9';
-    ctx.lineWidth = 1.5;
-    roundRect(x - 10, lineY - 4, 20, 8, 3);
+    const { x, y, angle } = trainPoint(net, t);
+    const color = metro.lineById.get(t.lineId).color;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = t.state === 'dwelling' ? '#f8fafc' : '#08111f';
+    ctx.lineWidth = 1.4;
+    roundRect(-10, -4, 20, 8, 3);
     ctx.fill();
     ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(3, -2.5);
+    ctx.lineTo(7.5, 0);
+    ctx.lineTo(3, 2.5);
+    ctx.fillStyle = '#08111f';
+    ctx.fill();
+    ctx.restore();
 
     ctx.fillStyle = '#e0f2fe';
+    ctx.strokeStyle = '#0b1220';
+    ctx.lineWidth = 2;
     ctx.font = '7px ui-monospace, monospace';
-    ctx.fillText(t.load.length + '/10', x - 7, lineY - 8);
+    const occupancy = `${t.load.length}/${METRO_CAPACITY}`;
+    ctx.strokeText(occupancy, x - 7, y - 10);
+    ctx.fillText(occupancy, x - 7, y - 10);
   }
 }
 
@@ -751,7 +846,7 @@ function drawAllPaths() {
     for (const leg of pathLayer.build(p)) {
       if (leg.pts.length < 2) continue;
       traceLeg(leg.pts);
-      ctx.strokeStyle = LEG_COLOR[leg.kind] || '#7dd3fc';
+      ctx.strokeStyle = leg.color || LEG_COLOR[leg.kind];
       ctx.stroke();
     }
   }
@@ -772,7 +867,7 @@ function drawSelectedPath(legs) {
     ctx.lineWidth = 7 * inv;
     ctx.stroke();
 
-    ctx.strokeStyle = LEG_COLOR[leg.kind] || '#7dd3fc';
+    ctx.strokeStyle = leg.color || LEG_COLOR[leg.kind];
     ctx.lineWidth = 3.6 * inv;
     ctx.stroke();
 
@@ -784,6 +879,24 @@ function drawSelectedPath(legs) {
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
   }
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = `600 ${10 * inv}px system-ui, sans-serif`;
+  for (const leg of legs) {
+    if (leg.transferAt == null) continue;
+    const { x, y } = metro.stationById.get(leg.transferAt);
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#08111f';
+    ctx.lineWidth = 2 * inv;
+    ctx.beginPath();
+    ctx.arc(x, y, 4 * inv, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeText('换乘', x, y - 15 * inv);
+    ctx.fillText('换乘', x, y - 15 * inv);
+  }
+  ctx.restore();
 }
 
 function drawSelectedRing() {
@@ -852,7 +965,10 @@ function drawSelectedOverlay() {
   // 窄屏上省掉通勤方式，气泡才不会被地图挤爆
   const compact = W < 480;
   const parts = ['P' + p.id];
-  if (!compact) parts.push(p.mode === 'car' ? '驾车' : '地铁');
+  if (!compact) {
+    const walkOnly = p.state === 'walking_to_dest' && !p.metroPlan?.rides.length;
+    parts.push(p.mode === 'car' ? '驾车' : walkOnly ? '步行' : '地铁');
+  }
   if (selectedRoute && selectedRoute.meters > 1) {
     const idle = p.state === 'home' || p.state === 'at_work';
     parts.push(`${idle ? '计划 ' : '剩 '}${fmtDistance(selectedRoute.meters)} · 约 ${Math.round(selectedRoute.seconds)}s`);
@@ -898,18 +1014,18 @@ function draw() {
   ctx.translate(view.ox, view.oy);
   ctx.scale(view.scale, view.scale);
 
-  drawZones();
   if (editorPreview) {
-    drawEditorOverlay(ctx, editorPreview, view.scale, drawMetroLine);
+    drawEditorOverlay(ctx, editorPreview, view.scale);
     ctx.restore();
     return;
   }
+  drawZones();
   drawRoads();
   drawExpressway();
   drawIntersections();
   drawCrosswalks();
   drawStopLines();
-  drawMetroLine();
+  drawMetro();
   drawSignals();
   drawStreetlights();
   drawHomeWorkMarkers();
@@ -1252,6 +1368,26 @@ function resize() {
       if (d < bestD) {
         bestD = d;
         best = p;
+      }
+    }
+
+    // 点到站台或载客列车也能查看一个乘客，空车/空站不拦截点选。
+    for (const train of trains) {
+      if (!train.load.length) continue;
+      const { x, y } = trainPoint(net, train);
+      const d = Math.hypot(x - wx, y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = sim.findPerson(train.load[0]);
+      }
+    }
+    for (const [i, queue] of stationQueues.entries()) {
+      if (!queue.length) continue;
+      const { x, y } = metro.stations[i];
+      const d = Math.hypot(x - wx, y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = queue[0];
       }
     }
 

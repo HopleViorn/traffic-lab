@@ -70,12 +70,7 @@
         </div>
       </aside>
 
-      <div id="trainStrip">
-        <span class="train-chip">M1-1 <b id="strip1">0/10</b></span>
-        <span class="train-chip">M1-2 <b id="strip2">0/10</b></span>
-        <span class="train-chip">M1-3 <b id="strip3">0/10</b></span>
-        <span class="train-chip">M1-4 <b id="strip4">0/10</b></span>
-      </div>
+      <div id="trainStrip" aria-label="地铁列车载客量"></div>
 
       <aside id="inspector">
         <div class="panel-head">
@@ -107,46 +102,122 @@
 
           <div class="section" id="trainSection">
             <h3>地铁列车</h3>
-            <div class="train-row"><span>M1-1</span><b id="train1">0/10</b></div>
-            <div class="train-row"><span>M1-2</span><b id="train2">0/10</b></div>
-            <div class="train-row"><span>M1-3</span><b id="train3">0/10</b></div>
-            <div class="train-row"><span>M1-4</span><b id="train4">0/10</b></div>
           </div>
         </div>
       </aside>
     </div>
 
     <aside id="networkEditor" aria-labelledby="editorTitle" hidden>
-      <div class="panel-head"><h2 id="editorTitle">路网编辑器</h2><span class="badge">草稿 · 仿真暂停</span></div>
-      <div class="panel-body">
+      <div class="panel-head">
+        <h2 id="editorTitle">路网编辑器</h2>
+        <div class="head-actions">
+          <span class="badge">草稿 · 仿真暂停</span>
+          <button id="toggleEditor" class="icon-btn" aria-label="折叠路网编辑器" aria-controls="editorBody" aria-expanded="true">–</button>
+        </div>
+      </div>
+      <div class="panel-body" id="editorBody">
         <div class="segmented" id="editorTools" role="group" aria-label="编辑工具">
           <button class="seg-btn" data-tool="select" aria-pressed="true">选择 / 移动</button>
           <button class="seg-btn" data-tool="node" aria-pressed="false">加路口</button>
           <button class="seg-btn" data-tool="road" aria-pressed="false">连道路</button>
           <button class="seg-btn" data-tool="delete" aria-pressed="false">删除</button>
           <button class="seg-btn" data-tool="properties" aria-pressed="false">属性</button>
+          <button class="seg-btn" data-tool="station" aria-pressed="false">地铁站</button>
+          <button class="seg-btn" data-tool="line" aria-pressed="false">地铁线路</button>
         </div>
-        <p id="editorHint" class="editor-note"></p>
-        <p id="editorSelection" class="editor-note" hidden></p>
-        <form id="roadProperties" hidden>
+        <p id="editorHint" class="editor-note" aria-live="polite"></p>
+        <p id="editorSelection" class="editor-note" aria-live="polite" hidden></p>
+        <form id="nodeProperties" class="editor-form" hidden>
+          <label class="editor-check"><input id="nodeSignalized" type="checkbox" /> 信号灯</label>
+          <label class="editor-check"><input id="nodeExpress" type="checkbox" /> 高架路口</label>
+          <label class="editor-check"><input id="nodeHome" type="checkbox" /> 居住锚点</label>
+          <label class="editor-check"><input id="nodeWork" type="checkbox" /> 工作锚点</label>
+          <div class="editor-buttons">
+            <button class="btn" type="submit">保存路口</button>
+            <button class="btn editor-danger" type="button" id="removeNode">删除路口</button>
+          </div>
+        </form>
+        <form id="roadProperties" class="editor-form" hidden>
           <label>道路等级
             <select id="roadClass">
               <option value="local">支路</option>
               <option value="arterial">主干路</option>
+              <option value="expressway">快速路</option>
+              <option value="ramp">匝道</option>
             </select>
           </label>
           <label>限速 (km/h)
             <input id="roadSpeed" type="number" inputmode="decimal" min="10" max="100" step="any" required />
           </label>
-          <button class="btn" type="submit">保存属性</button>
+          <label class="editor-check"><input id="roadWalkable" type="checkbox" /> 允许步行</label>
+          <div class="editor-buttons">
+            <button class="btn" type="submit">保存道路</button>
+            <button class="btn editor-danger" type="button" id="removeRoad">删除道路</button>
+          </div>
         </form>
+        <section id="stationEditor" class="editor-section" aria-label="地铁站编辑" hidden>
+          <label class="editor-field">车站
+            <select id="editorStation"></select>
+          </label>
+          <div id="newStation" class="editor-picker">
+            <label class="editor-field">关联路口
+              <select id="newStationNode"></select>
+            </label>
+            <button class="btn" type="button" id="addStation">新增车站</button>
+          </div>
+          <form id="stationProperties" class="editor-form" hidden>
+            <label>站名
+              <input id="stationName" type="text" required />
+            </label>
+            <label>关联路口
+              <select id="stationNode" required></select>
+            </label>
+            <div class="editor-buttons">
+              <button class="btn" type="submit">保存车站</button>
+              <button class="btn editor-danger" type="button" id="removeStation">删除车站</button>
+            </div>
+          </form>
+        </section>
+        <section id="lineEditor" class="editor-section" aria-label="地铁线路编辑" hidden>
+          <div class="editor-picker">
+            <label class="editor-field">线路
+              <select id="editorLine"></select>
+            </label>
+            <button class="btn" type="button" id="addLine">新增线路</button>
+          </div>
+          <form id="lineProperties" class="editor-form" hidden>
+            <label class="editor-full">线路名称
+              <input id="lineName" type="text" required />
+            </label>
+            <label>线路颜色
+              <input id="lineColor" type="color" required />
+            </label>
+            <label>列车数
+              <input id="lineTrainCount" type="number" inputmode="numeric" min="1" max="12" step="1" required />
+            </label>
+            <div class="editor-buttons">
+              <button class="btn" type="submit">保存线路属性</button>
+              <button class="btn editor-danger" type="button" id="removeLine">删除线路</button>
+            </div>
+          </form>
+          <div id="lineRoute" hidden>
+            <p class="editor-note">下方顺序即运行站序。不同线路停靠同一座车站即可换乘。</p>
+            <ol id="lineStops" aria-label="停靠站顺序"></ol>
+            <div class="editor-picker">
+              <label class="editor-field">可添加的车站
+                <select id="lineStation"></select>
+              </label>
+              <button class="btn" type="button" id="appendLineStation">添加停靠站</button>
+            </div>
+          </div>
+        </section>
         <p id="editorError" class="editor-note" role="alert"></p>
-        <div class="row editor-actions">
-          <button class="btn" id="editorUndo">撤销</button>
-          <button class="btn" id="editorRedo">重做</button>
-          <button class="btn" id="editorCancel">取消</button>
-          <button class="btn primary" id="editorApply">应用路网</button>
-        </div>
+      </div>
+      <div class="row editor-actions">
+        <button class="btn" id="editorUndo">撤销</button>
+        <button class="btn" id="editorRedo">重做</button>
+        <button class="btn" id="editorCancel">取消</button>
+        <button class="btn primary" id="editorApply">应用路网</button>
       </div>
     </aside>
 
@@ -161,11 +232,12 @@
       <span><i style="background:rgba(52,211,153,.6)"></i>居住区</span>
       <span><i style="background:rgba(251,191,36,.7)"></i>工作区</span>
       <span><i style="background:#fbbf24"></i>驾车 agent / 驾车路径</span>
-      <span><i style="background:#38bdf8"></i>地铁 agent / 列车</span>
+      <span><i style="background:#38bdf8"></i>地铁（按线路着色）</span>
       <span><i style="background:#7dd3fc"></i>步行路径</span>
-      <span><i style="background:#465a74"></i>快速路 100</span>
-      <span><i style="background:#3a4c63"></i>主干路 60</span>
-      <span><i style="background:#2b3748"></i>支路 40</span>
+      <span><i style="background:#465a74"></i>快速路</span>
+      <span><i style="background:#34475e"></i>匝道</span>
+      <span><i style="background:#3a4c63"></i>主干路</span>
+      <span><i style="background:#2b3748"></i>支路</span>
       <span><i style="background:#34d399;border-radius:50%"></i>信号 / 停车标志</span>
     </div>
 

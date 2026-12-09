@@ -1,4 +1,4 @@
-import { POPULATION, CAR_SHARE, NUM_TRAINS } from './constants.js';
+import { POPULATION, CAR_SHARE } from './constants.js';
 
 function randNode(columns, random) {
   const column = columns[Math.floor(random() * columns.length)];
@@ -46,6 +46,9 @@ export function createPeople(net, random = Math.random, dayStart = 0) {
       originStation: null,
       destStation: null,
       trainId: null,
+      metroPlan: null,
+      metroRideIndex: 0,
+      metroReadyAt: 0,
       departTime: null,
       arrivedTime: null,
       morningArrived: null,
@@ -72,21 +75,22 @@ function nextStationAhead(stationPositions, pos, dir) {
 }
 
 export function createTrains(net) {
-  const { stationPositions } = net;
   const trains = [];
-  const starts = [0, 200, 400, 600];
-  for (let i = 0; i < NUM_TRAINS; i++) {
-    const pos = starts[i % starts.length];
-    const dir = i < 2 ? 1 : -1;
-    trains.push({
-      id: i + 1,
-      pos,
-      dir,
-      state: 'moving',
-      dwell: 0,
-      load: [],
-      nextStation: nextStationAhead(stationPositions, pos, dir)
-    });
+  for (const line of net.metro.lines) {
+    for (let i = 0; i < line.trainCount; i++) {
+      const pos = line.length * i / line.trainCount;
+      const dir = i < Math.ceil(line.trainCount / 2) ? 1 : -1;
+      trains.push({
+        id: trains.length + 1,
+        lineId: line.id,
+        pos,
+        dir,
+        state: 'moving',
+        dwell: 0,
+        load: [],
+        nextStation: nextStationAhead(line.stationPositions, pos, dir)
+      });
+    }
   }
   return trains;
 }

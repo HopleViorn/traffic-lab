@@ -267,24 +267,48 @@ kbd{
 /* ---------- 路网编辑 ---------- */
 #networkEditor{
   position:absolute;z-index:15;left:calc(18px + var(--safe-l));top:88px;width:296px;
-  max-height:calc(100dvh - 108px - var(--safe-b));overflow:auto;overscroll-behavior:contain;
+  max-height:calc(100dvh - 108px - var(--safe-b));overflow:hidden;
   background:var(--panel-strong);border:1px solid var(--line-strong);border-radius:var(--radius);
   box-shadow:var(--shadow);
 }
+#networkEditor:not([hidden]){display:flex;flex-direction:column}
+#networkEditor .panel-head{flex:none}
+#editorBody{overflow:auto;overscroll-behavior:contain;padding-bottom:8px}
 #networkEditor h2{font-size:13px;margin:0}
-#editorTools .seg-btn{min-height:34px}
-.editor-note{font-size:11px;line-height:1.5;margin:8px 0;color:var(--muted)}
+#editorTools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:visible}
+#editorTools .seg-btn{min-height:34px;white-space:normal}
+.editor-note{font-size:11px;line-height:1.5;margin:8px 0;color:var(--muted);overflow-wrap:anywhere}
 #editorSelection{color:var(--text)}
 #editorError{color:#fca5a5}
 #editorError:empty{display:none}
-#roadProperties:not([hidden]){display:flex;flex-wrap:wrap;align-items:end;gap:6px}
-#roadProperties label{display:grid;gap:4px;flex:1 1 72px;min-width:0;font-size:11px;color:var(--muted)}
-#roadProperties input,#roadProperties select{
+.editor-form:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 8px}
+.editor-form label,.editor-field{display:grid;gap:4px;min-width:0;font-size:11px;color:var(--muted)}
+.editor-form label.editor-check{display:flex;align-items:center;min-height:28px}
+.editor-form input:not([type=checkbox]),.editor-form select,.editor-field select{
   min-width:0;width:100%;height:34px;border:1px solid var(--line-strong);border-radius:8px;
   background:#131f34;color:var(--text);font:inherit;padding:4px 6px;color-scheme:dark;
 }
-#roadProperties button{width:auto;padding:8px 6px;white-space:nowrap}
-.editor-actions{margin:10px 0 0}
+.editor-check input{accent-color:var(--accent);margin:0 3px 0 0}
+.editor-buttons,.editor-full{grid-column:1/-1}
+.editor-buttons,.editor-picker{display:flex;gap:6px}
+.editor-picker:not([hidden]){align-items:end}
+.editor-picker .editor-field{flex:1}
+.editor-picker .btn{width:auto;flex:none;white-space:nowrap}
+.editor-picker[hidden]{display:none}
+.editor-danger{color:#fca5a5}
+.editor-section{padding:8px;border:1px solid var(--line);border-radius:10px;background:rgba(30,41,59,.28)}
+.editor-section > :not([hidden]) + :not([hidden]){margin-top:8px}
+#lineRoute{border-top:1px solid var(--line)}
+#lineStops{margin:0 0 8px;padding-left:24px;font-size:11px;color:var(--muted)}
+#lineStops:empty{display:none}
+#lineStops li{padding:2px 0}
+.editor-stop{display:flex;align-items:center;gap:4px}
+.editor-stop span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--text)}
+.editor-stop .icon-btn{flex:none;width:30px;height:30px}
+.editor-stop .icon-btn:disabled{opacity:.4;cursor:default}
+#networkEditor.collapsed .panel-head{padding-bottom:12px}
+#networkEditor.collapsed .editor-actions{display:none}
+.editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
 .btn:disabled{opacity:.42;cursor:default}
 body.is-editing :is(#controls,#inspector,#trainStrip,#mobileHint,#legend,#followBtn){display:none}
 body.is-editing canvas[data-tool]:not([data-tool="select"]){cursor:crosshair}
@@ -352,10 +376,10 @@ body.is-editing canvas.dragging{cursor:grabbing}
   .desktop-only{display:none}
 
   #trainStrip{
-    display:flex;gap:6px;pointer-events:none;
+    display:flex;gap:6px;pointer-events:auto;overflow-x:auto;overscroll-behavior-x:contain;
   }
   .train-chip{
-    flex:1;display:flex;justify-content:space-between;gap:4px;
+    flex:1 0 auto;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;
     font-size:9px;color:var(--muted);background:rgba(13,23,42,.82);
     border:1px solid var(--line);border-radius:8px;padding:4px 6px;
   }
@@ -375,8 +399,9 @@ body.is-editing canvas.dragging{cursor:grabbing}
   }
   #networkEditor .panel-head{padding:8px 10px 6px}
   #networkEditor .panel-body{padding:0 8px 8px}
-  #editorTools{flex-wrap:wrap}
-  #editorTools .seg-btn,.editor-actions .btn{min-height:38px}
+  .editor-actions{padding:5px 8px 8px}
+  #editorTools .seg-btn,.editor-actions .btn{min-height:36px}
+  .editor-form input:not([type=checkbox]),.editor-form select,.editor-field select{font-size:16px}
 }
 
 @media (max-width:820px) and (max-height:520px){

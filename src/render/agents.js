@@ -42,11 +42,9 @@ export function carPoint(net, car) {
   return net.lanePointAt(edges[car.edge], car.s - half);
 }
 
-export function trainX(net, train) {
-  const { nodes, stationNodes, lineLength } = net;
-  const x0 = nodes[stationNodes[0]].x;
-  const x1 = nodes[stationNodes[stationNodes.length - 1]].x;
-  return x0 + (train.pos / lineLength) * (x1 - x0);
+export function trainPoint(net, train) {
+  const p = net.metro.pointAt(train.lineId, train.pos);
+  return { x: p.x, y: p.y, angle: p.angle + (train.dir < 0 ? Math.PI : 0) };
 }
 
 export function personPoint(sim, p) {
@@ -55,11 +53,14 @@ export function personPoint(sim, p) {
     const car = sim.cars.find(c => c.id === p.carId);
     if (car) return carPoint(net, car);
   }
-  if (p.state === 'on_train' && p.trainId) {
+  if (p.state === 'on_train') {
     const train = sim.trains.find(t => t.id === p.trainId);
-    if (train) return { x: trainX(net, train), y: net.lineY };
+    if (train) return trainPoint(net, train);
   }
-  if (p.state === 'waiting') return net.stationPoint(p.originStation);
+  if (p.state === 'waiting') {
+    const station = net.metro.stationById.get(p.originStation);
+    if (station) return station;
+  }
   if (p.state === 'at_work' || p.state === 'home' || p.state === 'done') {
     return personAnchor(p, net.nodes);
   }

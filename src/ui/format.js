@@ -38,7 +38,7 @@ export function stateLabel(p) {
     case 'home': return p.phase === 'morning' ? '在家（早高峰前）' : '在家';
     case 'at_work': return '在公司（等返程）';
     case 'walking_to_station': return '步行到站';
-    case 'waiting': return '站台候车';
+    case 'waiting': return p.metroRideIndex > 0 ? '换乘候车' : '站台候车';
     case 'on_train': return '地铁车上';
     case 'walking_to_dest': return '步行到目的地';
     case 'driving': return '驾车通勤';

@@ -1,3 +1,4 @@
+import { METRO_CAPACITY } from '../simulation/constants.js';
 import { clockAt, stateLabel, fmtDistance } from './format.js';
 
 export function createInspector(sim, scene) {
@@ -30,16 +31,25 @@ function update() {
   panel.style.display = 'block';
 
   const p = selectedPerson;
-  const nodes = sim.net.nodes;
-    const home = nodes[p.home];
+  const { nodes, metro } = sim.net;
+  const home = nodes[p.home];
   const work = nodes[p.work];
+  const idle = p.state === 'home' || p.state === 'at_work';
+  const from = p.state === 'home' ? p.home : p.work;
+  const to = p.state === 'home' ? p.work : p.home;
+  const plan = p.mode === 'car' ? null : idle ? sim.metroPlanner.plan(from, to) : p.metroPlan;
+  const walkingOnly = plan?.rides.length === 0;
+  const ride = plan?.rides[p.metroRideIndex];
+  const lineName = id => metro.lineById.get(id)?.name || `线路 #${id}`;
+  const stationName = id => metro.stationById.get(id)?.name || `站点 #${id}`;
+  const walkProgress = () => p.walk?.total > 0 ? Math.round(p.walk.dist / p.walk.total * 100) : 100;
 
   $('personTitle').textContent = 'P' + p.id;
-  $('personBadge').textContent = p.mode === 'car' ? '驾车 · 1人/车' : '地铁 · 10人/列';
+  $('personBadge').textContent = p.mode === 'car' ? '驾车 · 1人/车'
+    : walkingOnly ? '全程步行' : `地铁 · ${METRO_CAPACITY}人/列`;
   $('personOD').textContent = `${nodeLabel(home)} → ${nodeLabel(work)}`;
-  $('personMode').textContent = p.mode === 'car'
-    ? '驾车（占用 1 辆车）'
-    : '地铁（占用 1 个座位）';
+  $('personMode').textContent = p.mode === 'car' ? '驾车（占用 1 辆车）'
+    : walkingOnly ? '沿道路步行' : '地铁（占用 1 个座位）';
 
   let timeText;
   if (p.state === 'home') {
@@ -55,9 +65,9 @@ function update() {
   $('personState').textContent = `${stateLabel(p)} · ${timeText}`;
 
   const route = scene.getSelectedRoute();
-  const idle = p.state === 'home' || p.state === 'at_work';
+  const transfers = route?.transfers ? ` · 换乘 ${route.transfers} 次` : '';
   $('personRoute').textContent = route && route.meters > 1
-    ? `${idle ? '计划 ' : '剩余 '}${fmtDistance(route.meters)} · 约 ${Math.round(route.seconds)} s`
+    ? `${idle ? '计划 ' : '剩余 '}${fmtDistance(route.meters)} · 约 ${Math.round(route.seconds)} s${transfers}`
     : '—';
 
   let detail = '—';
@@ -75,24 +85,36 @@ function update() {
       detail = '车辆正在进入/离开路网…';
     }
   } else if (p.state === 'walking_to_station') {
-    detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 沿道路步行到 S${p.originStation}，进度 ${(p.walk.dist / Math.max(1, p.walk.total) * 100).toFixed(0)}%。`;
+    detail = `沿道路步行到 ${stationName(p.originStation)}，进度 ${walkProgress()}%。`;
   } else if (p.state === 'waiting') {
-    const queue = sim.stationQueues[p.originStation];
-      const q = queue ? queue.length : 0;
-    detail = `在 S${p.originStation} 候车 ${p.waited.toFixed(0)} s · 当前排队 ${q} 人 · 目的地 S${p.destStation}。`;
+    const index = metro.stationById.get(p.originStation)?.index;
+    const queued = sim.stationQueues[index]?.length ?? 0;
+    const readyIn = Math.ceil(p.metroReadyAt - sim.time);
+    const waited = `${Math.floor(p.waited)} s`;
+    const status = p.metroRideIndex > 0
+      ? (readyIn > 0 ? `换乘中，约 ${readyIn} s 后可上车` : `换乘候车 ${waited}`)
+      : `候车 ${waited}`;
+    detail = `在 ${stationName(p.originStation)} ${status} · 站内候车 ${queued} 人 · 搭乘 ${lineName(ride?.lineId)} 到 ${stationName(p.destStation)}。`;
   } else if (p.state === 'on_train') {
     const train = sim.trains.find(t => t.id === p.trainId);
     detail = train
-      ? `列车 #${train.id} · 载客 ${train.load.length}/10 · 从 S${p.originStation} 到 S${p.destStation}。`
+      ? `${lineName(train.lineId)} · 列车 #${train.id} · 载客 ${train.load.length}/${METRO_CAPACITY} · ${stationName(p.originStation)} → ${stationName(p.destStation)}。`
       : '列车信息更新中…';
   } else if (p.state === 'walking_to_dest') {
-    detail = `${p.leg === 'morning' ? '早高峰' : '晚高峰'} · 已到 S${p.destStation}，沿道路步行到${p.leg === 'morning' ? '公司' : '家'}，进度 ${(p.walk.dist / Math.max(1, p.walk.total) * 100).toFixed(0)}%。`;
+    const station = plan?.rides?.at(-1)?.to;
+    const exit = station == null ? '' : `已从 ${stationName(station)} 出站，`;
+    detail = `${exit}沿道路步行到${p.leg === 'morning' ? '公司' : '家'}，进度 ${walkProgress()}%。`;
   } else if (p.state === 'done') {
     const morning = p.morningArrived - p.morningDepart;
     const evening = p.eveningArrived - p.departTime;
     detail = `早高峰 ${morning.toFixed(0)} s · 晚高峰 ${evening.toFixed(0)} s。`;
   }
 
+  if (plan?.rides?.length && p.state !== 'done' && p.state !== 'walking_to_dest') {
+    const remaining = plan.rides.slice(idle ? 0 : p.metroRideIndex);
+    const itinerary = remaining.map(r => `${lineName(r.lineId)}：${stationName(r.from)} → ${stationName(r.to)}`);
+    if (idle || itinerary.length > 1) detail += ` ${itinerary.join('；换乘 ')}。`;
+  }
   $('personDetailText').textContent = detail;
 
   if (changed) {

@@ -11,7 +11,7 @@ function makeEditor() {
 }
 
 function withoutAccess(doc, id) {
-  return doc.roads.filter(r => !r.locked && (r.from === id || r.to === id));
+  return doc.roads.filter(r => r.roadClass !== 'expressway' && r.roadClass !== 'ramp' && (r.from === id || r.to === id));
 }
 
 test('草稿增删改、撤销与重做不改动已应用定义，编号不会被复用', () => {
@@ -25,7 +25,7 @@ test('草稿增删改、撤销与重做不改动已应用定义，编号不会�
   assert.deepEqual(definition, original);
   assert.deepEqual(editor.draft.roads.at(-1), {
     id: road, from: 0, to: node, roadClass: 'arterial', speed: 50 / 3.6,
-    lanes: 2, walkable: true, locked: false
+    lanes: 2, walkable: true
   });
 
   editor.removeNode(node);
@@ -44,39 +44,60 @@ test('草稿增删改、撤销与重做不改动已应用定义，编号不会�
   assert.ok(reopened.addNode(78, -30) > replacement);
 });
 
-test('场景锚点、快速路和非法单项操作均不会写入历史', () => {
+test('既有场景锚点和快速路可以修改，非法操作和无变更不写入历史', () => {
   const editor = makeEditor();
-  const station = editor.draft.stationIds[0];
-  const express = editor.draft.roads.find(r => r.locked);
-  const local = editor.draft.roads.find(r => !r.locked);
-  assert.throws(() => editor.moveNode(station, 0, 0), /不能移动/);
-  assert.throws(() => editor.removeNode(station), /不能删除/);
-  assert.throws(() => editor.removeRoad(express.id), /不能删除/);
+  const station = editor.draft.stations[0];
+  const express = editor.draft.roads.find(r => r.roadClass === 'expressway');
+  const local = editor.draft.roads.find(r => r.roadClass === 'local');
   assert.throws(() => editor.updateRoad(local.id, { speed: 5 / 3.6 }), /限速/);
   assert.throws(() => editor.addRoad(local.to, local.from), /已有道路/);
   editor.updateRoad(local.id, { speed: local.speed });
   assert.equal(editor.canUndo, false);
+
+  editor.moveNode(station.nodeId, 68, 470);
+  assert.equal(buildEditedNetwork(editor.draft).metro.stationById.get(station.id).x, 68);
+  editor.updateRoad(express.id, { speed: 80 / 3.6, walkable: true });
+  assert.equal(editor.draft.roads.find(r => r.id === express.id).walkable, true);
+  editor.removeRoad(express.id);
+  editor.removeNode(station.nodeId);
+  assert.equal(editor.draft.roads.some(r => r.id === express.id), false);
+  assert.equal(editor.draft.homeColumns.flat().includes(station.nodeId), false);
+  assert.equal(editor.draft.stations.some(s => s.id === station.id), false);
+  assert.equal(editor.draft.lines[0].stationIds.includes(station.id), false);
+  editor.undo();
+  assert.equal(editor.draft.lines[0].stationIds[0], station.id);
 });
 
-test('应用时拒绝过短、倾斜、重叠和无共用路口的地面道路', () => {
+test('支持斜向道路，应用时拒绝过短、重叠和无共用路口的地面道路', () => {
   const short = makeEditor();
   short.addRoad(0, short.addNode(78, 69));
   assert.throws(() => buildEditedNetwork(short.draft), /道路太短/);
 
   const diagonal = makeEditor();
-  const endpoint = diagonal.addNode(78, -80);
-  diagonal.addRoad(0, endpoint);
-  diagonal.moveNode(endpoint, 80, -80);
-  assert.throws(() => buildEditedNetwork(diagonal.draft), /水平或垂直/);
+  const endpoint = diagonal.addNode(10, -80);
+  const id = diagonal.addRoad(0, endpoint);
+  const net = buildEditedNetwork(diagonal.draft);
+  const edge = net.edges.find(e => e.roadId === id);
+  assert.ok(net.nodes[edge.from].oblique && net.nodes[edge.to].oblique);
+  assert.ok(edge.ux !== 0 && edge.uy !== 0 && edge.inDist > 0 && edge.outDist > 0);
+  const last = net.lanePointAt(edge, edge.length);
+  assert.ok(Math.hypot(last.x - edge.ex, last.y - edge.ey) < 1e-7);
 
   const overlapping = makeEditor();
   overlapping.addRoad(0, 2);
-  assert.throws(() => buildEditedNetwork(overlapping.draft), /未连接的路口/);
+  assert.throws(() => buildEditedNetwork(overlapping.draft), /重叠/);
 
   const crossing = makeEditor();
-  crossing.addRoad(crossing.addNode(-110, -50), crossing.addNode(0, -50));
-  crossing.addRoad(crossing.addNode(-55, -105), crossing.addNode(-55, 10));
+  crossing.addRoad(crossing.addNode(-110, -90), crossing.addNode(0, -10));
+  const bridge = crossing.addRoad(crossing.addNode(-110, -10), crossing.addNode(0, -90));
   assert.throws(() => buildEditedNetwork(crossing.draft), /共用路口/);
+  crossing.updateRoad(bridge, { roadClass: 'expressway', walkable: false });
+  assert.doesNotThrow(() => buildEditedNetwork(crossing.draft));
+
+  const touching = makeEditor();
+  touching.addRoad(touching.addNode(-100, -100), touching.addNode(0, 0));
+  touching.addNode(-50, -50);
+  assert.throws(() => buildEditedNetwork(touching.draft), /未连接的路口/);
 });
 
 test('校验通勤和地铁接驳，失败不改变旧仿真，撤销后可应用', () => {
