@@ -156,6 +156,25 @@ export function installControls({ getSimulation, scene, editor, navigation, shee
     syncPath(mode);
   });
 
+  // ---------- 路况图层 ----------
+  // 只控制道路本身的着色；导航推荐路线按路况分段配色，不受这里开关影响。
+  const trafficToggle = $('trafficToggle');
+  const trafficInfo = $('trafficInfo');
+  const syncTraffic = () => {
+    if (!trafficToggle) return;
+    const on = scene.getTrafficVisible();
+    trafficToggle.setAttribute('aria-pressed', String(on));
+    trafficToggle.classList.toggle('primary', on);
+    trafficToggle.disabled = editor.isActive();
+    if (trafficInfo) trafficInfo.hidden = !on;
+    document.body.classList.toggle('traffic-on', on);
+  };
+  trafficToggle?.addEventListener('click', () => {
+    if (editor.isActive()) return;
+    scene.setTrafficVisible(!scene.getTrafficVisible());
+    syncTraffic();
+  });
+
   // ---------- 存档 / 读档 ----------
   const saveBtn = $('saveGameBtn');
   const loadBtn = $('loadGameBtn');
@@ -188,6 +207,74 @@ export function installControls({ getSimulation, scene, editor, navigation, shee
   $('zoomOut').addEventListener('click', () => scene.zoomBy(1 / 1.3));
   $('zoomFit').addEventListener('click', () => scene.fit(true));
 
+  // ---------- 全屏 ----------
+  // 原生全屏被浏览器（WebView、iPhone Safari）拒绝时退化为隐藏浮层的沉浸模式，
+  // 右侧工具条保留，全屏按钮本身仍可退出。
+  const fullscreenBtn = $('fullscreenBtn');
+  const fullscreenRoot = document.documentElement;
+  const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+  const requestFullscreen = fullscreenRoot.requestFullscreen || fullscreenRoot.webkitRequestFullscreen;
+  const exitFullscreen = document.exitFullscreen || document.webkitExitFullscreen;
+  let immersive = false;
+
+  const syncFullscreen = () => {
+    if (!fullscreenBtn) return;
+    const on = immersive || !!fullscreenElement();
+    fullscreenBtn.classList.toggle('active', on);
+    fullscreenBtn.setAttribute('aria-pressed', String(on));
+    fullscreenBtn.setAttribute('aria-label', on ? '退出全屏' : '全屏');
+    fullscreenBtn.title = on ? '退出全屏' : '全屏';
+    const use = fullscreenBtn.querySelector('use');
+    if (use) use.setAttribute('href', on ? '#i-fullscreen-exit' : '#i-fullscreen');
+  };
+
+  const setImmersive = (on) => {
+    immersive = !!on;
+    document.body.classList.toggle('immersive', immersive);
+    if (immersive) sheets?.closeAll?.();
+    syncFullscreen();
+    scene.resize?.();
+  };
+
+  if (fullscreenBtn) {
+    fullscreenBtn.addEventListener('click', async () => {
+      if (immersive) {
+        setImmersive(false);
+        return;
+      }
+      if (fullscreenElement()) {
+        try {
+          await exitFullscreen?.call(document);
+        } catch {
+          // 交给浏览器自身的 Esc 退出
+        }
+        syncFullscreen();
+        scene.resize?.();
+        return;
+      }
+      if (requestFullscreen) {
+        try {
+          await requestFullscreen.call(fullscreenRoot, { navigationUI: 'hide' });
+          syncFullscreen();
+          scene.resize?.();
+          return;
+        } catch {
+          // 权限策略或 WebView 不允许时走沉浸模式
+        }
+      }
+      setImmersive(true);
+    });
+    document.addEventListener('fullscreenchange', () => {
+      syncFullscreen();
+      scene.resize?.();
+    });
+    document.addEventListener('webkitfullscreenchange', () => {
+      syncFullscreen();
+      scene.resize?.();
+    });
+    syncFullscreen();
+  }
+
   const followBtn = $('followBtn');
   const syncFollow = () => {
     const { selectedPerson } = getSimulation();
@@ -217,6 +304,14 @@ export function installControls({ getSimulation, scene, editor, navigation, shee
 
   // ---------- 键盘 ----------
   window.addEventListener('keydown', (ev) => {
+    // 沉浸模式优先用 Esc 退出；面板 Esc 处理已经在别处 preventDefault 也不影响
+    if (immersive && ev.key === 'Escape') {
+      const tag = ev.target?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        setImmersive(false);
+        return;
+      }
+    }
     // 标签页方向键、Esc 等已被面板处理过的不再当成地图快捷键
     if (ev.defaultPrevented) return;
     if (editor.onKeyDown(ev) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -269,6 +364,7 @@ export function installControls({ getSimulation, scene, editor, navigation, shee
     syncPause();
     syncSpeed(getSimulation().speed);
     syncPath(scene.getPathMode());
+    syncTraffic();
     syncFollow();
     syncPopulation();
     saveBtn.disabled = loadBtn.disabled = editor.isActive();

@@ -113,6 +113,14 @@ canvas.dragging{cursor:grabbing}
 .rail-btn:active{transform:scale(.93)}
 .rail-btn.active{background:rgba(251,191,36,.2);color:var(--amber);border-color:rgba(251,191,36,.4)}
 
+/* 原生全屏不可用时的沉浸模式：隐藏浮层，只留地图与右侧工具条 */
+body.immersive #topbar,
+body.immersive #dock,
+body.immersive .sheet,
+body.immersive .nav-bar,
+body.immersive #error{display:none !important}
+body.immersive #zoomControls{top:calc(10px + var(--safe-t));right:calc(10px + var(--safe-r))}
+
 /* ---------- 悬浮面板（二级菜单） ---------- */
 .sheet{
   position:absolute;z-index:18;
@@ -300,6 +308,19 @@ kbd{
   display:inline-block;width:9px;height:9px;border-radius:2px;flex:none;
 }
 
+/* 路况图例与说明：只在路况开关打开时出现，图层面板平时不堆内容 */
+.field .traffic-note{margin-top:8px}
+.traffic-info{display:grid;gap:4px;margin-top:8px}
+.traffic-info[hidden]{display:none}
+.traffic-legend{
+  display:flex;flex-wrap:wrap;gap:5px 12px;
+  font-size:11px;color:var(--muted);
+}
+.traffic-legend i{
+  display:inline-block;width:14px;height:5px;border-radius:3px;
+  margin-right:5px;vertical-align:1px;flex:none;
+}
+
 /* ---------- 导航悬浮条 ---------- */
 .nav-bar{
   position:absolute;z-index:17;left:50%;transform:translateX(-50%);
@@ -323,7 +344,7 @@ body.nav-picking .nav-summary{display:none}
   font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-/* 一个小圆点，表示导航图层正开着 */
+/* 一个小圆点，表示路线图层正开着 */
 .nav-summary-main b::before{
   content:'';display:inline-block;width:6px;height:6px;border-radius:50%;
   background:#38bdf8;margin-right:6px;vertical-align:1px;
@@ -396,7 +417,7 @@ body.nav-picking .nav-pickbar{display:flex}
   .nav-help:not([open]) > .nav-note{display:block}
 }
 
-/* 导航图层开关 */
+/* 图层开关（路线 / 路况） */
 .toggle-btn{justify-content:flex-start;gap:8px;padding:9px 12px}
 .toggle-btn .switch{
   margin-left:auto;flex:none;position:relative;
@@ -433,10 +454,15 @@ body.nav-picking .nav-pickbar{display:flex}
 .dock-btn.is-active{
   color:#bae6fd;background:rgba(56,189,248,.18);border-color:rgba(56,189,248,.4);
 }
-/* 导航图层开着时，dock 上留一个小圆点 */
+/* 路线图层开着时，dock 上留一个小圆点 */
 body.nav-on .dock-btn[data-tab="nav"]::after{
   content:'';position:absolute;top:6px;right:10px;width:6px;height:6px;border-radius:50%;
   background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,.9);
+}
+/* 路况图层开着时，图层按钮上同样留一个点 */
+body.traffic-on .dock-btn[data-tab="layers"]::after{
+  content:'';position:absolute;top:6px;right:10px;width:6px;height:6px;border-radius:50%;
+  background:#34d399;box-shadow:0 0 6px rgba(52,211,153,.9);
 }
 .dock-play{
   color:#bae6fd;
@@ -614,7 +640,13 @@ body.is-editing canvas.dragging{cursor:grabbing}
   .nav-kv span{font-size:10px}
   .nav-kv b{font-size:12.5px;text-align:left;white-space:normal;line-height:1.35}
   #navCandidate{display:none}      /* 触屏没有悬停候选，省掉一行 */
-  .nav-help summary{display:block;color:var(--muted);padding:2px 0;cursor:pointer}
+  .nav-help summary{
+    display:block;color:var(--muted);font-size:11px;font-weight:500;
+    padding:2px 0;cursor:pointer;list-style:none;
+  }
+  .nav-help summary::-webkit-details-marker{display:none}
+  .nav-help summary::before{content:'▸ ';color:var(--muted)}
+  .nav-help[open] summary::before{content:'▾ '}
   .nav-help[open] summary{margin-bottom:3px}
   .population-row input{height:38px;font-size:16px}
   .save-note{font-size:10px}

@@ -1,5 +1,5 @@
-// 导航 overlay 的 DOM 状态与点选控制：只管开关、起终点选择和读数，
-// 道路着色与推荐线由 scene.setNavigationOverlay 负责绘制。
+// 导航 overlay 的 DOM 状态与点选控制：只管开关、起终点选择和读数。
+// 道路路况着色由「图层」里的路况开关单独控制；这里只把路线与路况快照交给 scene 画推荐线。
 import { clockAt, clockText, fmtDistance } from './format.js';
 
 const PICK_RADIUS_PX = 28;      // 触屏也够用的吸附半径（屏幕像素）
@@ -31,7 +31,6 @@ export function installNavigationControls({
   const swapBtn = $('navSwap');
   const clearBtn = $('navClear');
   const cancelPickBtn = $('navCancelPick');
-  const helpEl = $('navHelp');
   const navFieldEl = $('navField');
   const summaryRouteEl = $('navSummaryRoute');
   const summaryTripEl = $('navSummaryTrip');
@@ -299,7 +298,7 @@ export function installNavigationControls({
     else openNavPanel();
   });
 
-  // 摘要条上的 ×：直接关掉导航图层，不用先展开
+  // 摘要条上的 ×：直接关掉路线图层，不用先展开
   closeNavBtn?.addEventListener('click', () => {
     enabled = false;
     picking = null;
@@ -433,9 +432,6 @@ export function installNavigationControls({
     rebuildOptions();
     render(true);
   }
-
-  // 手机上「颜色说明」默认折叠，桌面直接展开（桌面用 CSS 隐藏 summary）
-  if (helpEl) helpEl.open = !(window.matchMedia?.('(max-width: 820px)').matches ?? false);
 
   rebuildOptions();
   render(true);

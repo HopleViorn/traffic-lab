@@ -55,6 +55,7 @@ export function createScene(canvas, sim) {
   let pathLayer = createPathLayer(sim);
   let editorPreview = null;
   let navigationOverlay = null;
+  let trafficVisible = false;   // 路况图层开关（图层面板），与导航路线互不影响
 
   function worldBounds() {
     const b = editorPreview?.bounds || net.bounds;
@@ -1343,9 +1344,10 @@ function draw() {
   drawRiver(ctx, net.river);
   drawZones();
   drawRoads();
-  drawRoadTraffic(ctx, net, navigationOverlay?.traffic, view.scale, false);
+  const traffic = trafficVisible ? sim.roadTraffic ?? null : null;
+  drawRoadTraffic(ctx, net, traffic, view.scale, false);
   drawExpressway();
-  drawRoadTraffic(ctx, net, navigationOverlay?.traffic, view.scale, true);
+  drawRoadTraffic(ctx, net, traffic, view.scale, true);
   drawIntersections();
   drawWalkways();
   drawCrosswalks();
@@ -1754,6 +1756,8 @@ function resize() {
     pick,
     setPathMode: (mode) => { pathMode = mode; },
     getPathMode: () => pathMode,
+    setTrafficVisible: (on) => { trafficVisible = !!on; },
+    getTrafficVisible: () => trafficVisible,
     getSelectedRoute: () => selectedRoute,
     buildPath: (p) => pathLayer.build(p)
   };
