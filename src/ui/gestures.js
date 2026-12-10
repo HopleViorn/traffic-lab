@@ -79,7 +79,7 @@ export function installGestures({ canvas, scene, onTap, onDragStart, allowDouble
     if (!drag.moved) return;
 
     if (objectDrag) {
-      objectDrag.move(p.x, p.y);
+      objectDrag.move(p.x, p.y, ev);
       return;
     }
     scene.panBy(dx, dy);
@@ -120,7 +120,7 @@ export function installGestures({ canvas, scene, onTap, onDragStart, allowDouble
 
     const now = performance.now();
     if (object) {
-      if (d.moved && ev.type === 'pointerup') object.end(p.x, p.y);
+      if (d.moved && ev.type === 'pointerup') object.end(p.x, p.y, ev);
       else object.cancel();
       if (d.moved) return;
     }

@@ -1,4 +1,5 @@
 import { METRO_DWELL, METRO_SPEED, M_PER_PX } from './constants.js';
+import { createCurve, curvePointAt, trackKey } from './geometry.js';
 import { clamp, lerp } from './utils.js';
 
 export const STATION_OFFSET = 40;
@@ -25,17 +26,22 @@ export function createMetroNetwork(definition, runtimeBySource, nodes, walk) {
   const lines = definition.lines.map(line => {
     const stops = line.stationIds.map(id => stationById.get(id));
     const stationPositions = [0];
+    const segments = [];
     for (let i = 0; i < stops.length; i++) {
       stops[i].lineIds.push(line.id);
       if (i > 0) {
         const a = stops[i - 1];
         const b = stops[i];
-        stationPositions.push(stationPositions.at(-1) + Math.hypot(b.x - a.x, b.y - a.y) * M_PER_PX);
+        // 控制点按无序站对存档，两个方向的列车走同一条物理曲线。
+        const control = line.controls?.[trackKey(a.id, b.id)] ?? null;
+        const curve = createCurve(a, b, control);
+        segments.push({ from: a.id, to: b.id, curve, control });
+        stationPositions.push(stationPositions.at(-1) + curve.length * M_PER_PX);
       }
     }
     return {
       ...line,
-      stationIds: [...line.stationIds], stationPositions,
+      stationIds: [...line.stationIds], stationPositions, segments,
       length: stationPositions.at(-1),
       stopIndex: new Map(line.stationIds.map((id, i) => [id, i]))
     };
@@ -44,13 +50,25 @@ export function createMetroNetwork(definition, runtimeBySource, nodes, walk) {
 
   function pointAt(lineId, pos) {
     const line = lineById.get(lineId);
+    if (!line || line.stationIds.length < 2) {
+      const station = line ? stationById.get(line.stationIds[0]) : null;
+      return { x: station?.x ?? 0, y: station?.y ?? 0, angle: 0 };
+    }
     const d = clamp(pos, 0, line.length);
     let end = 1;
     while (end < line.stationIds.length - 1 && line.stationPositions[end] < d) end++;
     const a = stationById.get(line.stationIds[end - 1]);
     const b = stationById.get(line.stationIds[end]);
-    const t = (d - line.stationPositions[end - 1]) / (line.stationPositions[end] - line.stationPositions[end - 1]);
-    return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), angle: Math.atan2(b.y - a.y, b.x - a.x) };
+    const segment = line.segments[end - 1];
+    if (!segment?.control) {
+      // 无控制点的直线段保持旧的米制线性插值，结果与历史完全一致。
+      const span = line.stationPositions[end] - line.stationPositions[end - 1];
+      const t = span > 1e-9 ? (d - line.stationPositions[end - 1]) / span : 0;
+      return { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), angle: Math.atan2(b.y - a.y, b.x - a.x) };
+    }
+    const distancePx = (d - line.stationPositions[end - 1]) / M_PER_PX;
+    const p = curvePointAt(segment.curve, distancePx);
+    return { x: p.x, y: p.y, angle: p.angle };
   }
 
   return { stations, lines, stationById, lineById, pointAt };

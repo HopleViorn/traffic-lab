@@ -30,11 +30,27 @@ export function createPathLayer(sim) {
 
   // 路段上从 sMeters 到停止线：两端都落在指定车道的中心线上，
   // 导航线才会跟着车真正走的那条车道，而不是永远贴内侧。
+  // 有曲率的路段沿车道采样，折线才会贴着弯道；直线段仍只取两端。
+  function edgeHasCurve(edge) {
+    return Boolean(edge.curve || net.roadCurves?.has(edge.roadId));
+  }
+
   function pushLaneFrom(pts, edge, sMeters, lane = 0) {
-    const p = net.lanePointAt(edge, Math.max(0, sMeters), lane);
-    push(pts, { x: p.x, y: p.y });
-    const end = net.lanePointAt(edge, edge.length, lane);
-    push(pts, { x: end.x, y: end.y });
+    const start = Math.max(0, sMeters);
+    if (!edgeHasCurve(edge)) {
+      const p = net.lanePointAt(edge, start, lane);
+      push(pts, { x: p.x, y: p.y });
+      const end = net.lanePointAt(edge, edge.length, lane);
+      push(pts, { x: end.x, y: end.y });
+      return;
+    }
+    const spanPx = Math.max(0, (edge.length - start) / M_PER_PX);
+    const count = Math.max(1, Math.ceil(spanPx / 6));
+    for (let i = 0; i <= count; i++) {
+      const s = start + (edge.length - start) * (i / count);
+      const p = net.lanePointAt(edge, s, lane);
+      push(pts, { x: p.x, y: p.y });
+    }
   }
 
   function pushConnector(pts, conn, fromMeters = 0) {
@@ -173,14 +189,34 @@ export function createPathLayer(sim) {
     const start = train ? train.pos : positions[fromIndex];
     const end = positions[toIndex];
     const pts = [];
-    if (train) {
-      const { x, y } = metro.pointAt(lineId, start);
-      push(pts, { x, y });
+    // 有控制点的线路沿轨道采样，导航折线不会把弯道拉成弦。
+    const curved = Boolean(line.segments?.some(segment => segment.control));
+    if (curved) {
+      const pushAt = pos => {
+        const { x, y } = metro.pointAt(lineId, pos);
+        push(pts, { x, y });
+      };
+      pushAt(start);
+      let previous = start;
+      for (let i = fromIndex + dir; dir * (toIndex - i) >= 0; i += dir) {
+        const stop = positions[i];
+        if (dir * (stop - start) <= 0) continue;
+        const segment = line.segments[Math.min(i, i - dir)];
+        const count = segment?.control ? Math.max(1, Math.ceil(Math.abs(stop - previous) / (6 * M_PER_PX))) : 1;
+        for (let j = 1; j < count; j++) pushAt(previous + (stop - previous) * (j / count));
+        push(pts, stationPoint(line.stationIds[i]));
+        previous = stop;
+      }
     } else {
-      push(pts, stationPoint(from));
-    }
-    for (let i = fromIndex + dir; dir * (toIndex - i) > 0; i += dir) {
-      if (dir * (positions[i] - start) > 0) push(pts, stationPoint(line.stationIds[i]));
+      if (train) {
+        const { x, y } = metro.pointAt(lineId, start);
+        push(pts, { x, y });
+      } else {
+        push(pts, stationPoint(from));
+      }
+      for (let i = fromIndex + dir; dir * (toIndex - i) > 0; i += dir) {
+        if (dir * (positions[i] - start) > 0) push(pts, stationPoint(line.stationIds[i]));
+      }
     }
     push(pts, stationPoint(to));
     const meters = Math.max(0, dir * (end - start));

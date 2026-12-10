@@ -1,11 +1,54 @@
 import {
   CROSSWALK_W, CURB_PAD, M_PER_PX, ROAD_SPEC, WALK_SPEED, isGroundRoadClass
 } from './constants.js';
+import { createCurve, curvePointAt } from './geometry.js';
 
 const EPS = 1e-6;
 const PARALLEL_EPS = 1e-4;
 // 人行道中线相对路缘再外扩一点，让行人站在车行道外侧
 const WALK_INSET = 1.6;
+// 曲线人行道/车行带按固定长度采样，既贴合曲率，也保证检查用矩形足够细。
+const CURVE_STEP_PX = 6;
+
+const controlOf = road => (road?.control
+  && Number.isFinite(road.control.x) && Number.isFinite(road.control.y)
+  ? { x: road.control.x, y: road.control.y } : null);
+
+function curveOf(a, b, road) {
+  const control = controlOf(road);
+  return control ? createCurve({ x: a.x, y: a.y }, { x: b.x, y: b.y }, control) : null;
+}
+
+function curveRects(curve, halfWidth, roadId) {
+  const rects = [];
+  if (!curve) return rects;
+  const count = Math.max(1, Math.ceil(curve.length / CURVE_STEP_PX));
+  let previous = curve.points[0];
+  for (let i = 1; i <= count; i++) {
+    const point = curvePointAt(curve, curve.length * (i / count));
+    const dx = point.x - previous.x;
+    const dy = point.y - previous.y;
+    const length = Math.hypot(dx, dy);
+    if (length > EPS) {
+      const ux = dx / length;
+      const uy = dy / length;
+      rects.push({
+        center: previous, ux, uy, left: { x: -uy, y: ux },
+        halfWidth, length, roadId
+      });
+    }
+    previous = point;
+  }
+  return rects;
+}
+
+const polylineLength = points => {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+  }
+  return total;
+};
 
 // 兼容旧导出：地面等级判断的真源在 constants.js 的 isGroundRoadClass。
 export const isGroundArm = (roadClass) => isGroundRoadClass(roadClass);
@@ -102,13 +145,15 @@ export function junctionLayout(center, rawArms, { signalized = false, armRects =
 
   const layout = { center, arms, corners: [], crosswalks: [], exits: [] };
   const count = arms.length;
-  const rects = armRects || arms.map(arm => ({
-    center,
-    ux: arm.ux, uy: arm.uy, left: arm.left,
-    halfWidth: arm.halfWidth,
-    length: Number.isFinite(arm.length) ? arm.length : Infinity,
-    roadId: arm.roadId
-  }));
+  const rects = armRects || arms.flatMap(arm => (arm.curve
+    ? curveRects(arm.curve, arm.halfWidth, arm.roadId)
+    : [{
+      center,
+      ux: arm.ux, uy: arm.uy, left: arm.left,
+      halfWidth: arm.halfWidth,
+      length: Number.isFinite(arm.length) ? arm.length : Infinity,
+      roadId: arm.roadId
+    }]));
   if (!count) return layout;
 
   const oblique = arms.some(a => Math.abs(a.ux) > EPS && Math.abs(a.uy) > EPS);
@@ -196,9 +241,22 @@ export function junctionLayout(center, rawArms, { signalized = false, armRects =
     }
     arm.stubDist = Math.min(dist, arm.stubLimit);
     if (!Number.isFinite(arm.stubDist) || arm.stubDist < arm.base) arm.stubDist = arm.base;
-    const mid = addPoint(center, arm.dir, arm.stubDist);
-    arm.stubLeft = addPoint(mid, arm.left, arm.off);
-    arm.stubRight = addPoint(mid, arm.right, arm.off);
+    if (arm.curve) {
+      // 弯曲路臂的端点落在偏移曲线上，横穿边按该处的切向摆放。
+      const at = curvePointAt(arm.curve, arm.stubDist, 0);
+      const left = curvePointAt(arm.curve, arm.stubDist, arm.off);
+      const right = curvePointAt(arm.curve, arm.stubDist, -arm.off);
+      arm.stubUx = at.ux;
+      arm.stubUy = at.uy;
+      arm.stubLeft = { x: left.x, y: left.y };
+      arm.stubRight = { x: right.x, y: right.y };
+    } else {
+      const mid = addPoint(center, arm.dir, arm.stubDist);
+      arm.stubUx = arm.ux;
+      arm.stubUy = arm.uy;
+      arm.stubLeft = addPoint(mid, arm.left, arm.off);
+      arm.stubRight = addPoint(mid, arm.right, arm.off);
+    }
   }
 
   for (let i = 0; i < count; i++) {
@@ -210,10 +268,10 @@ export function junctionLayout(center, rawArms, { signalized = false, armRects =
       arm: i,
       a: arm.stubLeft,
       b: arm.stubRight,
-      ux: arm.ux,
-      uy: arm.uy,
-      nx: arm.left.x,
-      ny: arm.left.y,
+      ux: arm.stubUx,
+      uy: arm.stubUy,
+      nx: -arm.stubUy,
+      ny: arm.stubUx,
       off: arm.off,
       halfWidth: arm.halfWidth,
       signalized: !!signalized,
@@ -280,15 +338,19 @@ export function groundArmsFromRoads(nodes, roads, nodeId) {
     if (!other) continue;
     const dx = other.x - node.x;
     const dy = other.y - node.y;
-    const length = Math.hypot(dx, dy);
-    if (length < EPS) continue;
+    const straight = Math.hypot(dx, dy);
+    if (straight < EPS) continue;
+    const curve = curveOf(node, other, road);
+    const length = curve ? curve.length : straight;
+    const at = curve ? curvePointAt(curve, 0) : { ux: dx / straight, uy: dy / straight };
     arms.push({
       roadId: road.id,
       walkable: !!road.walkable,
       halfWidth: (ROAD_SPEC[road.roadClass]?.width ?? ROAD_SPEC.local.width) / 2,
-      ux: dx / length,
-      uy: dy / length,
-      length
+      ux: at.ux,
+      uy: at.uy,
+      length,
+      curve
     });
   }
   return arms;
@@ -310,6 +372,11 @@ export function buildArmRects(nodes, roads) {
     const ux = dx / length;
     const uy = dy / length;
     const halfWidth = (ROAD_SPEC[road.roadClass]?.width ?? ROAD_SPEC.local.width) / 2;
+    const curve = curveOf(a, b, road);
+    if (curve) {
+      rects.push(...curveRects(curve, halfWidth, road.id));
+      continue;
+    }
     rects.push({
       center: a, ux, uy, left: { x: -uy, y: ux },
       halfWidth, length, roadId: road.id
@@ -404,6 +471,10 @@ export function createWalkNetwork(net) {
     if (node.express) continue;
     for (const e of outgoing.get(node.id) || []) {
       if (!isGroundRoadClass(e.roadClass)) continue;
+      if (e.curve) {
+        armRects.push(...curveRects(e.curve, e.halfWidth, e.roadId));
+        continue;
+      }
       armRects.push({
         center: node,
         ux: e.ux, uy: e.uy,
@@ -427,7 +498,8 @@ export function createWalkNetwork(net) {
     if (from === to) return;
     const a = walkNodes[from];
     const b = walkNodes[to];
-    const length = Math.hypot(a.x - b.x, a.y - b.y);
+    // 弯曲人行道带一串采样点；直线仍按两端点计算，保持原有长度。
+    const length = extra.points ? polylineLength(extra.points) : Math.hypot(a.x - b.x, a.y - b.y);
     // 几何上重合的两个行人节点仍然保留零长弧，避免街角环被切断。
     const arc = { id: arcs.length, from, to, kind, length, ...extra };
     arcs.push(arc);
@@ -436,7 +508,9 @@ export function createWalkNetwork(net) {
 
   const link = (from, to, kind, extra) => {
     addArc(from, to, kind, extra);
-    addArc(to, from, kind, extra);
+    const reverse = extra ? { ...extra } : extra;
+    if (reverse?.points) reverse.points = reverse.points.slice().reverse();
+    addArc(to, from, kind, reverse);
   };
 
   const portKey = (edgeId, side) => `${edgeId}:${side}`;
@@ -454,7 +528,8 @@ export function createWalkNetwork(net) {
         halfWidth: e.halfWidth,
         ux: e.ux,
         uy: e.uy,
-        length: e.lenPx
+        length: e.lenPx,
+        curve: e.curve
       }));
     if (!arms.length) {
       junctions.set(node.id, junctionLayout(node, [], { signalized: !!node.signalized, armRects }));
@@ -479,8 +554,8 @@ export function createWalkNetwork(net) {
         link(left, right, 'crosswalk', { nodeId: node.id, roadId: arm.roadId, arm: i });
         crosswalks.push({
           nodeId: node.id, roadId: arm.roadId, arm: i,
-          a: cw.a, b: cw.b, ux: arm.ux, uy: arm.uy,
-          nx: arm.left.x, ny: arm.left.y,
+          a: cw.a, b: cw.b, ux: cw.ux, uy: cw.uy,
+          nx: cw.nx, ny: cw.ny,
           halfWidth: arm.halfWidth, signalized: !!node.signalized
         });
       }
@@ -524,17 +599,54 @@ export function createWalkNetwork(net) {
     const bR = ports.get(portKey(r.id, 'R'));
     if ([aL, aR, bL, bR].some(id => id == null)) continue;
     const point = (id) => walkNodes[id];
+    const fromArm = junctions.get(e.from)?.arms.find(arm => arm.edgeId === e.id);
+    const toArm = junctions.get(e.to)?.arms.find(arm => arm.edgeId === r.id);
+
+    // 弯曲路段：从两端街角出口的 stubDist 之间沿偏移曲线采样；直线仍走两端点。
+    const sidePath = (sign, startId, endId) => {
+      if (!e.curve || !fromArm || !toArm) return null;
+      const startDist = fromArm.stubDist;
+      const endDist = e.lenPx - toArm.stubDist;
+      if (!(endDist > startDist)) return null;
+      const startOff = sign * fromArm.off;
+      const endOff = sign * toArm.off;
+      const count = Math.max(1, Math.ceil((endDist - startDist) / CURVE_STEP_PX));
+      const path = [point(startId)];
+      for (let i = 1; i < count; i++) {
+        const t = i / count;
+        const p = curvePointAt(e.curve, startDist + (endDist - startDist) * t,
+          startOff + (endOff - startOff) * t);
+        const last = path.at(-1);
+        if (Math.hypot(last.x - p.x, last.y - p.y) > 1e-4) path.push({ x: p.x, y: p.y });
+      }
+      path.push(point(endId));
+      return path;
+    };
+    const hitsPath = (path, fallbackStart, fallbackEnd) => {
+      if (!path) return hitsAnyArm(point(fallbackStart), point(fallbackEnd));
+      for (let i = 1; i < path.length; i++) {
+        if (hitsAnyArm(path[i - 1], path[i])) return true;
+      }
+      return false;
+    };
+
+    const leftPath = sidePath(1, aL, bR);
+    const rightPath = sidePath(-1, aR, bL);
     // 极窄夹角时一侧人行道可能整段落在相邻车道里：该侧不连、不画，由另一侧接驳。
-    const leftClear = !hitsAnyArm(point(aL), point(bR));
-    const rightClear = !hitsAnyArm(point(aR), point(bL));
+    const leftClear = !hitsPath(leftPath, aL, bR);
+    const rightClear = !hitsPath(rightPath, aR, bL);
     // e 的左侧 = r 的右侧（同一物理侧）
     if (leftClear) {
-      link(aL, bR, 'sidewalk', { roadId: e.roadId, side: 'L' });
-      roadSides.push({ roadId: e.roadId, side: 'L', from: aL, to: bR });
+      const extra = { roadId: e.roadId, side: 'L' };
+      if (leftPath) extra.points = leftPath;
+      link(aL, bR, 'sidewalk', extra);
+      roadSides.push({ ...extra, from: aL, to: bR });
     }
     if (rightClear) {
-      link(aR, bL, 'sidewalk', { roadId: e.roadId, side: 'R' });
-      roadSides.push({ roadId: e.roadId, side: 'R', from: aR, to: bL });
+      const extra = { roadId: e.roadId, side: 'R' };
+      if (rightPath) extra.points = rightPath;
+      link(aR, bL, 'sidewalk', extra);
+      roadSides.push({ ...extra, from: aR, to: bL });
     }
   }
 
@@ -585,16 +697,22 @@ export function createWalkNetwork(net) {
       at = prev.get(at);
     }
     chain.reverse();
-    const points = [];
-    for (const id of chain) {
-      const p = pointOf(id);
-      const last = points[points.length - 1];
-      if (last && Math.hypot(last.x - p.x, last.y - p.y) < 1e-4) continue;
-      points.push(p);
-    }
     const arcIds = [];
     for (let n = found; prev.has(n); n = prev.get(n)) arcIds.push(prevArc.get(n));
     arcIds.reverse();
+    const points = [];
+    const pushPoint = p => {
+      const last = points[points.length - 1];
+      if (last && Math.hypot(last.x - p.x, last.y - p.y) < 1e-4) return;
+      points.push(p);
+    };
+    pushPoint(pointOf(chain[0]));
+    // 弯曲人行道的弧自带采样点；直线弧回落到两端点，路径与旧版完全一致。
+    for (const arcId of arcIds) {
+      const arc = arcs[arcId];
+      if (arc.points) for (let i = 1; i < arc.points.length; i++) pushPoint(arc.points[i]);
+      else pushPoint(pointOf(arc.to));
+    }
     const px = dist.get(found);
     const meters = px * M_PER_PX;
     return {

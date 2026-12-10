@@ -3,11 +3,24 @@ import assert from 'node:assert/strict';
 
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
+import { bezierPoint, createCurve, trackKey } from '../src/simulation/geometry.js';
+import {
+  ARTERIAL_SPEED, COLLECTOR_SPEED, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_DEFAULT_SPEEDS
+} from '../src/simulation/constants.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
 
 function makeEditor() {
   return createNetworkEditor(createDefaultNetworkDefinition());
+}
+
+function nodeById(editor, id) {
+  return editor.draft.nodes.find(n => n.id === id);
+}
+
+function stationNodeIds(editor, lineId) {
+  const line = editor.draft.lines.find(l => l.id === lineId);
+  return line.stationIds.map(id => editor.draft.stations.find(s => s.id === id).nodeId);
 }
 
 function withoutAccess(doc, id) {
@@ -178,4 +191,306 @@ test('删除节点并应用后按稳定编号重建，多个仿真实例不共�
   assert.ok(network.nodes.some(n => a.signalPhase(n.id) !== b.signalPhase(n.id)));
   assert.ok(network.edges.every(e => !Object.hasOwn(e, 'cars')));
   assert.ok(network.nodes.every(n => !Object.hasOwn(n, 'phase')));
+});
+
+test('快速路上限放开到 120 km/h，各等级默认限速统一由常量提供', () => {
+  assert.equal(Math.round(MAX_SPEED * 3.6), 120);
+  assert.deepEqual(ROAD_DEFAULT_SPEEDS, {
+    local: LOCAL_SPEED, collector: COLLECTOR_SPEED, arterial: ARTERIAL_SPEED,
+    expressway: EXPRESS_SPEED, ramp: RAMP_SPEED
+  });
+  assert.equal(Math.round(ROAD_DEFAULT_SPEEDS.expressway * 3.6), 100);
+
+  const editor = makeEditor();
+  const express = editor.draft.roads.find(r => r.roadClass === 'expressway');
+  editor.updateRoad(express.id, { speed: 120 / 3.6 });
+  assert.equal(editor.draft.roads.find(r => r.id === express.id).speed, 120 / 3.6);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+  const snapshot = structuredClone(editor.draft);
+  assert.throws(() => editor.updateRoad(express.id, { speed: 121 / 3.6 }), /限速/);
+  assert.deepEqual(editor.draft, snapshot);
+});
+
+test('改道路等级时未显式给限速就采用该等级的默认值', () => {
+  const editor = makeEditor();
+  const road = editor.draft.roads.find(r => r.roadClass === 'local');
+
+  editor.updateRoad(road.id, { roadClass: 'arterial' });
+  assert.equal(editor.draft.roads.find(r => r.id === road.id).speed, ARTERIAL_SPEED);
+  editor.updateRoad(road.id, { roadClass: 'collector' });
+  assert.equal(editor.draft.roads.find(r => r.id === road.id).speed, COLLECTOR_SPEED);
+  editor.updateRoad(road.id, { roadClass: 'expressway' });
+  assert.equal(editor.draft.roads.find(r => r.id === road.id).speed, EXPRESS_SPEED);
+
+  editor.updateRoad(road.id, { speed: 120 / 3.6 });
+  assert.equal(editor.draft.roads.find(r => r.id === road.id).speed, 120 / 3.6);
+  assert.throws(() => editor.updateRoad(road.id, { roadClass: 'local', speed: 120 / 3.6 }), /10–100/);
+  editor.updateRoad(road.id, { roadClass: 'local', speed: 90 / 3.6 });
+  assert.equal(editor.draft.roads.find(r => r.id === road.id).speed, 90 / 3.6);
+});
+
+test('道路端点可用坐标原子建点，快速路与匝道按已有端点分层', () => {
+  const editor = makeEditor();
+  const nodesBefore = editor.draft.nodes.length;
+  const localId = editor.addRoad({ x: -20, y: -60 }, { x: 60, y: -60 });
+  const local = editor.draft.roads.find(r => r.id === localId);
+  assert.equal(editor.draft.nodes.length, nodesBefore + 2);
+  assert.deepEqual({ roadClass: local.roadClass, speed: local.speed, walkable: local.walkable },
+    { roadClass: 'local', speed: LOCAL_SPEED, walkable: true });
+  assert.ok([local.from, local.to].every(id => !nodeById(editor, id).express));
+
+  const expressId = editor.addRoad({ x: -20, y: -120 }, { x: 60, y: -120 }, 'expressway');
+  const expressway = editor.draft.roads.find(r => r.id === expressId);
+  assert.deepEqual({ roadClass: expressway.roadClass, speed: expressway.speed, walkable: expressway.walkable },
+    { roadClass: 'expressway', speed: EXPRESS_SPEED, walkable: false });
+  assert.ok([expressway.from, expressway.to].every(id => nodeById(editor, id).express));
+
+  // 两端都是新点时，匝道从地面端接到高架端。
+  const blankRampId = editor.addRoad({ x: 80, y: -60 }, { x: 80, y: -180 }, 'ramp');
+  const blankRamp = editor.draft.roads.find(r => r.id === blankRampId);
+  assert.equal(blankRamp.speed, RAMP_SPEED);
+  assert.equal(nodeById(editor, blankRamp.from).express, false);
+  assert.equal(nodeById(editor, blankRamp.to).express, true);
+
+  // 地面端点接新点时，匝道补出高架端；高架端点接新点时，补出地面端。
+  const groundNode = editor.draft.nodes[0];
+  const rampUpId = editor.addRoad(groundNode.id, { x: -20, y: -180 }, 'ramp');
+  const rampUp = editor.draft.roads.find(r => r.id === rampUpId);
+  assert.equal(rampUp.roadClass, 'ramp');
+  assert.equal(nodeById(editor, rampUp.to).express, true);
+  const elevated = editor.draft.nodes.find(n => n.express);
+  const rampDownId = editor.addRoad(elevated.id, { x: -20, y: -240 }, 'ramp');
+  const rampDown = editor.draft.roads.find(r => r.id === rampDownId);
+  assert.equal(nodeById(editor, rampDown.to).express, false);
+
+  // 未指定等级且只有一个已有端点时，按原有推断规则生成匝道。
+  const inferredId = editor.addRoad(elevated.id, { x: -20, y: -300 });
+  const inferred = editor.draft.roads.find(r => r.id === inferredId);
+  assert.equal(inferred.roadClass, 'ramp');
+  assert.equal(nodeById(editor, inferred.to).express, false);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+
+  const otherGround = editor.draft.nodes.find(n => !n.express && n.id !== groundNode.id &&
+    !editor.draft.roads.some(r => (r.from === groundNode.id && r.to === n.id)
+      || (r.from === n.id && r.to === groundNode.id)));
+  assert.ok(otherGround);
+  const snapshot = structuredClone(editor.draft);
+  assert.throws(() => editor.addRoad(groundNode.id, elevated.id, 'local'), /地面道路不能连接高架/);
+  assert.throws(() => editor.addRoad(groundNode.id, { x: -20, y: -360 }, 'expressway'), /快速路只能连接高架/);
+  assert.throws(() => editor.addRoad(groundNode.id, otherGround.id, 'ramp'), /匝道至少需要一端/);
+  assert.throws(() => editor.addRoad({ x: -20, y: -420 }, { x: -20, y: -420 }), /不能重合/);
+  assert.throws(() => editor.addRoad({ x: groundNode.x, y: groundNode.y }, { x: -20, y: -480 }), /已有路口/);
+  assert.deepEqual(editor.draft, snapshot);
+});
+
+test('拆分道路按线段投影落点，保留原编号与方向并支持一次撤销', () => {
+  const editor = makeEditor();
+  const road = editor.draft.roads.find(r => r.roadClass === 'arterial');
+  const original = structuredClone(road);
+  const a = nodeById(editor, road.from);
+  const b = nodeById(editor, road.to);
+  const snapshot = structuredClone(editor.draft);
+
+  const midX = (a.x + b.x) / 2;
+  const midY = (a.y + b.y) / 2;
+  const newId = editor.splitRoad(road.id, midX, midY + 11);
+  const split = nodeById(editor, newId);
+  assert.ok(newId > Math.max(...snapshot.nodes.map(n => n.id)));
+  // 点击点不在线上，落点必须投影回原道路。
+  assert.ok(Math.abs(split.x - midX) < 1e-9 && Math.abs(split.y - midY) < 1e-9);
+  assert.equal(split.express, false);
+
+  const head = editor.draft.roads.find(r => r.id === original.id);
+  const tail = editor.draft.roads.find(r => r.from === newId);
+  assert.equal(head.from, original.from);
+  assert.equal(head.to, newId);
+  assert.equal(tail.to, original.to);
+  assert.equal(tail.id, snapshot.nextRoadId);
+  for (const field of ['roadClass', 'speed', 'lanes', 'walkable', 'name']) {
+    assert.equal(tail[field], original[field]);
+    assert.equal(head[field], original[field]);
+  }
+  assert.equal(editor.canUndo, true);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+
+  editor.undo();
+  // 编号计数器按既有约定不回退，撤销只恢复路网内容。
+  const { nextNodeId, nextRoadId, nextStationId, nextLineId, ...snapshotData } = snapshot;
+  const { nextNodeId: nodeCursor, nextRoadId: roadCursor, nextStationId: stationCursor,
+    nextLineId: lineCursor, ...restored } = editor.draft;
+  assert.deepEqual(restored, snapshotData);
+  assert.ok(nodeCursor > nextNodeId && roadCursor > nextRoadId);
+  assert.equal(editor.canUndo, false);
+
+  const fresh = makeEditor();
+  const edgeRoad = fresh.draft.roads[0];
+  const edgeNode = nodeById(fresh, edgeRoad.from);
+  const before = structuredClone(fresh.draft);
+  assert.throws(() => fresh.splitRoad(edgeRoad.id, edgeNode.x, edgeNode.y), /中间/);
+  assert.deepEqual(fresh.draft, before);
+});
+
+test('地铁手势连接复用车站，只允许从线路两端向外延伸', () => {
+  const editor = makeEditor();
+  const free = () => {
+    const used = new Set(editor.draft.stations.map(s => s.nodeId));
+    return editor.draft.nodes.filter(n => !n.express && !used.has(n.id));
+  };
+  const candidates = free();
+  assert.ok(candidates.length >= 7);
+  const [a, b, c, d, e, f, g] = candidates;
+  const stationsBefore = editor.draft.stations.length;
+
+  const lineId = editor.connectMetro(a.id, b.id);
+  assert.equal(editor.draft.stations.length, stationsBefore + 2);
+  assert.deepEqual(stationNodeIds(editor, lineId), [a.id, b.id]);
+  const line = () => editor.draft.lines.find(l => l.id === lineId);
+  assert.match(line().color, /^#[0-9a-f]{6}$/i);
+  assert.equal(line().trainCount, 2);
+
+  assert.equal(editor.connectMetro(b.id, c.id, lineId), lineId);
+  assert.deepEqual(stationNodeIds(editor, lineId), [a.id, b.id, c.id]);
+  assert.equal(editor.connectMetro(a.id, d.id, lineId), lineId);
+  assert.deepEqual(stationNodeIds(editor, lineId), [d.id, a.id, b.id, c.id]);
+  assert.equal(editor.draft.stations.length, stationsBefore + 4);
+  const bStation = editor.draft.stations.find(s => s.nodeId === b.id).id;
+
+  // 新线路复用 b 的既有车站，不重复建站。
+  const otherLineId = editor.connectMetro(b.id, e.id);
+  assert.deepEqual(stationNodeIds(editor, otherLineId), [b.id, e.id]);
+  assert.equal(editor.draft.lines.find(l => l.id === otherLineId).stationIds[0], bStation);
+
+  // 旧版先建空线路再连站仍然可用。
+  const emptyLineId = editor.addLine();
+  editor.connectMetro(f.id, a.id, emptyLineId);
+  assert.deepEqual(stationNodeIds(editor, emptyLineId), [f.id, a.id]);
+
+  const snapshot = structuredClone(editor.draft);
+  assert.throws(() => editor.connectMetro(c.id, b.id, lineId), /已经停靠/);
+  // b 不是端点，且 g 原本没有车站：失败后不能留下新站或消耗编号。
+  assert.throws(() => editor.connectMetro(b.id, g.id, lineId), /端点/);
+  assert.equal(editor.draft.stations.some(s => s.nodeId === g.id), false);
+  assert.throws(() => editor.connectMetro(a.id, a.id), /不同的路口/);
+  const elevated = editor.draft.nodes.find(n => n.express);
+  assert.throws(() => editor.connectMetro(elevated.id, b.id), /地面路口/);
+  assert.throws(() => editor.connectMetro(a.id, b.id, 999999), /找不到这条地铁线路/);
+  assert.deepEqual(editor.draft, snapshot);
+});
+
+function curveFixture() {
+  return {
+    nodes: [{ id: 0, x: 0, y: 0 }, { id: 1, x: 300, y: 0 }, { id: 2, x: 600, y: 0 }],
+    roads: [
+      { id: 0, from: 0, to: 1, roadClass: 'local', speed: LOCAL_SPEED, walkable: true, lanes: 1 },
+      { id: 1, from: 1, to: 2, roadClass: 'local', speed: LOCAL_SPEED, walkable: true, lanes: 1 }
+    ],
+    stations: [0, 1, 2].map(id => ({ id, nodeId: id, name: `S${id}` })),
+    lines: [{ id: 0, name: 'M1', color: '#38bdf8', stationIds: [0, 1, 2], trainCount: 2 }],
+    homeColumns: [[0]], workColumns: [[2]]
+  };
+}
+
+const assertNear = (actual, expected, tolerance = 1e-5) => assert.ok(Math.abs(actual - expected) < tolerance,
+  `预期 ${actual} 接近 ${expected}`);
+
+test('曲线道路插点沿原轨迹拆分，保留方向、属性和撤销记录', () => {
+  const editor = createNetworkEditor(curveFixture());
+  const control = { x: 150, y: 160 };
+  editor.updateRoad(0, { control });
+  const [a, b] = editor.draft.nodes;
+  const { x, y } = bezierPoint(a, b, control, 0.5);
+  const nodeId = editor.splitRoad(0, x, y + 5);
+  const n = nodeById(editor, nodeId);
+  assertNear(n.x, x);
+  assertNear(n.y, y);
+  const head = editor.draft.roads.find(r => r.id === 0);
+  const tail = editor.draft.roads.find(r => r.from === nodeId);
+  assert.equal(head.to, nodeId);
+  assert.equal(tail.to, b.id);
+  assert.equal(tail.walkable, true);
+  for (const [p, q] of [[bezierPoint(a, n, head.control, 0.5), bezierPoint(a, b, control, 0.25)],
+    [bezierPoint(n, b, tail.control, 0.5), bezierPoint(a, b, control, 0.75)]]) {
+    assertNear(p.x, q.x);
+    assertNear(p.y, q.y);
+  }
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+  editor.undo();
+  assert.deepEqual(editor.draft.roads[0].control, control);
+  editor.updateRoad(0, { control: null });
+  assert.equal(editor.draft.roads[0].control, undefined);
+  assert.throws(() => editor.updateRoad(0, { control: a }), /曲线弯得太急/);
+});
+
+test('校验地面曲线相交、穿过独立路口和无效控制点', () => {
+  const definition = curveFixture();
+  definition.roads[0].control = { x: 150, y: 160 };
+  definition.nodes.push({ id: 3, x: 150, y: 80 });
+  assert.throws(() => buildEditedNetwork(definition), /经过未连接的路口/);
+  Object.assign(definition.nodes[3], { y: 45 });
+  definition.nodes.push({ id: 4, x: 150, y: 160 });
+  definition.roads.push({ ...definition.roads[1], id: 2, from: 3, to: 4 });
+  assert.throws(() => buildEditedNetwork(definition), /两条地面道路相交/);
+  definition.roads[0].control.x = Infinity;
+  assert.throws(() => buildEditedNetwork(definition), /控制点坐标无效/);
+});
+
+test('曲线道路的双向车道、连接线和人行道沿弧线运行', () => {
+  const fixture = curveFixture();
+  const net0 = buildEditedNetwork(fixture);
+  const control = { x: 150, y: 160 };
+  fixture.roads[0].control = control;
+  const net = buildEditedNetwork(fixture);
+  const [forward, reverse] = net.edges.filter(e => e.roadId === 0);
+  assert.ok(forward.lenPx > net0.edges.find(e => e.roadId === 0).lenPx);
+  assertNear(forward.lenPx, reverse.lenPx);
+  const center = net.roadPointAt(forward, forward.lenPx / 2);
+  assertNear(center.y, 80);
+  assert.ok(net.lanePointAt(forward, forward.length / 2).y > 65);
+  assert.ok(net.lanePointAt(reverse, reverse.length / 2).y > 65);
+  assert.ok(net.lanePointAt(forward, 0).angle > 0.4);
+  assert.ok(net.lanePointAt(forward, forward.length).angle < -0.4);
+  const next = net.edges.find(e => e.roadId === 1 && e.from === forward.to);
+  const conn = net.getConnector(forward.id, next.id);
+  const end = net.lanePointAt(forward, forward.length);
+  const start = net.connPoint(conn, 0);
+  assertNear(start.x, end.x);
+  assertNear(start.y, end.y);
+  assertNear(start.angle, end.angle, 0.08);
+  const walking = net.walk.pathBetweenNodes(forward.from, forward.to);
+  assert.ok(walking.points.some(p => p.y > 65));
+});
+
+test('地铁轨道曲率按相邻站保存，列车弧长和朝向随曲线改变', () => {
+  const editor = createNetworkEditor(curveFixture());
+  const control = { x: 150, y: 200 };
+  const key = trackKey(0, 1);
+  assert.throws(() => editor.updateTrackCurve(0, 0, 2, control), /相邻车站/);
+  assert.equal(editor.canUndo, false);
+  editor.updateTrackCurve(0, 1, 0, control);
+  assert.deepEqual(editor.draft.lines[0].controls, { [key]: control });
+  const doc = JSON.parse(JSON.stringify(editor.draft));
+  const net = buildEditedNetwork(doc);
+  const line = net.metro.lineById.get(0);
+  assert.ok(line.stationPositions[1] > 300 * M_PER_PX);
+  const middle = net.metro.pointAt(0, line.stationPositions[1] / 2);
+  assertNear(middle.x, 150);
+  assertNear(middle.y, 120);
+  assert.ok(net.metro.pointAt(0, 0).angle > 0.4);
+  assert.ok(net.metro.pointAt(0, line.stationPositions[1]).angle < -0.4);
+  assertNear(line.stationPositions[1], createCurve({ x: 0, y: 40 }, { x: 300, y: 40 }, control).length * M_PER_PX);
+  const sim = createSimulation({ network: net });
+  sim.reset();
+  sim.step(0.05);
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  const restored = createSimulation({ network: buildEditedNetwork(doc), snapshot });
+  assert.deepEqual(restored.createSnapshot(), snapshot);
+  editor.undo();
+  assert.equal(editor.draft.lines[0].controls, undefined);
+  editor.redo();
+  editor.updateLine(0, { stationIds: [2, 1, 0] });
+  assert.deepEqual(editor.draft.lines[0].controls, { [key]: control });
+  editor.removeStation(1);
+  assert.equal(editor.draft.lines[0].controls, undefined);
+  doc.lines[0].controls['0:2'] = control;
+  assert.throws(() => buildEditedNetwork(doc), /相邻车站/);
 });

@@ -1,5 +1,19 @@
+import { M_PER_PX } from '../simulation/constants.js';
+
 const TRAFFIC_COLORS = ['#34d399', '#facc15', '#fb7185'];
 const ROUTE_COLOR = '#38bdf8';
+
+// 没有曲线的路段继续用两端点连线；有曲线时沿中心线采样，路况条和导航线才贴着弯道。
+function edgeHasCurve(net, edge) {
+  return Boolean(edge.curve || net.roadCurves?.has(edge.roadId));
+}
+
+// roadPointAt 的距离从路口中心量起：只取两个停止线之间的路面部分。
+function edgeCurveRange(edge) {
+  const start = edge.inDist ?? 0;
+  const end = edge.lenPx != null ? edge.lenPx - (edge.outDist ?? 0) : start + edge.length / M_PER_PX;
+  return [start, Math.max(start, end)];
+}
 
 export function trafficLevel(edge, delay) {
   const ratio = delay / (edge.length / edge.speed);
@@ -51,14 +65,37 @@ export function drawRoadTraffic(ctx, net, traffic, scale, elevated) {
     ctx.strokeStyle = TRAFFIC_COLORS[level];
     ctx.beginPath();
     for (const edge of group) {
-      const strip = trafficStrip(edge, width);
-      if (!strip) continue;
-      ctx.moveTo(strip.x0, strip.y0);
-      ctx.lineTo(strip.x1, strip.y1);
+      const lane = edge.laneCenters?.[0];
+      if (!lane) continue;
+      const half = edge.halfWidth ?? Math.abs(lane.offset ?? 0) + width / 2;
+      const inset = Math.max(0, half - width / 2);
+      if (edgeHasCurve(net, edge) && typeof net.roadPointAt === 'function') {
+        const [from, to] = edgeCurveRange(edge);
+        const points = curveSamples(net, edge, inset, from, to);
+        if (points.length < 2) continue;
+        ctx.moveTo(points[0].x, points[0].y);
+        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+      } else {
+        const strip = trafficStrip(edge, width);
+        if (!strip) continue;
+        ctx.moveTo(strip.x0, strip.y0);
+        ctx.lineTo(strip.x1, strip.y1);
+      }
     }
     ctx.stroke();
   }
   ctx.restore();
+}
+
+function curveSamples(net, edge, offset, fromPx, toPx) {
+  const points = [];
+  const from = Math.max(0, fromPx);
+  const to = Math.max(from, toPx);
+  const count = Math.max(1, Math.ceil((to - from) / 6));
+  for (let i = 0; i <= count; i++) {
+    pushPoint(points, net.roadPointAt(edge, from + (to - from) * (i / count), offset));
+  }
+  return points;
 }
 
 function pushPoint(points, point) {
@@ -84,8 +121,14 @@ export function routeTrafficChunks(net, route, traffic) {
       const conn = net.getConnector(edges[index - 1].id, edge.id);
       for (const p of conn?.pts ?? []) pushPoint(points, p);
     }
-    pushPoint(points, { x: edge.ax, y: edge.ay });
-    pushPoint(points, { x: edge.ex, y: edge.ey });
+    if (edgeHasCurve(net, edge) && typeof net.roadPointAt === 'function') {
+      const lane = edge.laneCenters?.[0]?.offset ?? 0;
+      const [from, to] = edgeCurveRange(edge);
+      for (const p of curveSamples(net, edge, lane, from, to)) pushPoint(points, p);
+    } else {
+      pushPoint(points, { x: edge.ax, y: edge.ay });
+      pushPoint(points, { x: edge.ex, y: edge.ey });
+    }
     if (index === edges.length - 1) {
       const end = net.nodes[route.nodes?.at(-1)];
       if (end) pushPoint(points, end);

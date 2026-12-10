@@ -590,7 +590,7 @@ function updateCar(car, dt) {
 
   const conn = car.nextConn;
   const rightTurn = node.signalized && nextEdge && turnDirection(edge, nextEdge) === 'right';
-  const green = isGreen(edge.to, edge.axis);
+  const green = isGreen(edge.to, edge.endAxis ?? edge.axis);
   const mayEnter = !!nextEdge && !stopSignHold && legalLane && !car.laneChange
     && (green || rightTurn);
   const exit = mayEnter ? openExit(nextEdge, car.nextLane, car) : null;
@@ -681,7 +681,7 @@ function hasRightTurnGap(car, edge, conn) {
   const clearTime = (conn.len + car.length) / conn.vCap + 2;
   // 全红时也要给即将放行的方向让行；在途车辆仍由路口预约保护。
   for (const approach of net.incomingEdges.get(node.id)) {
-    if (approach.axis !== priorityAxis || approach.id === edge.id) continue;
+    if ((approach.endAxis ?? approach.axis) !== priorityAxis || approach.id === edge.id) continue;
     for (const other of carsOnEdge(approach.id)) {
       if (other.cross) continue;
       const distance = approach.length - other.s;

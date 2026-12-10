@@ -294,3 +294,18 @@ test('车辆临近分叉时实际采用拥堵绕行，途中估时包含当前�
   assert.equal(car.planTime, crossingPlanTime, '换边不得清除改道冷却时间');
   assert.ok(loaded.estimateDriveRemaining(car) < crossingETA);
 });
+
+test('导航沿曲线车道采样，连接停止线之间的实际车道', () => {
+  const definition = twoRoutes();
+  definition.roads[0].control = { x: 110, y: -130 };
+  const net = buildEditedNetwork(definition);
+  const edge = edgeOf(net, 0, 1);
+  const [chunk] = routeTrafficChunks(net, { nodes: [edge.from, edge.to], edges: [edge] });
+  assert.ok(chunk.points.length > 4);
+  assert.ok(chunk.points.some(point => point.y < 0));
+  for (const [p, s] of [[chunk.points[1], 0], [chunk.points.at(-2), edge.length]]) {
+    const expected = net.lanePointAt(edge, s);
+    close(p.x, expected.x);
+    close(p.y, expected.y);
+  }
+});

@@ -492,6 +492,11 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
   padding:5px 2px;font-size:10.5px;
 }
 #editorTools .ico{width:18px;height:18px}
+#editorLayers{margin-top:6px}
+#editorLayers .seg-btn{
+  display:flex;align-items:center;justify-content:center;gap:5px;min-height:32px;font-size:11px;
+}
+#editorLayers .ico{width:15px;height:15px}
 .editor-note{font-size:11px;line-height:1.5;margin:8px 0;color:var(--muted);overflow-wrap:anywhere}
 #editorSelection{color:var(--text)}
 #editorError{color:#fca5a5}
@@ -505,59 +510,14 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
 }
 .editor-check input{accent-color:var(--accent);margin:0 3px 0 0}
 .editor-buttons,.editor-full{grid-column:1/-1}
-.editor-buttons,.editor-picker{display:flex;gap:6px}
-.editor-picker{flex-wrap:wrap}
-.editor-picker .btn{width:auto;flex:none;white-space:nowrap}
+.editor-buttons{display:flex;gap:6px}
 .editor-danger{color:#fca5a5}
 .editor-section{padding:8px;border:1px solid var(--line);border-radius:10px;background:rgba(30,41,59,.28)}
-.editor-section > :not([hidden]) + :not([hidden]){margin-top:8px}
-.editor-choice-block{display:grid;gap:5px}
-.editor-choice-label{font-size:10px;letter-spacing:.08em;color:var(--muted);margin:0}
-.editor-choice-list{
-  display:flex;flex-wrap:wrap;gap:4px;max-height:118px;overflow:auto;
-  overscroll-behavior:contain;scrollbar-color:#465a74 transparent;padding:3px;
-}
-.editor-choice-list:empty{display:none}
-.choice-btn{
-  appearance:none;display:inline-flex;align-items:center;gap:5px;
-  max-width:100%;min-height:28px;padding:5px 8px;
-  border:1px solid var(--line);border-radius:8px;
-  background:rgba(30,41,59,.55);color:var(--text);
-  font:inherit;font-size:11px;text-align:left;cursor:pointer;
-}
-.choice-btn span{min-width:0;overflow-wrap:anywhere}
-.choice-btn small{color:var(--muted);font-size:10px;white-space:nowrap}
-.choice-btn:hover{border-color:var(--accent);background:rgba(56,189,248,.12)}
-.choice-btn[aria-pressed="true"]{border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.18);color:#bae6fd}
-.choice-btn:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
-.choice-dot{width:8px;height:8px;border-radius:50%;flex:none;box-shadow:0 0 0 1px rgba(0,0,0,.35)}
-.editor-candidates{border-top:1px solid var(--line);padding-top:6px}
-.editor-candidates[hidden]{display:none}
-.editor-candidates summary{
-  cursor:pointer;font-size:11px;letter-spacing:.04em;color:var(--accent);
-  list-style:none;
-}
-.editor-candidates summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.editor-candidates summary::-webkit-details-marker{display:none}
-.editor-candidates summary::before{content:'▸ ';color:var(--muted)}
-.editor-candidates[open] summary::before{content:'▾ '}
-.editor-candidates[open] summary{margin-bottom:5px}
-#stationCandidateList{max-height:96px}
-.editor-current{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}
-.editor-current b{
-  min-width:0;color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
-  font-weight:500;text-align:right;overflow-wrap:anywhere;
-}
-#stationNotice{color:#bae6fd}
-#lineNotice{color:#bae6fd}
-#lineRoute{border-top:1px solid var(--line)}
-#lineStops{margin:0 0 8px;padding-left:24px;font-size:11px;color:var(--muted)}
-#lineStops:empty{display:none}
-#lineStops li{padding:2px 0}
-.editor-stop{display:flex;align-items:center;gap:4px}
-.editor-stop span{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--text)}
-.editor-stop .icon-btn{flex:none;width:30px;height:30px}
-.editor-stop .icon-btn:disabled{opacity:.4;cursor:default}
+#roadDrawing{margin-top:8px}
+#drawRoadSpeed{margin:0;color:#bae6fd}
+#curveTools{margin-top:8px}
+#curveNote{margin:0}
+#curveTools .btn{flex:1;padding:7px 4px;font-size:11px}
 #networkEditor.collapsed .panel-head{padding-bottom:12px}
 #networkEditor.collapsed .editor-actions{display:none}
 .editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
@@ -661,9 +621,6 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #editorTools .seg-btn{flex:0 0 auto;width:68px;min-height:52px;font-size:11px}
   .editor-actions .btn{min-height:38px}
   .editor-form input:not([type=checkbox]),.editor-form select{font-size:16px}
-  .editor-choice-list{max-height:86px}
-  #stationCandidateList{max-height:76px}
-  .choice-btn{min-height:32px}
 }
 
 @keyframes sheet-up{

@@ -10,6 +10,7 @@ import {
   fmtDistance
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
+import { curvePointAt, trackKey } from '../simulation/geometry.js';
 import { drawEditorOverlay, drawRiver } from './editor-overlay.js';
 import { drawRoadTraffic, drawNavigationRoute } from './navigation-overlay.js';
 import { carPoint, trainPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
@@ -17,28 +18,44 @@ import { carPoint, trainPoint, personPoint, personAnchor, idleSpot, homeAnchor, 
 const LEG_COLOR = { drive: '#fbbf24', walk: '#7dd3fc', metro: '#38bdf8' };
 const MOBILE_BREAKPOINT = 820;
 
-// 同一对站点之间共线的轨道稍微分开，避免最后绘制的线路遮住前面的颜色。
+// 同一对站点之间只有几何完全相同的轨道才并排错位；不同曲线各画各的。
+function offsetTrackPoints(points, offset) {
+  const out = [];
+  for (let i = 0; i < points.length; i++) {
+    const prev = points[Math.max(0, i - 1)];
+    const next = points[Math.min(points.length - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    out.push({ x: points[i].x - uy * offset, y: points[i].y + ux * offset });
+  }
+  return out;
+}
+
 function trackSegments(metro) {
-  const shared = new Map();
+  const groups = new Map();
   for (const line of metro.lines) {
-    for (let i = 1; i < line.stationIds.length; i++) {
-      const from = line.stationIds[i - 1];
-      const to = line.stationIds[i];
-      const a = metro.stationById.get(from);
-      const b = metro.stationById.get(to);
-      const key = JSON.stringify(from < to ? [from, to] : [to, from]);
-      if (!shared.has(key)) shared.set(key, { a, b, colors: [] });
-      shared.get(key).colors.push(line.color);
+    for (const segment of line.segments ?? []) {
+      const control = segment.control ?? null;
+      const key = `${trackKey(segment.from, segment.to)}|${control ? `${control.x},${control.y}` : ''}`;
+      let group = groups.get(key);
+      if (!group) {
+        // 按站点编号从小到大统一方向，反向线路复用同一条几何。
+        const reverse = segment.from > segment.to;
+        const points = reverse ? [...segment.curve.points].reverse() : segment.curve.points;
+        group = { points, colors: [] };
+        groups.set(key, group);
+      }
+      group.colors.push(line.color);
     }
   }
-  return [...shared.values()].flatMap(({ a, b, colors }) => {
-    const d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  return [...groups.values()].flatMap(({ points, colors }) => {
     const step = Math.min(5, 12 / Math.max(1, colors.length - 1));
     return colors.map((color, i) => {
       const offset = (i - (colors.length - 1) / 2) * step;
-      const dx = (a.y - b.y) / d * offset;
-      const dy = (b.x - a.x) / d * offset;
-      return { x0: a.x + dx, y0: a.y + dy, x1: b.x + dx, y1: b.y + dy, width: Math.min(4, step * 0.8), color };
+      return { points: offsetTrackPoints(points, offset), width: Math.min(4, step * 0.8), color };
     });
   });
 }
@@ -58,8 +75,27 @@ export function createScene(canvas, sim) {
   let trafficVisible = false;   // 路况图层开关（图层面板），与导航路线互不影响
 
   function worldBounds() {
-    const b = editorPreview?.bounds || net.bounds;
-    return { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+    if (editorPreview?.bounds) {
+      const b = editorPreview.bounds;
+      return { x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY };
+    }
+    const b = net.bounds;
+    let minX = b.minX, minY = b.minY, maxX = b.maxX, maxY = b.maxY;
+    // 轨道曲线可能弯出道路包络，全图适配要把它一起框进来。
+    const cover = (p) => {
+      if (!p) return;
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    };
+    for (const line of metro.lines) {
+      for (const segment of line.segments ?? []) {
+        for (const p of segment.curve.points) cover(p);
+      }
+    }
+    for (const station of metro.stations) cover(station);
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
   }
 
   function setSimulation(next) {
@@ -258,6 +294,69 @@ function strokeSeg(x1, y1, x2, y2, width, color) {
   ctx.stroke();
 }
 
+function strokePolyline(points, width, color) {
+  if (!points || points.length < 2) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+  ctx.stroke();
+}
+
+function reverseCurve(curve) {
+  const points = [...curve.points].reverse();
+  const lengths = [0];
+  for (let i = 1; i < points.length; i++) {
+    lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+  }
+  return { a: curve.b, b: curve.a, control: curve.control, points, lengths, length: lengths.at(-1) };
+}
+
+function orientedCurve(curve, start) {
+  if (!curve) return null;
+  const da = Math.hypot(curve.a.x - start.x, curve.a.y - start.y);
+  const db = Math.hypot(curve.b.x - start.x, curve.b.y - start.y);
+  return da <= db ? curve : reverseCurve(curve);
+}
+
+// 有向路段优先用运行时曲线；只有道路记录时按端点方向翻转。
+function edgeCurve(edge) {
+  const start = nodes[edge.from];
+  if (!start) return null;
+  if (edge.curve) return orientedCurve(edge.curve, start);
+  const curve = net.roadCurves?.get(edge.roadId);
+  return curve ? orientedCurve(curve, start) : null;
+}
+
+function edgeFrame(edge, distancePx) {
+  const curve = edgeCurve(edge);
+  if (!curve) {
+    const a = nodes[edge.from];
+    return {
+      x: a.x + edge.ux * distancePx, y: a.y + edge.uy * distancePx,
+      ux: edge.ux, uy: edge.uy, angle: Math.atan2(edge.uy, edge.ux)
+    };
+  }
+  return curvePointAt(curve, distancePx);
+}
+
+function curveOffsetPoints(curve, offset, d0, d1, step = 6) {
+  const from = Math.max(0, Math.min(d0, d1));
+  const to = Math.min(curve.length, Math.max(d0, d1));
+  const count = Math.max(1, Math.ceil((to - from) / step));
+  const points = [];
+  for (let i = 0; i <= count; i++) {
+    const p = curvePointAt(curve, from + (to - from) * (i / count), offset);
+    points.push({ x: p.x, y: p.y });
+  }
+  return points;
+}
+
+function strokeCurveRange(curve, offset, d0, d1, width, color) {
+  strokePolyline(curveOffsetPoints(curve, offset, d0, d1), width, color);
+}
+
 // 同向相邻车道之间的分隔线相对道路中线的偏移（像素）：取两条车道中心的中点。
 // 直接读 laneCenters，标线永远和仿真真正用的车道对齐；单车道路段没有分隔线。
 function laneDividerOffsets(edge) {
@@ -280,19 +379,28 @@ function drawRoads() {
     const spec = e.spec;
     const width = spec.width;
     const arterial = e.roadClass === 'arterial';
+    const curve = edgeCurve(e);
 
     // 路缘 + 路面：画到路口中心，交叉口铺装由 drawIntersections 统一盖住
-    strokeSeg(a.x, a.y, b.x, b.y, width + 4, spec.casing);
-    strokeSeg(a.x, a.y, b.x, b.y, width, spec.fill);
+    if (curve) {
+      strokePolyline(curve.points, width + 4, spec.casing);
+      strokePolyline(curve.points, width, spec.fill);
+    } else {
+      strokeSeg(a.x, a.y, b.x, b.y, width + 4, spec.casing);
+      strokeSeg(a.x, a.y, b.x, b.y, width, spec.fill);
+    }
 
     // 中线只画在两个停止线之间，不穿过路口
     const ux = e.ux, uy = e.uy;
     const x0 = a.x + ux * e.inDist, y0 = a.y + uy * e.inDist;
     const x1 = b.x - ux * e.outDist, y1 = b.y - uy * e.outDist;
     const rx = -uy, ry = ux;
+    const d0 = e.inDist;
+    const d1 = curve ? Math.max(d0, curve.length - e.outDist) : 0;
 
     ctx.setLineDash(arterial ? [9, 9] : [6, 8]);
-    strokeSeg(x0, y0, x1, y1, 1.2, 'rgba(226,232,240,.3)');
+    if (curve) strokeCurveRange(curve, 0, d0, d1, 1.2, 'rgba(226,232,240,.3)');
+    else strokeSeg(x0, y0, x1, y1, 1.2, 'rgba(226,232,240,.3)');
     ctx.setLineDash([]);
 
     // 多车道路段：每个方向在相邻车道中心的中点画一条车道分隔线
@@ -301,11 +409,15 @@ function drawRoads() {
       ctx.setLineDash([5, 9]);
       for (const off of dividers) {
         for (const sgn of [-1, 1]) {
-          strokeSeg(
-            x0 + rx * off * sgn, y0 + ry * off * sgn,
-            x1 + rx * off * sgn, y1 + ry * off * sgn,
-            1, 'rgba(226,232,240,.14)'
-          );
+          if (curve) {
+            strokeCurveRange(curve, off * sgn, d0, d1, 1, 'rgba(226,232,240,.14)');
+          } else {
+            strokeSeg(
+              x0 + rx * off * sgn, y0 + ry * off * sgn,
+              x1 + rx * off * sgn, y1 + ry * off * sgn,
+              1, 'rgba(226,232,240,.14)'
+            );
+          }
         }
       }
       ctx.setLineDash([]);
@@ -328,10 +440,14 @@ function drawCorridorLabels() {
   ctx.textBaseline = 'middle';
   for (const edge of roadLabels) {
     const a = nodes[edge.from], b = nodes[edge.to];
-    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    const curve = edgeCurve(edge);
+    const mid = curve ? curvePointAt(curve, curve.length / 2) : null;
+    const angle = mid ? mid.angle : Math.atan2(b.y - a.y, b.x - a.x);
     ctx.save();
-    ctx.translate((a.x + b.x) / 2, (a.y + b.y) / 2);
-    ctx.rotate(angle > Math.PI / 2 ? angle - Math.PI : angle < -Math.PI / 2 ? angle + Math.PI : angle);
+    ctx.translate(mid ? mid.x : (a.x + b.x) / 2, mid ? mid.y : (a.y + b.y) / 2);
+    // 曲线标签沿切向排，翻到与屏幕同向的阅读方向。
+    const readable = angle > Math.PI / 2 ? angle - Math.PI : angle < -Math.PI / 2 ? angle + Math.PI : angle;
+    ctx.rotate(readable);
     ctx.font = `600 ${edge.roadClass === 'expressway' ? 15 : 12}px system-ui, sans-serif`;
     ctx.fillStyle = edge.roadClass === 'expressway' ? '#dbeafe' : '#b6cbdc';
     ctx.strokeStyle = '#162338';
@@ -354,8 +470,18 @@ function drawExpressway() {
   const segments = elevated.map(e => {
     const a = nodes[e.from];
     const b = nodes[e.to];
-    const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    return { e, a, b, len, width: e.spec.width, ux: (b.x - a.x) / len, uy: (b.y - a.y) / len };
+    const curve = edgeCurve(e);
+    const len = curve ? curve.length : Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const ux = (b.x - a.x) / (Math.hypot(b.x - a.x, b.y - a.y) || 1);
+    const uy = (b.y - a.y) / (Math.hypot(b.x - a.x, b.y - a.y) || 1);
+    let startUx = ux, startUy = uy, endUx = ux, endUy = uy;
+    if (curve) {
+      const start = curvePointAt(curve, 0);
+      const end = curvePointAt(curve, curve.length);
+      startUx = start.ux; startUy = start.uy;
+      endUx = end.ux; endUy = end.uy;
+    }
+    return { e, a, b, len, width: e.spec.width, ux, uy, startUx, startUy, endUx, endUy, curve };
   });
 
   // 每个节点的路臂：方向从节点指向路段内部；节点处半宽统一成最宽那条，向外渐变回各自宽度
@@ -363,11 +489,13 @@ function drawExpressway() {
   for (const s of segments) {
     for (const [node, sign] of [[s.a, 1], [s.b, -1]]) {
       if (!byNode.has(node)) byNode.set(node, []);
+      const ux = sign > 0 ? s.startUx : -s.endUx;
+      const uy = sign > 0 ? s.startUy : -s.endUy;
       byNode.get(node).push({
         s, node,
-        ux: s.ux * sign, uy: s.uy * sign,
-        nx: -s.uy * sign, ny: s.ux * sign,
-        angle: Math.atan2(s.uy * sign, s.ux * sign),
+        ux, uy,
+        nx: -uy, ny: ux,
+        angle: Math.atan2(uy, ux),
         h: s.width / 2
       });
     }
@@ -498,10 +626,37 @@ function drawExpressway() {
   const deckFill = ROAD_SPEC.expressway.fill;
   const deckCasing = ROAD_SPEC.expressway.casing;
 
+  const addCurveDeck = (path, s, g, dx, dy) => {
+    const h = s.width / 2 + g;
+    const w0 = s.H0 + g;
+    const w1 = s.H1 + g;
+    const distances = new Set([0, s.len]);
+    if (s.d0 > 0) distances.add(Math.min(s.d0, s.len));
+    if (s.d1 > 0) distances.add(Math.max(0, s.len - s.d1));
+    const count = Math.max(1, Math.ceil(s.len / 6));
+    for (let i = 0; i <= count; i++) distances.add(s.len * (i / count));
+    const ordered = [...distances].filter(d => d >= 0 && d <= s.len).sort((a, b) => a - b);
+    const left = [];
+    const right = [];
+    for (const d of ordered) {
+      const p = curvePointAt(s.curve, d);
+      let w = h;
+      if (d <= s.d0 && s.d0 > 0) w = lerp(w0, h, d / s.d0);
+      else if (d >= s.len - s.d1 && s.d1 > 0) w = lerp(h, w1, (d - (s.len - s.d1)) / s.d1);
+      left.push({ x: p.x - p.uy * w + dx, y: p.y + p.ux * w + dy });
+      right.push({ x: p.x + p.uy * w + dx, y: p.y - p.ux * w + dy });
+    }
+    addPolygon(path, [...left, ...right.reverse()]);
+  };
+
   const paintLayer = (color, grow, dx, dy) => {
     const g = grow / 2;
     const path = new Path2D();
     for (const s of segments) {
+      if (s.curve) {
+        addCurveDeck(path, s, g, dx, dy);
+        continue;
+      }
       const nx = -s.uy, ny = s.ux;
       const at = (t, off) => ({ x: s.a.x + s.ux * t + nx * off + dx, y: s.a.y + s.uy * t + ny * off + dy });
       const h = s.width / 2 + g;
@@ -554,6 +709,20 @@ function drawExpressway() {
   // 外缘内缩到和路臂护栏相同的 2px，两段护栏才能接上；
   // 落在别的桥面里的部分不画，否则窄夹角处会留下悬空的弧钩。
   const inDeck = (x, y) => segments.some(s => {
+    if (s.curve) {
+      const points = s.curve.points;
+      const reach = s.width / 2 - 3;
+      for (let i = 1; i < points.length; i++) {
+        const u = points[i - 1];
+        const v = points[i];
+        const dx = v.x - u.x;
+        const dy = v.y - u.y;
+        const lengthSquared = dx * dx + dy * dy || 1;
+        const t = clamp(((x - u.x) * dx + (y - u.y) * dy) / lengthSquared, 0, 1);
+        if (Math.hypot(x - (u.x + dx * t), y - (u.y + dy * t)) < reach) return true;
+      }
+      return false;
+    }
     const px = x - s.a.x;
     const py = y - s.a.y;
     const along = px * s.ux + py * s.uy;
@@ -590,26 +759,34 @@ function drawExpressway() {
     const express = s.e.roadClass === 'expressway';
 
     ctx.strokeStyle = express ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)';
-    for (const sgn of [-1, 1]) {
-      const off = sgn * (width / 2 - 2);
+    if (s.curve) {
       const limit = len - s.d1;
-      let from = s.d0;
-      const flush = (to) => {
-        if (to - from > 0.5) {
-          ctx.beginPath();
-          ctx.moveTo(a.x + ux * from + nx * off, a.y + uy * from + ny * off);
-          ctx.lineTo(a.x + ux * to + nx * off, a.y + uy * to + ny * off);
-          ctx.stroke();
-        }
-      };
-      for (const [lo, hi] of blocked(s, off)) {
-        const start = Math.max(s.d0, lo);
-        const end = Math.min(limit, hi);
-        if (end <= from) continue;
-        flush(start);
-        from = Math.max(from, end);
+      for (const sgn of [-1, 1]) {
+        strokeCurveRange(s.curve, sgn * (width / 2 - 2), s.d0, limit, 1.4,
+          express ? 'rgba(186,230,253,.55)' : 'rgba(148,163,184,.4)');
       }
-      flush(limit);
+    } else {
+      for (const sgn of [-1, 1]) {
+        const off = sgn * (width / 2 - 2);
+        const limit = len - s.d1;
+        let from = s.d0;
+        const flush = (to) => {
+          if (to - from > 0.5) {
+            ctx.beginPath();
+            ctx.moveTo(a.x + ux * from + nx * off, a.y + uy * from + ny * off);
+            ctx.lineTo(a.x + ux * to + nx * off, a.y + uy * to + ny * off);
+            ctx.stroke();
+          }
+        };
+        for (const [lo, hi] of blocked(s, off)) {
+          const start = Math.max(s.d0, lo);
+          const end = Math.min(limit, hi);
+          if (end <= from) continue;
+          flush(start);
+          from = Math.max(from, end);
+        }
+        flush(limit);
+      }
     }
 
     // 主线车道线贯穿整条边，在节点处与下一段自然接续
@@ -617,18 +794,26 @@ function drawExpressway() {
       ctx.strokeStyle = 'rgba(226,232,240,.5)';
       ctx.lineWidth = 1;
       ctx.setLineDash([10, 10]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(a.x + ux * len, a.y + uy * len);
-      ctx.stroke();
+      if (s.curve) {
+        strokePolyline(curveOffsetPoints(s.curve, 0, 0, len), 1, 'rgba(226,232,240,.5)');
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(a.x + ux * len, a.y + uy * len);
+        ctx.stroke();
+      }
 
       // 每个方向两条车道：分隔线落在两条车道中心的中点，和仿真用的车道一致
       for (const off of laneDividerOffsets(s.e)) {
         for (const sgn of [-1, 1]) {
-          ctx.beginPath();
-          ctx.moveTo(a.x + nx * off * sgn, a.y + ny * off * sgn);
-          ctx.lineTo(a.x + ux * len + nx * off * sgn, a.y + uy * len + ny * off * sgn);
-          ctx.stroke();
+          if (s.curve) {
+            strokeCurveRange(s.curve, off * sgn, 0, len, 1, 'rgba(226,232,240,.5)');
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(a.x + nx * off * sgn, a.y + ny * off * sgn);
+            ctx.lineTo(a.x + ux * len + nx * off * sgn, a.y + uy * len + ny * off * sgn);
+            ctx.stroke();
+          }
         }
       }
       ctx.setLineDash([]);
@@ -649,31 +834,40 @@ function drawExpressway() {
   for (const s of segments) {
     if (s.e.roadClass !== 'expressway') continue;
     const { a, ux, uy, width, len } = s;
-    const side = ux - uy >= 0 ? 1 : -1;        // 取朝向投影方向 (+1,+1) 的那一侧法线
-    const nx = -uy * side, ny = ux * side;
     const near = width / 2 + 2;
     const far = near + 11;
     const clear = width / 2 + 8;
     for (const t of [0.33, 0.66]) {
       const d = len * t;
       if (d < s.d0 + clear || d > len - s.d1 - clear) continue;
-      const cx = a.x + ux * d;
-      const cy = a.y + uy * d;
+      let cx, cy, px = ux, py = uy;
+      if (s.curve) {
+        const p = curvePointAt(s.curve, d);
+        cx = p.x; cy = p.y; px = p.ux; py = p.uy;
+      } else {
+        cx = a.x + ux * d;
+        cy = a.y + uy * d;
+      }
+      const side = px - py >= 0 ? 1 : -1;        // 取朝向投影方向 (+1,+1) 的那一侧法线
+      const nx = -py * side, ny = px * side;
       ctx.fillStyle = '#0e1624';
-      quad(cx, cy, ux, uy, nx, ny, -2, 2, near, far);
+      quad(cx, cy, px, py, nx, ny, -2, 2, near, far);
       ctx.fillStyle = 'rgba(148,163,184,.18)';
-      quad(cx, cy, ux, uy, nx, ny, -2, -1, near, far);
+      quad(cx, cy, px, py, nx, ny, -2, -1, near, far);
     }
   }
 
   const unnamed = segments.find(({ e }) => e.roadClass === 'expressway' && !e.name);
   if (unnamed && !segments.some(({ e }) => e.roadClass === 'expressway' && e.name)) {
     const { a, b } = unnamed;
+    const mid = unnamed.curve
+      ? curvePointAt(unnamed.curve, unnamed.curve.length / 2)
+      : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(226,232,240,.72)';
     ctx.font = '9px system-ui, sans-serif';
-    ctx.fillText('快速路', (a.x + b.x) / 2, (a.y + b.y) / 2);
+    ctx.fillText('快速路', mid.x, mid.y);
     ctx.restore();
   }
 }
@@ -691,9 +885,9 @@ function drawMetro() {
   }
   ctx.setLineDash([]);
   ctx.globalAlpha = 0.22;
-  for (const t of metroTracks) strokeSeg(t.x0, t.y0, t.x1, t.y1, t.width + 6, t.color);
+  for (const t of metroTracks) strokePolyline(t.points, t.width + 6, t.color);
   ctx.globalAlpha = 1;
-  for (const t of metroTracks) strokeSeg(t.x0, t.y0, t.x1, t.y1, t.width, t.color);
+  for (const t of metroTracks) strokePolyline(t.points, t.width, t.color);
   ctx.font = `${9 * k}px system-ui, sans-serif`;
   ctx.textAlign = 'center';
   for (const station of metro.stations) {
@@ -754,9 +948,10 @@ function drawIntersections() {
       for (const e of roadArms(n)) {
         const apron = n.signalized ? CROSSWALK_W + STOP_GAP : 2;
         const half = e.halfWidth + CURB_PAD;
+        const frame = edgeFrame(e, 0);
         ctx.save();
         ctx.translate(n.x, n.y);
-        ctx.rotate(Math.atan2(e.uy, e.ux));
+        ctx.rotate(Math.atan2(frame.uy, frame.ux));
         ctx.fillRect(0, -half, Math.max(0, e.inDist - apron), 2 * half);
         ctx.restore();
       }
@@ -827,8 +1022,10 @@ function drawWalkways() {
     const a = walk.nodes[arc.from];
     const b = walk.nodes[arc.to];
     if (Math.hypot(a.x - b.x, a.y - b.y) < 0.05) continue;
-    strokeSeg(a.x, a.y, b.x, b.y, 3.2, 'rgba(8,17,28,.55)');
-    strokeSeg(a.x, a.y, b.x, b.y, 1.8, 'rgba(148,163,184,.52)');
+    // 人行道弧若带折线点就沿折线画，曲线路段的步道才能贴着车道。
+    const points = arc.points?.length >= 2 ? arc.points : [a, b];
+    strokePolyline(points, 3.2, 'rgba(8,17,28,.55)');
+    strokePolyline(points, 1.8, 'rgba(148,163,184,.52)');
   }
 }
 
@@ -868,10 +1065,11 @@ function drawStopLines() {
     if (!n.signalized && !n.stopSign) continue;
     for (const e of roadArms(n)) {
       const hw = e.halfWidth;
-      const ux = e.ux, uy = e.uy;
+      const frame = edgeFrame(e, e.inDist);
+      const ux = frame.ux, uy = frame.uy;
       const rx = uy, ry = -ux;          // 驶向路口的车辆（-d）的右侧
-      const x = n.x + ux * e.inDist;
-      const y = n.y + uy * e.inDist;
+      const x = frame.x;
+      const y = frame.y;
       ctx.strokeStyle = n.signalized ? 'rgba(226,232,240,.46)' : 'rgba(226,232,240,.26)';
       ctx.lineWidth = n.signalized ? 1.5 : 1.1;
       ctx.beginPath();
@@ -884,9 +1082,10 @@ function drawStopLines() {
 
 function approachSignPoint(n, e) {
   const width = e.halfWidth + 4;
+  const frame = edgeFrame(e, e.inDist);
   return {
-    x: n.x + e.ux * e.inDist + e.uy * width,
-    y: n.y + e.uy * e.inDist - e.ux * width
+    x: frame.x + frame.uy * width,
+    y: frame.y - frame.ux * width
   };
 }
 

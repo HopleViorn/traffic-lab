@@ -2,7 +2,10 @@ export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, t) => a + (b - a) * t;
 
 export function turnAngle(from, to) {
-  return Math.atan2(from.ux * to.uy - from.uy * to.ux, from.ux * to.ux + from.uy * to.uy);
+  // from 是驶入路口的路段，取它到达路口时的切向；直线路段的 endUx/endUy 就是 ux/uy。
+  const fx = from.endUx ?? from.ux;
+  const fy = from.endUy ?? from.uy;
+  return Math.atan2(fx * to.uy - fy * to.ux, fx * to.ux + fy * to.uy);
 }
 
 export function turnDirection(from, to) {

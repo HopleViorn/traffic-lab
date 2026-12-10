@@ -270,14 +270,35 @@
         <div class="segmented" id="editorTools" role="group" aria-label="编辑工具">
           <button class="seg-btn" type="button" data-tool="select" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-select"/></svg><span>选择</span></button>
           <button class="seg-btn" type="button" data-tool="node" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-node"/></svg><span>加路口</span></button>
-          <button class="seg-btn" type="button" data-tool="road" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>连道路</span></button>
+          <button class="seg-btn" type="button" data-tool="road" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>画道路</span></button>
           <button class="seg-btn" type="button" data-tool="delete" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>删除</span></button>
           <button class="seg-btn" type="button" data-tool="properties" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>属性</span></button>
-          <button class="seg-btn" type="button" data-tool="station" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>地铁站</span></button>
-          <button class="seg-btn" type="button" data-tool="line" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-route"/></svg><span>地铁线</span></button>
+          <button class="seg-btn" type="button" data-tool="line" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>画地铁</span></button>
+        </div>
+        <div class="segmented" id="editorLayers" role="group" aria-label="编辑图层">
+          <button class="seg-btn" type="button" data-layer="road" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>道路图层</span></button>
+          <button class="seg-btn" type="button" data-layer="metro" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>地铁图层</span></button>
+        </div>
+        <div id="roadDrawing" class="editor-form editor-section" hidden>
+          <label class="editor-full">绘制道路等级
+            <select id="drawRoadClass" aria-describedby="drawRoadSpeed">
+              <option value="local">支路</option>
+              <option value="collector">次干路</option>
+              <option value="arterial">主干路</option>
+              <option value="expressway">快速路</option>
+              <option value="ramp">匝道</option>
+            </select>
+          </label>
+          <output id="drawRoadSpeed" class="editor-note editor-full" for="drawRoadClass"></output>
         </div>
         <p id="editorHint" class="editor-note" aria-live="polite"></p>
         <p id="editorSelection" class="editor-note" aria-live="polite" hidden></p>
+        <div id="curveTools" class="editor-form editor-section" hidden>
+          <p id="curveNote" class="editor-note editor-full"></p>
+          <div class="editor-buttons">
+            <button class="btn" type="button" id="resetCurve">重置为直线</button>
+          </div>
+        </div>
         <form id="nodeProperties" class="editor-form" hidden>
           <label class="editor-check"><input id="nodeSignalized" type="checkbox" /> 信号灯</label>
           <label class="editor-check"><input id="nodeExpress" type="checkbox" /> 高架路口</label>
@@ -299,7 +320,7 @@
             </select>
           </label>
           <label>限速 (km/h)
-            <input id="roadSpeed" type="number" inputmode="decimal" min="10" max="100" step="any" required />
+            <input id="roadSpeed" type="number" inputmode="decimal" min="10" step="any" required />
           </label>
           <label class="editor-check"><input id="roadWalkable" type="checkbox" /> 允许步行</label>
           <div class="editor-buttons">
@@ -307,71 +328,21 @@
             <button class="btn editor-danger" type="button" id="removeRoad">删除道路</button>
           </div>
         </form>
-        <section id="stationEditor" class="editor-section" aria-label="地铁站编辑" hidden>
-          <div class="editor-picker">
-            <button class="btn" type="button" id="addStation">新增车站</button>
-            <button class="btn" type="button" id="moveStation" disabled>迁移车站</button>
-            <button class="btn" type="button" id="cancelStationPick" hidden>取消点选</button>
+        <form id="lineProperties" class="editor-form editor-section" aria-label="地铁线路属性" hidden>
+          <label class="editor-full">线路名称
+            <input id="lineName" type="text" required />
+          </label>
+          <label>线路颜色
+            <input id="lineColor" type="color" required />
+          </label>
+          <label>列车数
+            <input id="lineTrainCount" type="number" inputmode="numeric" min="1" max="12" step="1" required />
+          </label>
+          <div class="editor-buttons">
+            <button class="btn" type="submit">保存线路属性</button>
+            <button class="btn editor-danger" type="button" id="removeLine">删除线路</button>
           </div>
-          <p id="stationNotice" class="editor-note" aria-live="polite" hidden></p>
-          <div class="editor-choice-block">
-            <p class="editor-choice-label">车站</p>
-            <div id="stationList" class="editor-choice-list" role="group" aria-label="车站列表"></div>
-            <p id="stationEmpty" class="editor-note" hidden>尚无车站，点「新增车站」后在地图上选择地面路口。</p>
-          </div>
-          <details id="stationCandidates" class="editor-candidates" hidden>
-            <summary id="stationCandidatesSummary">候选路口</summary>
-            <div id="stationCandidateList" class="editor-choice-list" role="group" aria-label="候选关联路口"></div>
-            <p id="stationCandidateEmpty" class="editor-note" hidden>没有可用的地面路口。</p>
-          </details>
-          <form id="stationProperties" class="editor-form" hidden>
-            <div class="editor-current editor-full">
-              <span>关联路口</span><b id="stationNodeLabel">—</b>
-            </div>
-            <label class="editor-full">站名
-              <input id="stationName" type="text" required />
-            </label>
-            <div class="editor-buttons">
-              <button class="btn" type="submit">保存车站</button>
-              <button class="btn editor-danger" type="button" id="removeStation">删除车站</button>
-            </div>
-          </form>
-        </section>
-        <section id="lineEditor" class="editor-section" aria-label="地铁线路编辑" hidden>
-          <div class="editor-picker">
-            <button class="btn" type="button" id="addLine">新增线路</button>
-          </div>
-          <div class="editor-choice-block">
-            <p class="editor-choice-label">线路</p>
-            <div id="editorLineList" class="editor-choice-list" role="group" aria-label="地铁线路列表"></div>
-            <p id="lineEmpty" class="editor-note" hidden>尚无线路，点「新增线路」创建。</p>
-          </div>
-          <p id="lineNotice" class="editor-note" aria-live="polite" hidden></p>
-          <form id="lineProperties" class="editor-form" hidden>
-            <label class="editor-full">线路名称
-              <input id="lineName" type="text" required />
-            </label>
-            <label>线路颜色
-              <input id="lineColor" type="color" required />
-            </label>
-            <label>列车数
-              <input id="lineTrainCount" type="number" inputmode="numeric" min="1" max="12" step="1" required />
-            </label>
-            <div class="editor-buttons">
-              <button class="btn" type="submit">保存线路属性</button>
-              <button class="btn editor-danger" type="button" id="removeLine">删除线路</button>
-            </div>
-          </form>
-          <div id="lineRoute" hidden>
-            <p class="editor-note">下方顺序即运行站序。不同线路停靠同一座车站即可换乘。</p>
-            <ol id="lineStops" aria-label="停靠站顺序"></ol>
-            <details id="lineStationCandidates" class="editor-candidates">
-              <summary id="lineStationCandidatesSummary">可添加停靠站</summary>
-              <div id="lineStationList" class="editor-choice-list" role="group" aria-label="可添加的车站"></div>
-              <p id="lineStationEmpty" class="editor-note" hidden>没有可添加的车站。</p>
-            </details>
-          </div>
-        </section>
+        </form>
         <p id="editorError" class="editor-note" role="alert"></p>
       </div>
       <div class="row editor-actions">

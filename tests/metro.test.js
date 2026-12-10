@@ -228,3 +228,37 @@ test('编辑器轨道几何复用：共享区段按线路偏移，反向与缺�
   assert.equal(missing.segments.length, 0);
   assert.equal(metroTrackGeometry(nodes, stations, [{ id: 4, stationIds: [] }], 1).segments.length, 0);
 });
+
+test('地铁导航按站序绘制曲线，不从终点折返到中途站', () => {
+  const doc = corridor();
+  doc.lines = [{ ...doc.lines[0], stationIds: [10, 99, 7], controls: { '10:99': { x: 300, y: 20 } } }];
+  const sim = simulate(doc);
+  const layer = createPathLayer(sim);
+  for (const [from, to] of [[10, 7], [7, 10]]) {
+    const passenger = { state: 'waiting', metroRideIndex: 0, metroPlan: { rides: [{ lineId: 8, from, to }] } };
+    const [leg] = layer.build(passenger);
+    assert.ok(leg.pts.some(p => p.y < 110));
+    assert.equal(leg.pts.filter(p => p.x === 500).length, 1);
+    const direction = from === 10 ? 1 : -1;
+    assert.ok(leg.pts.every((p, i) => i === 0 || (p.x - leg.pts[i - 1].x) * direction >= 0));
+  }
+});
+
+test('同站对的直线和不同曲线不会误判为共享轨道', () => {
+  const nodes = [{ id: 1, x: 0, y: 0 }, { id: 2, x: 100, y: 0 }];
+  const stations = [{ id: 10, nodeId: 1 }, { id: 20, nodeId: 2 }];
+  const lines = [
+    { id: 0, stationIds: [10, 20] },
+    { id: 1, stationIds: [10, 20], controls: { '10:20': { x: 50, y: 120 } } },
+    { id: 2, stationIds: [20, 10], controls: { '10:20': { x: 50, y: 120 } } },
+    { id: 3, stationIds: [20, 10], controls: { '10:20': { x: 50, y: -40 } } }
+  ];
+  const { segments } = metroTrackGeometry(nodes, stations, lines, 1);
+  assert.equal(segments.length, 4);
+  const [straight, north, reverse, south] = lines.map(line => segments.find(s => s.line.id === line.id));
+  assert.equal(straight.a.y, STATION_OFFSET);
+  assert.equal(south.a.y, STATION_OFFSET);
+  assert.ok(Math.abs(north.a.y - STATION_OFFSET) > 0.5);
+  assert.ok(Math.abs(reverse.a.y - STATION_OFFSET) > 0.5);
+  assert.ok((north.a.y - STATION_OFFSET) * (reverse.a.y - STATION_OFFSET) < 0);
+});

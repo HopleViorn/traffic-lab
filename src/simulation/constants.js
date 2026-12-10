@@ -7,8 +7,18 @@ export const COLLECTOR_SPEED = 50 / 3.6;
 export const ARTERIAL_SPEED = 60 / 3.6;
 export const EXPRESS_SPEED = 100 / 3.6;
 export const RAMP_SPEED = 40 / 3.6;
-export const MAX_SPEED = EXPRESS_SPEED;
+// 快速路限速可调到 120 km/h，模拟与编辑校验共用这个上限。
+export const MAX_SPEED = 120 / 3.6;
 export const SPEED_LIMIT = LOCAL_SPEED; // 兼容旧统计
+
+// 各道路等级的默认限速（m/s）。保留快速路默认 100 km/h，用户可单独调到 120。
+export const ROAD_DEFAULT_SPEEDS = Object.freeze({
+  local: LOCAL_SPEED,
+  collector: COLLECTOR_SPEED,
+  arterial: ARTERIAL_SPEED,
+  expressway: EXPRESS_SPEED,
+  ramp: RAMP_SPEED
+});
 
 export const TIME_SCALE = 2.2;
 export const GREEN = 20;    // 单方向绿灯时长（仿真秒）

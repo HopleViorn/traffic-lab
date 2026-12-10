@@ -1,13 +1,32 @@
 import {
-  MARGIN, M_PER_PX, LOCAL_SPEED, COLLECTOR_SPEED, ARTERIAL_SPEED, EXPRESS_SPEED, RAMP_SPEED, MAX_SPEED,
+  MARGIN, M_PER_PX, MAX_SPEED, ROAD_DEFAULT_SPEEDS,
   ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, CAR_BODY_PX, CAR_BODY_W_PX, GREEN, isGroundRoadClass
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
 import { createWalkNetwork } from './walk.js';
+import { createCurve, curvePointAt } from './geometry.js';
 import { clamp, lerp } from './utils.js';
 
 const gridKey = (gx, gy) => `${gx},${gy}`;
 const JUNCTION_MARGIN_PX = 0.25;
+
+const roadControl = road => (road?.control
+  && Number.isFinite(road.control.x) && Number.isFinite(road.control.y)
+  ? { x: road.control.x, y: road.control.y } : null);
+
+// 反向曲线复用正向采样点与弧长，避免同一段路两个方向出现细微长度差。
+function reverseCurve(curve) {
+  if (!curve) return null;
+  const total = curve.length;
+  return {
+    a: curve.b, b: curve.a, control: curve.control,
+    points: curve.points.slice().reverse(),
+    lengths: curve.lengths.map(length => total - length).reverse(),
+    length: total
+  };
+}
+
+const axisOf = (ux, uy) => (Math.abs(ux) >= Math.abs(uy) ? 'h' : 'v');
 
 // 每一条折线段上的朝向固定：把车身矩形沿该段平移，其扫掠区域恰好是一个矩形。
 function sweptBox(a, b, ux, uy) {
@@ -34,8 +53,7 @@ export function createDefaultNetworkDefinition() {
   const roads = [];
   const ground = new Map();
   const elevated = new Map();
-  const byClass = { arterial: ARTERIAL_SPEED, collector: COLLECTOR_SPEED, local: LOCAL_SPEED,
-    expressway: EXPRESS_SPEED, ramp: RAMP_SPEED };
+  const byClass = ROAD_DEFAULT_SPEEDS;
   const nodeAt = ([x, y], express = false) => {
     const layer = express ? elevated : ground;
     const key = gridKey(x, y);
@@ -135,6 +153,7 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const outgoing = new Map(nodes.map(n => [n.id, []]));
   const incomingEdges = new Map(nodes.map(n => [n.id, []]));
   const connectors = new Map();
+  const roadCurves = new Map();
   const connectorSweeps = new WeakMap();
   const connectorClearances = new WeakMap();
   const connectorFollowingLimits = new WeakMap();
@@ -164,26 +183,55 @@ function blendHex(list) {
 function addRoad(a, b, road) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
-  const lenPx = Math.hypot(dx, dy);
-  const ux = dx / lenPx;
-  const uy = dy / lenPx;
-  const axis = Math.abs(dx) >= Math.abs(dy) ? 'h' : 'v';
+  const straightLen = Math.hypot(dx, dy);
+  const control = roadControl(road);
+  const curve = control ? createCurve({ x: a.x, y: a.y }, { x: b.x, y: b.y }, control) : null;
+  const lenPx = curve ? curve.length : straightLen;
+  const startUx = curve ? curvePointAt(curve, 0).ux : dx / straightLen;
+  const startUy = curve ? curvePointAt(curve, 0).uy : dy / straightLen;
+  const endUx = curve ? curvePointAt(curve, lenPx).ux : dx / straightLen;
+  const endUy = curve ? curvePointAt(curve, lenPx).uy : dy / straightLen;
+  const axis = axisOf(startUx, startUy);
+  const endAxis = axisOf(endUx, endUy);
   const { id: roadId, roadClass, name, speed, walkable } = road;
   const spec = ROAD_SPEC[roadClass];
   const lanes = clamp(Math.round(road.lanes ?? spec.lanes) || 1, 1, spec.lanes);
+  const reverse = reverseCurve(curve);
 
-  const props = {
+  const baseProps = {
     roadId,
     length: lenPx * M_PER_PX,   // finalizeGeometry 会用箱体边界重算
     lenPx,
-    ux, uy,
-    speed, axis, roadClass, name, lanes, walkable,
+    speed, roadClass, name, lanes, walkable,
     halfWidth: spec.width / 2,
     laneOff: spec.laneOff,
-    spec
+    spec,
+    control
   };
-  const e1 = { id: edges.length, from: a.id, to: b.id, ...props };
-  const e2 = { id: edges.length + 1, from: b.id, to: a.id, ...props, ux: -ux, uy: -uy };
+  const e1 = {
+    id: edges.length, from: a.id, to: b.id, ...baseProps,
+    curve, ux: startUx, uy: startUy,
+    startUx, startUy, endUx, endUy,
+    axis, endAxis
+  };
+  const e2 = {
+    id: edges.length + 1, from: b.id, to: a.id, ...baseProps,
+    curve: reverse, ux: -endUx, uy: -endUy,
+    startUx: -endUx, startUy: -endUy,
+    endUx: -startUx, endUy: -startUy,
+    axis: endAxis, endAxis: axis
+  };
+
+  if (curve) {
+    roadCurves.set(roadId, curve);
+    const points = curve.points;
+    for (const p of points) {
+      bounds.minX = Math.min(bounds.minX, p.x - MARGIN);
+      bounds.minY = Math.min(bounds.minY, p.y - MARGIN);
+      bounds.maxX = Math.max(bounds.maxX, p.x + MARGIN);
+      bounds.maxY = Math.max(bounds.maxY, p.y + MARGIN);
+    }
+  }
 
   edges.push(e1, e2);
   edgeMap.set(key(a.id, b.id), e1);
@@ -275,19 +323,43 @@ function finalizeGeometry() {
     const A = nodes[e.from];
     const B = nodes[e.to];
     const dA = stopDistance(A, e.ux, e.uy);
-    const dB = stopDistance(B, e.ux, e.uy);
+    // 出口处的切向可能已随曲线转开，停止线按终点切向取。
+    const dB = stopDistance(B, e.endUx, e.endUy);
     e.inDist = dA;
     e.outDist = dB;
     e.length = Math.max(8, e.lenPx - dA - dB) * M_PER_PX;
+    e.startDistPx = Math.min(dA, e.lenPx);
+    e.endDistPx = Math.max(e.startDistPx, e.lenPx - dB);
+    // 停止线处的真实切向：连接线和路口扫掠都以它为端点方向，车身朝向才连续。
+    if (e.curve) {
+      const atStart = curvePointAt(e.curve, e.startDistPx, 0);
+      const atEnd = curvePointAt(e.curve, e.endDistPx, 0);
+      e.startStopUx = atStart.ux;
+      e.startStopUy = atStart.uy;
+      e.endStopUx = atEnd.ux;
+      e.endStopUy = atEnd.uy;
+    } else {
+      e.startStopUx = e.ux;
+      e.startStopUy = e.uy;
+      e.endStopUx = e.endUx;
+      e.endStopUy = e.endUy;
+    }
+    const offsets = laneOffsetsFor(e.spec, e.lanes);
     // 右侧通行：右法线 = (-uy, ux)。laneCenters[0] 就是原来的单车道，
     // e.ax/e.ay/e.ex/e.ey/e.laneOff 继续指向它，老代码和路径无需改动。
-    const offsets = laneOffsetsFor(e.spec, e.lanes);
-    e.laneCenters = offsets.map((off) => ({
+    // 直线仍走原来的逐分量公式，保证旧路网的浮点结果完全不变。
+    e.laneCenters = offsets.map((off) => (e.curve ? (() => {
+      const start = curvePointAt(e.curve, e.startDistPx, off);
+      const end = curvePointAt(e.curve, e.endDistPx, off);
+      return { ax: start.x, ay: start.y, ex: end.x, ey: end.y };
+    })() : {
       ax: A.x + e.ux * dA - e.uy * off,
       ay: A.y + e.uy * dA + e.ux * off,
       ex: B.x - e.ux * dB - e.uy * off,
-      ey: B.y - e.uy * dB + e.ux * off,
-      offset: off,   // 车道中心相对道路中线的横向偏移；内侧最小，向外递增
+      ey: B.y - e.uy * dB + e.ux * off
+    })).map((center, index) => ({
+      ...center,
+      offset: offsets[index],   // 车道中心相对道路中线的横向偏移；内侧最小，向外递增
       peers: [],
       startPeers: []
     }));
@@ -323,18 +395,21 @@ function buildLanePeers() {
     for (let j = i + 1; j < edges.length; j++) {
       const a = edges[i];
       const b = edges[j];
-      if (a.ux * b.ux + a.uy * b.uy < 0.9995) continue;   // 不是同向
+      // 合流看终点切向，分岔看起点切向：弯曲路段两端方向可以不同。
+      const startDot = a.ux * b.ux + a.uy * b.uy;
+      const endDot = a.endUx * b.endUx + a.endUy * b.endUy;
+      if (Math.max(startDot, endDot) < 0.9995) continue;   // 两端都不同向
       for (let la = 0; la < a.laneCenters.length; la++) {
         const ca = a.laneCenters[la];
         for (let lb = 0; lb < b.laneCenters.length; lb++) {
           const cb = b.laneCenters[lb];
           // 合流：终点（停止线）重合 —— 一条车道，排队和净距都要共用
-          if (Math.hypot(ca.ex - cb.ex, ca.ey - cb.ey) <= 0.6) {
+          if (endDot >= 0.9995 && Math.hypot(ca.ex - cb.ex, ca.ey - cb.ey) <= 0.6) {
             ca.peers.push({ edgeId: b.id, lane: lb, shift: a.length - b.length });
             cb.peers.push({ edgeId: a.id, lane: la, shift: b.length - a.length });
           }
           // 分岔：起点（停止线）重合 —— 出路口后共用一小段，只用来避免同时放车
-          if (Math.hypot(ca.ax - cb.ax, ca.ay - cb.ay) <= 0.6) {
+          if (startDot >= 0.9995 && Math.hypot(ca.ax - cb.ax, ca.ay - cb.ay) <= 0.6) {
             ca.startPeers.push({ edgeId: b.id, lane: lb, shift: 0 });
             cb.startPeers.push({ edgeId: a.id, lane: la, shift: 0 });
           }
@@ -386,9 +461,27 @@ function nearestStation(nodeIndex) {
 function lanePointAt(edge, sMeters, lane = 0) {
   const { lane: c } = laneAt(edge, lane);
   const px = sMeters / M_PER_PX;
+  if (edge.curve) {
+    // 恰好到达路段终点时直接用停止线距离，避免米/像素换算的浮点尾差。
+    const d = sMeters >= edge.length ? edge.endDistPx : Math.min(edge.endDistPx, edge.startDistPx + px);
+    const p = curvePointAt(edge.curve, d, c.offset);
+    return { x: p.x, y: p.y, angle: p.angle };
+  }
   return {
     x: c.ax + edge.ux * px,
     y: c.ay + edge.uy * px,
+    angle: Math.atan2(edge.uy, edge.ux)
+  };
+}
+
+// 从起点路口中心沿有向路段取点。直线与旧公式完全一致，曲线走二次贝塞尔。
+function roadPointAt(edge, distancePx, offset = 0) {
+  if (edge.curve) return curvePointAt(edge.curve, distancePx, offset);
+  const A = nodes[edge.from];
+  return {
+    x: A.x + edge.ux * distancePx - edge.uy * offset,
+    y: A.y + edge.uy * distancePx + edge.ux * offset,
+    ux: edge.ux, uy: edge.uy,
     angle: Math.atan2(edge.uy, edge.ux)
   };
 }
@@ -411,34 +504,39 @@ function makeConnector(fromEdge, toEdge, fromLane, toLane) {
   const to = laneAt(toEdge, toLane).lane;
   const p0 = { x: from.ex, y: from.ey };
   const p1 = { x: to.ax, y: to.ay };
-  const dot = fromEdge.ux * toEdge.ux + fromEdge.uy * toEdge.uy;
-  const crs = fromEdge.ux * toEdge.uy - fromEdge.uy * toEdge.ux;
+  // 出口端用出口停止线处切向，入口端用入口停止线处切向；直线时二者就是原来的 ux/uy。
+  const fux = fromEdge.endStopUx;
+  const fuy = fromEdge.endStopUy;
+  const tux = toEdge.startStopUx;
+  const tuy = toEdge.startStopUy;
+  const dot = fux * tux + fuy * tuy;
+  const crs = fux * tuy - fuy * tux;
   const nearlyStraight = dot >= Math.cos(0.35);
   // 多车道转弯或跨车道衔接先顺着进口走出半个车身，避免提前外摆。
   const leadIn = fromEdge.lanes > 1 && (!nearlyStraight || fromLane !== toLane) ? CAR_BODY_PX / 2 : 0;
-  const start = leadIn ? { x: p0.x + fromEdge.ux * leadIn, y: p0.y + fromEdge.uy * leadIn } : p0;
+  const start = leadIn ? { x: p0.x + fux * leadIn, y: p0.y + fuy * leadIn } : p0;
   const chord = Math.hypot(p1.x - start.x, p1.y - start.y);
 
   let c1, c2;
   if (nearlyStraight) {
     // 近似同向时两条切线可能在远处相交，改用有限长度的 S 形衔接。
     const d = Math.max(2, chord / 3);
-    c1 = { x: start.x + fromEdge.ux * d, y: start.y + fromEdge.uy * d };
-    c2 = { x: p1.x - toEdge.ux * d, y: p1.y - toEdge.uy * d };
+    c1 = { x: start.x + fux * d, y: start.y + fuy * d };
+    c2 = { x: p1.x - tux * d, y: p1.y - tuy * d };
   } else {
     // 转弯：控制点沿两端切线布置，避免急转时控制点越过切线交点。
     let t = chord * 0.5;
-    const rx = toEdge.ux;
-    const ry = toEdge.uy;
-    const den = fromEdge.ux * (-ry) - fromEdge.uy * (-rx);
+    const rx = tux;
+    const ry = tuy;
+    const den = fux * (-ry) - fuy * (-rx);
     if (Math.abs(den) > 1e-6) {
       t = ((p1.x - start.x) * (-ry) - (p1.y - start.y) * (-rx)) / den;
     }
-    const T = { x: start.x + fromEdge.ux * t, y: start.y + fromEdge.uy * t };
+    const T = { x: start.x + fux * t, y: start.y + fuy * t };
     const armIn = Math.max(1.5, t);
     const armOut = Math.max(1.5, (p1.x - T.x) * rx + (p1.y - T.y) * ry);
-    c1 = { x: start.x + fromEdge.ux * armIn * 0.62, y: start.y + fromEdge.uy * armIn * 0.62 };
-    c2 = { x: p1.x - toEdge.ux * armOut * 0.62, y: p1.y - toEdge.uy * armOut * 0.62 };
+    c1 = { x: start.x + fux * armIn * 0.62, y: start.y + fuy * armIn * 0.62 };
+    c2 = { x: p1.x - tux * armOut * 0.62, y: p1.y - tuy * armOut * 0.62 };
   }
 
   const pts = leadIn ? [p0] : [];
@@ -478,7 +576,7 @@ function makeConnector(fromEdge, toEdge, fromLane, toLane) {
     len: totalPx * M_PER_PX,
     // 只有没有横向偏移的直线能直接用弧长净距保证车身不重叠。
     straight: dot > 0 && Math.abs(crs) < 1e-9
-      && Math.abs((p1.x - p0.x) * fromEdge.uy - (p1.y - p0.y) * fromEdge.ux) < 1e-9,
+      && Math.abs((p1.x - p0.x) * fuy - (p1.y - p0.y) * fux) < 1e-9,
     vCap
   };
 }
@@ -525,14 +623,14 @@ function connectorSweep(conn) {
   const halfBody = CAR_BODY_PX * M_PER_PX / 2;
   const first = conn.pts[0];
   const last = conn.pts.at(-1);
-  sweep = [{ ...sweptBox(lanePointAt(from, from.length - halfBody, conn.fromLane), first, from.ux, from.uy), end: halfBody }];
+  sweep = [{ ...sweptBox(lanePointAt(from, from.length - halfBody, conn.fromLane), first, from.endStopUx, from.endStopUy), end: halfBody }];
   for (let i = 1; i < conn.pts.length; i++) {
     const a = conn.pts[i - 1];
     const b = conn.pts[i];
     const angle = Math.atan2(b.y - a.y, b.x - a.x);
     sweep.push({ ...sweptBox(a, b, Math.cos(angle), Math.sin(angle)), end: conn.cum[i] * M_PER_PX + halfBody });
   }
-  sweep.push({ ...sweptBox(last, lanePointAt(to, halfBody, conn.toLane), to.ux, to.uy), end: conn.len + 2 * halfBody });
+  sweep.push({ ...sweptBox(last, lanePointAt(to, halfBody, conn.toLane), to.startStopUx, to.startStopUy), end: conn.len + 2 * halfBody });
   connectorSweeps.set(conn, sweep);
   return sweep;
 }
@@ -553,7 +651,10 @@ function connectorFollowingLimit(conn, frontD) {
         const next = Math.min(d + 0.5 * M_PER_PX, end);
         const a = lanePointAt(edge, offset + d - halfBody, lane);
         const b = lanePointAt(edge, offset + next - halfBody, lane);
-        sweep.push({ ...sweptBox(a, b, edge.ux, edge.uy), end: next });
+        // 曲线上的车身扫掠要随当地切向旋转；直线保持原来的整体方向。
+        const ux = edge.curve ? Math.cos(a.angle) : edge.ux;
+        const uy = edge.curve ? Math.sin(a.angle) : edge.uy;
+        sweep.push({ ...sweptBox(a, b, ux, uy), end: next });
         d = next;
       }
     };
@@ -600,10 +701,10 @@ function connectorsConflict(a, b) {
 }
 
   return {
-    nodes, edges, edgeMap, outgoing, incomingEdges, connectors, metro, walk,
+    nodes, edges, edgeMap, outgoing, incomingEdges, connectors, roadCurves, metro, walk,
     stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
     river: definition.river ?? [], parkingSeconds: definition.parkingSeconds ?? 0,
     nodeId, key, pointOf, stationPoint, nearestStation,
-    lanePointAt, getConnector, connPoint, connectorsConflict, connectorClearance, connectorFollowingLimit
+    lanePointAt, roadPointAt, getConnector, connPoint, connectorsConflict, connectorClearance, connectorFollowingLimit
   };
 }
