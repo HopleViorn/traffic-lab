@@ -943,13 +943,23 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
 
   // ---------- 属性表单 ----------
 
-  nodeForm.addEventListener('submit', ev => {
-    ev.preventDefault();
+  function commitNodeProperties() {
     if (!editor || nodeForm.hidden || selected?.kind !== 'node') return;
     perform(() => editor.updateNode(selected.id, {
       signalized: signalField.checked, express: expressField.checked,
       home: homeField.checked, work: workField.checked
     }));
+  }
+
+  // 路口属性全是开关：勾选即写入草稿，地图标记 / 撤销立即跟着变，
+  // 不必再点「保存」；「应用路网」后仿真才按新的居住 / 工作锚点重开。
+  nodeForm.addEventListener('change', ev => {
+    if (ev.target instanceof HTMLInputElement && ev.target.type === 'checkbox') commitNodeProperties();
+  });
+
+  nodeForm.addEventListener('submit', ev => {
+    ev.preventDefault();
+    commitNodeProperties();
   });
 
   // 属性面板同样用展开按钮选等级；切换等级时预填该类默认限速。
