@@ -37,6 +37,6 @@ node /tmp/bench/run-phase.mjs split    # 静态地图 / 车辆 / 行人拆分
 node /tmp/bench/run-phase.mjs baseline # 400/1000 人有地铁对照
 ```
 
-结果写入 `bench/results/*.json`，图表由 `make-charts.py` 生成。
+结果写入 `bench/results/*.json`，图表由 `make-charts.py` 生成。该目录不进版本库（`.gitignore` 已忽略），跑分数字只留在本机，换机器需重跑。
 
 > 注意：本机是 PRoot 内的无头 Chromium（SwiftShader，软件光栅）。同一固定 CPU 基准在连续测试中会在 7–24ms 之间漂移（热节流），所以绝对毫秒有 2–3 倍波动；比例和热点排序在多次采样中稳定。
