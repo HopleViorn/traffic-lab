@@ -305,7 +305,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   let selected = null;
   // 当前高亮的区段：{ kind: 'road', id } 或 { kind: 'track', lineId, key, from, to }。
   let segment = null;
-  // 显式子模式：null | 'move'（一次拖动改位置）| 'curve'（显示两个切线手柄）。
+  // 显式子模式：null | 'move'（可连续拖动改位置）| 'curve'（显示两个切线手柄）。
   let mode = null;
   // 钢笔草稿：{ kind, anchors:[{point,nodeId,stationId}], controls:[pair|null], roadClass, lineId, color, stashed }
   let draft = null;
@@ -561,7 +561,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
         : `${extend ? '延长线路' : '新建地铁'}草稿已选 ${count} 站：可继续接站、双击完成，或点回已有站闭合成环；「完成」或 Enter 整笔提交，Esc 暂存。`;
     }
     if (draft) return '草稿已暂存：点「继续绘制」接着画，或「放弃草稿」丢弃；Esc 也会丢弃。';
-    if (mode === 'move') return `移动路口 #${selected?.id}：按住这个路口拖动即可改位置（一次拖动），Esc 或双指取消；拖动别处仍是平移。`;
+    if (mode === 'move') return `移动路口 #${selected?.id}：按住这个路口拖动可反复调整位置，点「完成移动」或 Esc 结束；拖动别处仍是平移。`;
     if (mode === 'curve') return '拖动两个切线手柄调整曲线；开启「顺接联动」时，非分叉路口或同一线路上的相邻段会保持共线。点「完成曲线」或 Esc 退出。';
     return HINTS[tool] ?? HINTS.select;
   }
@@ -587,7 +587,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }
     if (mode === 'move') {
       label = `移动路口 #${selected?.id}`;
-      actions.push('mode-cancel');
+      actions.push('mode-done');
       return { label, actions };
     }
     if (mode === 'curve') {
@@ -1155,7 +1155,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
         case 'extend-tail':
           startExtend(true);
           break;
-        case 'mode-cancel':
+        case 'mode-done':
           mode = null;
           break;
         case 'draft-finish':
@@ -1611,8 +1611,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       selected = { kind: 'node', id: node.id };
       segment = null;
       if (p.x !== node.x || p.y !== node.y) editor.moveNode(node.id, p.x, p.y);
-      // 一次拖动改位置：提交后退出移动模式。
-      mode = null;
+      // 保留移动模式：可以继续按住同一个路口反复调整，点「完成移动」或 Esc 再退出。
     });
   }
 
