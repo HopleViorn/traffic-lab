@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
-import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
+import { buildEditedNetwork, createNetworkEditor, resolveRoadClass } from '../src/simulation/network-editor.js';
 import { bezierPoint, createCurve, cubicControls, curvePointAt, minimumCurveRadius, reverseCurve, trackKey } from '../src/simulation/geometry.js';
 import { metroTrackGeometry } from '../src/render/editor-overlay.js';
 import { linkedCurveChanges, smoothPathControls, withDraftHandle } from '../src/ui/editor-controls.js';
@@ -277,12 +277,52 @@ test('道路端点可用坐标原子建点，快速路与匝道按已有端点�
       || (r.from === n.id && r.to === groundNode.id)));
   assert.ok(otherGround);
   const snapshot = structuredClone(editor.draft);
-  assert.throws(() => editor.addRoad(groundNode.id, elevated.id, 'local'), /地面道路不能连接高架/);
-  assert.throws(() => editor.addRoad(groundNode.id, { x: -20, y: -360 }, 'expressway'), /快速路只能连接高架/);
-  assert.throws(() => editor.addRoad(groundNode.id, otherGround.id, 'ramp'), /匝道至少需要一端/);
   assert.throws(() => editor.addRoad({ x: -20, y: -420 }, { x: -20, y: -420 }), /不能重合/);
   assert.throws(() => editor.addRoad({ x: groundNode.x, y: groundNode.y }, { x: -20, y: -480 }), /已有路口/);
   assert.deepEqual(editor.draft, snapshot);
+});
+
+test('等级与两端层级不兼容时自动转换，地面接高架默认匝道', () => {
+  const fixture = () => ({
+    nodes: [
+      { id: 0, x: 0, y: 0, gx: null, gy: null, express: false, signalized: false },
+      { id: 1, x: 300, y: 0, gx: null, gy: null, express: true, signalized: false },
+      { id: 2, x: 0, y: 340, gx: null, gy: null, express: true, signalized: false },
+      { id: 3, x: 340, y: 340, gx: null, gy: null, express: false, signalized: false }
+    ],
+    roads: [], stations: [], lines: [], homeColumns: [[0]], workColumns: [[3]]
+  });
+  const classOf = (editor, id) => editor.draft.roads.find(r => r.id === id).roadClass;
+
+  // 地面 ↔ 高架：无论选了什么都落成匝道。
+  for (const selected of ['local', 'collector', 'arterial', 'expressway', 'ramp']) {
+    const editor = createNetworkEditor(fixture());
+    assert.equal(classOf(editor, editor.addRoad(0, 1, selected)), 'ramp', selected);
+  }
+  // 高架 ↔ 高架：快速路。
+  for (const selected of ['local', 'ramp']) {
+    const high = createNetworkEditor(fixture());
+    assert.equal(classOf(high, high.addRoad(1, 2, selected)), 'expressway', selected);
+  }
+  // 地面 ↔ 地面：降为地面等级。
+  const flatHigh = createNetworkEditor(fixture());
+  assert.equal(classOf(flatHigh, flatHigh.addRoad(0, 3, 'expressway')), 'arterial');
+  const flatRamp = createNetworkEditor(fixture());
+  assert.equal(classOf(flatRamp, flatRamp.addRoad(0, 3, 'ramp')), 'local');
+
+  // 一端已知地面、一端新建：选快速路自动改匝道，新路口成为高架。
+  const stub = createNetworkEditor(fixture());
+  const upId = stub.addRoad(0, { x: -180, y: 0 }, 'expressway');
+  const up = stub.draft.roads.find(r => r.id === upId);
+  assert.equal(up.roadClass, 'ramp');
+  assert.equal(nodeById(stub, up.to).express, true);
+  // 两端都是新点：保留所选等级。
+  const blank = createNetworkEditor(fixture());
+  assert.equal(classOf(blank, blank.addRoad({ x: -180, y: -180 }, { x: -180, y: -340 }, 'collector')), 'collector');
+  // 纯函数规则本身也可直接复用。
+  assert.equal(resolveRoadClass('arterial', [false, true]), 'ramp');
+  assert.equal(resolveRoadClass('ramp', [false]), 'ramp');
+  assert.equal(resolveRoadClass('local', [true, true]), 'expressway');
 });
 
 test('拆分道路按线段投影落点，保留原编号与方向并支持一次撤销', () => {
@@ -765,4 +805,54 @@ test('端点吸附到已有道路时原子分段插入路口并连接', () => {
   editor.undo();
   assert.equal(editor.draft.nodes.length, nodesBefore);
   assert.equal(editor.draft.roads.length, roadsBefore);
+});
+
+test('连续绘制大角度拐弯仍生成曲线，不再回退为直线', () => {
+  const sharp = [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 250, y: 90 }];
+  const controls = smoothPathControls(sharp);
+  assert.ok(controls.every(Array.isArray), '大角度拐弯两段都应是曲线');
+  assertNear(...endpointAngles(...sharp, controls));
+  // 180° 掉头同样给出 U 形曲线，而不是两段直线。
+  const uturn = smoothPathControls([{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 0, y: 0 }]);
+  assert.ok(uturn.every(Array.isArray));
+  assert.notDeepEqual(uturn[0], uturn[1]);
+});
+
+function rhoFixture() {
+  return {
+    nodes: [
+      { id: 0, x: 0, y: 0 }, { id: 1, x: 300, y: 0 },
+      { id: 2, x: 300, y: 300 }, { id: 3, x: 0, y: 300 }
+    ],
+    roads: [], stations: [], lines: [], homeColumns: [[0]], workColumns: [[2]]
+  };
+}
+
+test('点回中间路口形成ρ形折返，保留引线且可正常应用', () => {
+  const editor = createNetworkEditor(rhoFixture());
+  // A→B→C→D 后再回到 B：引线 A→B 保留，B→C→D→B 成环。
+  const ids = editor.addRoadPath([0, 1, 2, 3, 1], 'local', [null, null, null, null]);
+  assert.equal(ids.length, 4);
+  assert.deepEqual(editor.draft.roads.map(r => [r.from, r.to]), [[0, 1], [1, 2], [2, 3], [3, 1]]);
+  assert.equal(editor.draft.roads.filter(r => r.from === 1 || r.to === 1).length, 3);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+
+  // 环部分不足三段时拒绝，且不写入草稿。
+  const short = createNetworkEditor(rhoFixture());
+  const before = structuredClone(short.draft);
+  assert.throws(() => short.addRoadPath([0, 1, 2, 1], 'local', [null, null, null]), /环路至少需要三个路口/);
+  assert.deepEqual(short.draft, before);
+  assert.equal(short.canUndo, false);
+});
+
+test('ρ形可用坐标回折到中间锚点并复用同一个路口', () => {
+  const editor = createNetworkEditor(rhoFixture());
+  editor.addRoadPath([
+    { x: 40, y: 40 }, { x: 340, y: 40 }, { x: 340, y: 340 }, { x: 40, y: 340 }, { x: 340, y: 40 }
+  ], 'local', [null, null, null, null]);
+  assert.equal(editor.draft.nodes.length, 8);
+  const roads = editor.draft.roads;
+  assert.equal(roads.length, 4);
+  assert.equal(roads.at(-1).to, roads[0].to);
+  assert.equal(roads.at(-1).from, roads[2].to);
 });

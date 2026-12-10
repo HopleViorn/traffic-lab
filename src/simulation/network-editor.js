@@ -48,6 +48,29 @@ function fail(message, target = {}) {
   throw Object.assign(new Error(message), target);
 }
 
+/**
+ * 连接限制的自动转换：按两端已知层级把所选等级修正为唯一合法的等级。
+ * layers 只包含已知端（true = 高架），新建端点由返回的等级决定层级：
+ * - 地面 ↔ 高架：匝道；
+ * - 高架 ↔ 高架：快速路；
+ * - 地面 ↔ 地面：保留所选地面等级，选高架/匝道时降为地面（快速路→主干路，匝道→支路）；
+ * - 一端已知、一端新建：从地面起画快速路会改用匝道，新端随之成为高架。
+ */
+export function resolveRoadClass(selected, layers) {
+  if (!Object.hasOwn(ROAD_SPEC, selected)) fail('请选择有效的道路等级。');
+  if (layers.length === 2) {
+    if (layers[0] !== layers[1]) return 'ramp';
+    if (layers[0]) return 'expressway';
+    if (isGroundRoadClass(selected)) return selected;
+    return selected === 'expressway' ? 'arterial' : 'local';
+  }
+  if (layers.length === 1) {
+    if (layers[0]) return isGroundRoadClass(selected) ? 'ramp' : selected;
+    return isGroundRoadClass(selected) ? selected : 'ramp';
+  }
+  return selected;
+}
+
 const samePoint = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y;
 const controlPoints = control => (Array.isArray(control) ? control : control ? [control] : []);
 
@@ -272,17 +295,12 @@ export function createNetworkEditor(definition) {
       return null;
     };
     const layers = [a, b].map(knownLayer).filter(layer => layer !== null);
-    const selected = roadClass ?? (layers.length === 2
+    // 未指定等级时按既有端点推断；指定了但与两端层级不兼容时自动转换，
+    // 例如地面路口接快速路口不管选什么都会落成匝道。
+    const inferred = roadClass ?? (layers.length === 2
       ? (layers[0] && layers[1] ? 'expressway' : layers[0] || layers[1] ? 'ramp' : 'local')
       : (layers.some(Boolean) ? 'ramp' : 'local'));
-    if (!Object.hasOwn(ROAD_SPEC, selected)) fail('请选择有效的道路等级。');
-    if (isGroundRoadClass(selected)) {
-      if (layers.some(Boolean)) fail('地面道路不能连接高架路口。');
-    } else if (selected === 'expressway') {
-      if (layers.includes(false)) fail('快速路只能连接高架路口，请用匝道接入地面。');
-    } else if (layers.length === 2 && !layers.some(Boolean)) {
-      fail('匝道至少需要一端连接高架路口。');
-    }
+    const selected = resolveRoadClass(inferred, layers);
 
     const layerOf = (end, index) => {
       if (selected === 'expressway') return true;
@@ -471,7 +489,8 @@ export function createNetworkEditor(definition) {
     }),
     // 一次性画出折线道路；points 可混用节点 id 与世界坐标，controls 按路径方向
     // 给每段一个三次控制点数组或 null。整条路径成功后才写入一次历史。
-    // 末点与首点重合时视为闭合成环路：复用同一个端点，不会新建重复路口。
+    // 末点与路径中某个已有端点重合时表示闭合：回到首点是环线，回到中间点是 ρ 形
+    // （保留前面的引线）；两种情况都复用同一个端点，不会新建重复路口。
     addRoadPath: (points, roadClass, controls) => commit(doc => {
       if (!Array.isArray(points) || points.length < 2) fail('道路至少需要两个端点。');
       if (controls != null && (!Array.isArray(controls) || controls.length !== points.length - 1)) {
@@ -484,14 +503,19 @@ export function createNetworkEditor(definition) {
         return hit ? hit.id : value;
       };
       const endpoints = points.map(value => endpointOf(doc, snapExisting(value)));
-      const closes = endpoints.length > 2 && sameEndpoint(endpoints[0], endpoints.at(-1));
-      if (closes) {
-        // 让闭合段直接复用首端对象：坐标点在 materialize 后就是同一个节点。
-        endpoints[endpoints.length - 1] = endpoints[0];
+      const last = endpoints.length - 1;
+      let closeIndex = -1;
+      for (let i = 0; i < last; i++) {
+        if (sameEndpoint(endpoints[i], endpoints[last])) { closeIndex = i; break; }
       }
-      // 除闭合点外不允许重复路口；相邻重复由 appendRoad 单独报错。
-      const bodyIds = (closes ? endpoints.slice(0, -1) : endpoints)
-        .filter(end => end.node).map(end => end.node.id);
+      if (closeIndex >= 0) {
+        // 环路 / ρ 形的回折段复用同一个端点对象：坐标点物化后就是同一个节点。
+        endpoints[last] = endpoints[closeIndex];
+        // 闭环至少要有三段（三个不同的路口），ρ 形的环部分同样如此。
+        if (last - closeIndex < 3) fail('环路至少需要三个路口。');
+      }
+      // 除回折点外不允许重复路口；相邻重复由 appendRoad 单独报错。
+      const bodyIds = endpoints.slice(0, last).filter(end => end.node).map(end => end.node.id);
       if (new Set(bodyIds).size !== bodyIds.length) {
         fail('请选择不同的路口。', { nodeId: bodyIds.find((id, i) => bodyIds.indexOf(id) !== i) });
       }

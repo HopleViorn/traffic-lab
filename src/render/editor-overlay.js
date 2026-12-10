@@ -198,10 +198,14 @@ function drawCurveHandles(ctx, a, b, control, unit, offset, active) {
 
 // 草稿路径的虚线预览：钢笔草稿与拖放新建共用，只画线不画手柄（手柄由调用方另外绘制）。
 function strokePathDraft(ctx, pathDraft, px) {
-  const { kind, points, controls = [], roadClass, handleIndex } = pathDraft;
+  const { kind, points, controls = [], roadClass, classes = [], handleIndex } = pathDraft;
   const color = pathDraft.color || (kind === 'road' ? '#7dd3fc' : '#34d399');
-  const width = kind === 'road' ? Math.max(3 * px, 0.58 * (ROAD_SPEC[roadClass]?.width ?? ROAD_SPEC.local.width)) : 4 * px;
   for (let i = 0; i < points.length - 1; i++) {
+    // 每段可能因两端层级被自动转换（地面接高架 → 匝道），宽度按实际等级画。
+    const segmentClass = classes[i] ?? roadClass;
+    const width = kind === 'road'
+      ? Math.max(3 * px, 0.58 * (ROAD_SPEC[segmentClass]?.width ?? ROAD_SPEC.local.width))
+      : 4 * px;
     const curve = roadCurvePoints(points[i], points[i + 1], controls[i]);
     strokePoints(ctx, curve, width + 3 * px, '#0b1728');
     ctx.setLineDash([7 * px, 4 * px]);
@@ -213,7 +217,7 @@ function strokePathDraft(ctx, pathDraft, px) {
 export function drawEditorOverlay(ctx, preview, scale) {
   const {
     nodes, roads, stations = [], lines = [], river, homes = new Set(), works = new Set(),
-    roadId, nodeId, lineId, pathDraft, dragPath, hover, errorRoadId, errorNodeId, errorStationId, errorLineId,
+    roadId, nodeId, lineId, pathDraft, hover, errorRoadId, errorNodeId, errorStationId, errorLineId,
     layer = 'road', segment = null, curveEditing = false, curveChanges = [], activeHandle, movingNode,
     movingNodeOrigin, stationExits = new Map()
   } = preview;
@@ -315,19 +319,21 @@ export function drawEditorOverlay(ctx, preview, scale) {
   }
 
   if (pathDraft) strokePathDraft(ctx, pathDraft, px);
-  if (dragPath) strokePathDraft(ctx, { ...dragPath, controls: [] }, px);
   // 鼠标悬停的半透明预测：下一步会新增的路段 / 路口 / 车站。
   if (hover) {
     const color = hover.valid
       ? (hover.mode === 'metro' ? (hover.color || '#34d399') : '#7dd3fc')
       : '#f87171';
-    if (hover.from) {
+    for (const segment of hover.segments ?? []) {
+      const segmentClass = segment.roadClass ?? hover.roadClass;
       const width = hover.mode === 'metro' ? 4 * px
-        : Math.max(3 * px, 0.58 * (ROAD_SPEC[hover.roadClass]?.width ?? ROAD_SPEC.local.width));
+        : Math.max(3 * px, 0.58 * (ROAD_SPEC[segmentClass]?.width ?? ROAD_SPEC.local.width));
+      // 联动会改到上一段：用琥珀色区分，提示这条已有路段也会跟着变。
+      const stroke = segment.linked ? '#fbbf24' : color;
       ctx.save();
-      ctx.globalAlpha = 0.5;
+      ctx.globalAlpha = segment.linked ? 0.55 : 0.5;
       ctx.setLineDash([6 * px, 5 * px]);
-      strokePoints(ctx, roadCurvePoints(hover.from, hover.point, hover.control ?? null), width, color);
+      strokePoints(ctx, roadCurvePoints(segment.from, segment.to, segment.control ?? null), width, stroke);
       ctx.restore();
     }
     const radius = (hover.station || hover.nodeId != null ? 9 : 6) * px;
