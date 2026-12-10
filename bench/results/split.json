@@ -1,0 +1,124 @@
+{
+  "env": {
+    "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/141.0.7390.37 Safari/537.36",
+    "cores": 8,
+    "memory": 8,
+    "renderer": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)",
+    "dpr": 1,
+    "viewport": {
+      "w": 1280,
+      "h": 800
+    }
+  },
+  "init": {
+    "cfg": {
+      "n": 1000,
+      "metro": false,
+      "seed": 20251209
+    },
+    "canvas": {
+      "w": 1280,
+      "h": 800,
+      "dpr": 1
+    },
+    "metro": {
+      "stations": 0,
+      "lines": 0,
+      "trains": 0
+    },
+    "people": 1000,
+    "initMs": {
+      "network": 56.899999998509884,
+      "simulation": 228.89999999850988,
+      "scene": 106.60000000149012,
+      "total": 392.6000000014901
+    }
+  },
+  "errors": [],
+  "points": [
+    {
+      "t": 0,
+      "cars": 0,
+      "people": 1000,
+      "full": {
+        "p50": 3.9,
+        "p95": 5
+      },
+      "noCars": {
+        "p50": 3.4,
+        "p95": 4.4
+      },
+      "noCarsNoPeople": {
+        "p50": 2.7,
+        "p95": 5.6
+      },
+      "noPeople": {
+        "p50": 2.6,
+        "p95": 3.9
+      },
+      "fullAgain": {
+        "p50": 3.4,
+        "p95": 5.4
+      },
+      "carCost": 0.5,
+      "peopleCost": 1.3,
+      "staticCost": 2.7
+    },
+    {
+      "t": 240.01999999997778,
+      "cars": 433,
+      "people": 1000,
+      "full": {
+        "p50": 8.8,
+        "p95": 16.9
+      },
+      "noCars": {
+        "p50": 4.1,
+        "p95": 6.3
+      },
+      "noCarsNoPeople": {
+        "p50": 3.4,
+        "p95": 5.8
+      },
+      "noPeople": {
+        "p50": 6,
+        "p95": 13.9
+      },
+      "fullAgain": {
+        "p50": 7.2,
+        "p95": 11.9
+      },
+      "carCost": 4.7,
+      "peopleCost": 2.8,
+      "staticCost": 3.4
+    },
+    {
+      "t": 600.013333333393,
+      "cars": 638,
+      "people": 1000,
+      "full": {
+        "p50": 7.1,
+        "p95": 7.8
+      },
+      "noCars": {
+        "p50": 2.9,
+        "p95": 3.4
+      },
+      "noCarsNoPeople": {
+        "p50": 2.8,
+        "p95": 5.8
+      },
+      "noPeople": {
+        "p50": 6.3,
+        "p95": 7.2
+      },
+      "fullAgain": {
+        "p50": 7.1,
+        "p95": 9.9
+      },
+      "carCost": 4.2,
+      "peopleCost": 0.8,
+      "staticCost": 2.8
+    }
+  ]
+}
