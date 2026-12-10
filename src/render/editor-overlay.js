@@ -196,10 +196,24 @@ function drawCurveHandles(ctx, a, b, control, unit, offset, active) {
   }
 }
 
+// 草稿路径的虚线预览：钢笔草稿与拖放新建共用，只画线不画手柄（手柄由调用方另外绘制）。
+function strokePathDraft(ctx, pathDraft, px) {
+  const { kind, points, controls = [], roadClass, handleIndex } = pathDraft;
+  const color = pathDraft.color || (kind === 'road' ? '#7dd3fc' : '#34d399');
+  const width = kind === 'road' ? Math.max(3 * px, 0.58 * (ROAD_SPEC[roadClass]?.width ?? ROAD_SPEC.local.width)) : 4 * px;
+  for (let i = 0; i < points.length - 1; i++) {
+    const curve = roadCurvePoints(points[i], points[i + 1], controls[i]);
+    strokePoints(ctx, curve, width + 3 * px, '#0b1728');
+    ctx.setLineDash([7 * px, 4 * px]);
+    strokePoints(ctx, curve, width, i === handleIndex ? '#fbbf24' : color);
+    ctx.setLineDash([]);
+  }
+}
+
 export function drawEditorOverlay(ctx, preview, scale) {
   const {
     nodes, roads, stations = [], lines = [], river, homes = new Set(), works = new Set(),
-    roadId, nodeId, lineId, pathDraft, errorRoadId, errorNodeId, errorStationId, errorLineId,
+    roadId, nodeId, lineId, pathDraft, dragPath, hover, errorRoadId, errorNodeId, errorStationId, errorLineId,
     layer = 'road', segment = null, curveEditing = false, curveChanges = [], activeHandle, movingNode,
     movingNodeOrigin, stationExits = new Map()
   } = preview;
@@ -280,7 +294,11 @@ export function drawEditorOverlay(ctx, preview, scale) {
   ctx.setLineDash([]);
   const memberships = new Map();
   for (const line of previewLines) {
-    line.stationIds.forEach((id, i) => {
+    const ids = line.stationIds;
+    // 闭合环路上首站同时出现在首尾：跳过末尾重复的那一份，避免同一个站显示两个序号。
+    const loop = ids.length > 2 && ids[0] === ids.at(-1);
+    ids.forEach((id, i) => {
+      if (loop && i === ids.length - 1) return;
       if (!memberships.has(id)) memberships.set(id, []);
       memberships.get(id).push({ line, number: i + 1 });
     });
@@ -296,17 +314,36 @@ export function drawEditorOverlay(ctx, preview, scale) {
     strokePoints(ctx, points, (active || picked ? 3.5 : 2.5) * px, line.color);
   }
 
-  if (pathDraft) {
-    const { kind, points, controls, roadClass, handleIndex } = pathDraft;
-    const color = pathDraft.color || (kind === 'road' ? '#7dd3fc' : '#34d399');
-    const width = kind === 'road' ? Math.max(3 * px, 0.58 * (ROAD_SPEC[roadClass]?.width ?? ROAD_SPEC.local.width)) : 4 * px;
-    for (let i = 0; i < points.length - 1; i++) {
-      const curve = roadCurvePoints(points[i], points[i + 1], controls[i]);
-      strokePoints(ctx, curve, width + 3 * px, '#0b1728');
-      ctx.setLineDash([7 * px, 4 * px]);
-      strokePoints(ctx, curve, width, i === handleIndex ? '#fbbf24' : color);
-      ctx.setLineDash([]);
+  if (pathDraft) strokePathDraft(ctx, pathDraft, px);
+  if (dragPath) strokePathDraft(ctx, { ...dragPath, controls: [] }, px);
+  // 鼠标悬停的半透明预测：下一步会新增的路段 / 路口 / 车站。
+  if (hover) {
+    const color = hover.valid
+      ? (hover.mode === 'metro' ? (hover.color || '#34d399') : '#7dd3fc')
+      : '#f87171';
+    if (hover.from) {
+      const width = hover.mode === 'metro' ? 4 * px
+        : Math.max(3 * px, 0.58 * (ROAD_SPEC[hover.roadClass]?.width ?? ROAD_SPEC.local.width));
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      ctx.setLineDash([6 * px, 5 * px]);
+      strokePoints(ctx, roadCurvePoints(hover.from, hover.point, hover.control ?? null), width, color);
+      ctx.restore();
     }
+    const radius = (hover.station || hover.nodeId != null ? 9 : 6) * px;
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.beginPath();
+    ctx.arc(hover.point.x, hover.point.y, radius, 0, Math.PI * 2);
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.globalAlpha = 0.9;
+    ctx.setLineDash([3 * px, 3 * px]);
+    ctx.lineWidth = 1.5 * px;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+    ctx.restore();
   }
 
   ctx.globalAlpha = metroLayer ? 0.7 : 1;

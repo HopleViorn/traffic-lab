@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
-import { bezierPoint, createCurve, cubicControls, curvePointAt, reverseCurve, trackKey } from '../src/simulation/geometry.js';
+import { bezierPoint, createCurve, cubicControls, curvePointAt, minimumCurveRadius, reverseCurve, trackKey } from '../src/simulation/geometry.js';
 import { metroTrackGeometry } from '../src/render/editor-overlay.js';
 import { linkedCurveChanges, smoothPathControls, withDraftHandle } from '../src/ui/editor-controls.js';
 import {
@@ -661,4 +661,108 @@ test('已建轨道只联动同线路相邻区段，分叉道路不联动', () =>
   fixture.nodes.push({ id: 3, x: 300, y: 300 });
   fixture.roads.push({ ...fixture.roads[1], id: 2, to: 3 });
   assert.equal(linkedCurveChanges(road, cubic, fixture, { index: 1 }).length, 1);
+});
+
+test('常规弯道和匝道弯可以应用，急弯改为运行期限速', () => {
+  const editor = createNetworkEditor(curveFixture());
+  const a = nodeById(editor, 0);
+  const b = nodeById(editor, 1);
+  // 匝道常见的“先沿路再汇入”弯：最小半径远小于旧阈值（道路宽度 18px）。
+  const merge = [{ x: 45, y: 90 }, { x: 270, y: 0 }];
+  assert.ok(minimumCurveRadius(a, b, merge) < 18);
+  assert.doesNotThrow(() => editor.updateRoad(0, { control: merge }));
+  // 手柄远超弦长但无自交的扫掠弯也能应用（旧 8 倍弦长限制会拒绝）。
+  const sweep = [{ x: 60, y: 700 }, { x: 240, y: 700 }];
+  assert.doesNotThrow(() => editor.updateRoad(0, { control: sweep }));
+
+  editor.updateRoad(0, { control: merge });
+  const net = buildEditedNetwork(editor.draft);
+  const curved = net.edges.find(e => e.roadId === 0);
+  const straight = net.edges.find(e => e.roadId === 1);
+  assert.ok(curved.curveVCap > 0 && curved.curveVCap < curved.speed);
+  assert.equal(straight.curveVCap, undefined);
+});
+
+function loopFixture() {
+  return {
+    nodes: [{ id: 0, x: 0, y: 0 }, { id: 1, x: 300, y: 0 }, { id: 2, x: 150, y: 260 }],
+    roads: [], stations: [], lines: [],
+    homeColumns: [[0]], workColumns: [[2]]
+  };
+}
+
+test('道路支持首尾闭合的环路，坐标首尾重合会复用路口', () => {
+  const editor = createNetworkEditor(loopFixture());
+  const ids = editor.addRoadPath([0, 1, 2, 0], 'local', [null, null, null]);
+  assert.equal(ids.length, 3);
+  assert.deepEqual(editor.draft.roads.map(r => [r.from, r.to]), [[0, 1], [1, 2], [2, 0]]);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+
+  // 用坐标画环：首尾坐标与既有路口重合时吸到该路口，不会多建节点。
+  const points = createNetworkEditor(loopFixture());
+  points.addRoadPath([{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 150, y: 260 }, { x: 0, y: 0 }], 'local', [null, null, null]);
+  assert.equal(points.draft.nodes.length, 3);
+  assert.equal(points.draft.roads.length, 3);
+  assert.equal(points.draft.roads.at(-1).to, points.draft.roads[0].from);
+  assert.doesNotThrow(() => buildEditedNetwork(points.draft));
+});
+
+test('道路环路仍拒绝中间重复路口和对角重叠', () => {
+  const editor = createNetworkEditor(loopFixture());
+  assert.throws(() => editor.addRoadPath([0, 1, 2, 1, 0], 'local', [null, null, null, null]), /不同的路口/);
+  const before = structuredClone(editor.draft);
+  assert.throws(() => editor.addRoadPath([0, 1, 2, 0], 'local', [null]), /控制点数量/);
+  assert.deepEqual(editor.draft, before);
+  assert.equal(editor.canUndo, false);
+});
+
+test('地铁线路支持首尾同站的闭合环路，且不能再延长', () => {
+  const fixture = loopFixture();
+  const editor = createNetworkEditor(fixture);
+  editor.addRoadPath([0, 1, 2, 0], 'local', [null, null, null]);
+  const lineId = editor.connectMetroPath([0, 1, 2, 0], null, [null, null, null]);
+  const line = editor.draft.lines.find(l => l.id === lineId);
+  assert.equal(line.stationIds.length, 4);
+  assert.equal(line.stationIds[0], line.stationIds.at(-1));
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+
+  const net = buildEditedNetwork(editor.draft);
+  const runtime = net.metro.lineById.get(lineId);
+  assert.equal(runtime.stationPositions.length, 4);
+  assert.ok(runtime.length > 0);
+
+  const stationIds = line.stationIds;
+  assert.throws(() => editor.connectMetroPath([0, 1], lineId, [null]), /环路不能/);
+  assert.throws(() => editor.updateLine(lineId, { stationIds: [stationIds[0], stationIds[1], stationIds[0]] }), /环路至少需要三个/);
+  assert.throws(() => editor.connectMetroPath([0, 1, 0], null, [null, null]), /环路至少需要三个/);
+});
+
+function junctionFixture() {
+  return {
+    nodes: [{ id: 0, x: 0, y: 0 }, { id: 1, x: 300, y: 0 }, { id: 2, x: 0, y: 300 }],
+    roads: [
+      { id: 0, from: 0, to: 1, roadClass: 'local', speed: LOCAL_SPEED, walkable: true, lanes: 1 },
+      { id: 1, from: 0, to: 2, roadClass: 'local', speed: LOCAL_SPEED, walkable: true, lanes: 1 }
+    ],
+    stations: [], lines: [], homeColumns: [[1]], workColumns: [[2]]
+  };
+}
+
+test('端点吸附到已有道路时原子分段插入路口并连接', () => {
+  const editor = createNetworkEditor(junctionFixture());
+  const nodesBefore = editor.draft.nodes.length;
+  const roadsBefore = editor.draft.roads.length;
+  const [id] = editor.addRoadPath([1, { roadId: 1, x: 6, y: 150 }], 'local', [null]);
+  const split = editor.draft.nodes.find(n => Math.abs(n.x) < 1e-6 && Math.abs(n.y - 150) < 1e-6);
+  assert.ok(split, '应在道路上插入新路口');
+  assert.equal(editor.draft.nodes.length, nodesBefore + 1);
+  assert.equal(editor.draft.roads.length, roadsBefore + 2);
+  const added = editor.draft.roads.find(r => r.id === id);
+  assert.equal(added.from, 1);
+  assert.equal(added.to, split.id);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+  // 拆分与新路是同一次提交，撤销一次全部回退。
+  editor.undo();
+  assert.equal(editor.draft.nodes.length, nodesBefore);
+  assert.equal(editor.draft.roads.length, roadsBefore);
 });

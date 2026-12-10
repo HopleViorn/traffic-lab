@@ -217,6 +217,9 @@ body.immersive #zoomControls{top:calc(10px + var(--safe-t));right:calc(10px + va
   display:flex;border:1px solid var(--line);border-radius:11px;
   overflow:hidden;background:rgba(15,23,42,.9);padding:2px;gap:2px;
 }
+.segmented[hidden]{display:none}
+.editor-form .segmented{margin-top:2px}
+.editor-form .segmented .seg-btn{min-height:30px}
 .seg-btn{
   flex:1;appearance:none;border:0;background:transparent;color:var(--muted);
   font:inherit;font-size:11px;font-weight:600;padding:7px 4px;border-radius:8px;cursor:pointer;
@@ -513,6 +516,8 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
 .editor-buttons{display:flex;gap:6px}
 .editor-danger{color:#fca5a5}
 .editor-section{padding:8px;border:1px solid var(--line);border-radius:10px;background:rgba(30,41,59,.28)}
+/* 道路等级：五档直接展开，窄面板下压缩内边距而不是折行 */
+.editor-classes .seg-btn{padding:6px 1px;font-size:10px}
 #roadDrawing{margin-top:8px}
 #drawRoadSpeed{margin:0;color:#bae6fd}
 #curveTools{margin-top:8px}
@@ -568,6 +573,8 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
 /* 编辑态：只留编辑器与视图工具条 */
 body.is-editing :is(#dock,#controls,#inspector,#navField,#followBtn){display:none}
 body.is-editing canvas[data-tool]:not([data-tool="select"]){cursor:crosshair}
+body.is-editing canvas[data-tool]:not([data-tool="select"])[data-hover="invalid"]{cursor:not-allowed}
+body.is-editing canvas[data-tool]:not([data-tool="select"])[data-hover="connect"]{cursor:pointer}
 body.is-editing canvas[data-mode="move"]{cursor:move}
 body.is-editing canvas.dragging{cursor:grabbing}
 

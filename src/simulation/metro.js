@@ -24,11 +24,14 @@ export function createMetroNetwork(definition, runtimeBySource, nodes, walk) {
   }
   const stationById = new Map(stations.map(s => [s.id, s]));
   const lines = definition.lines.map(line => {
+    // 首尾同站即闭合环路；末位只是首站的重复副本，不额外参与编号和换乘判断。
+    const loop = line.stationIds.length > 2 && line.stationIds[0] === line.stationIds.at(-1);
+    const uniqueStops = loop ? line.stationIds.length - 1 : line.stationIds.length;
     const stops = line.stationIds.map(id => stationById.get(id));
     const stationPositions = [0];
     const segments = [];
     for (let i = 0; i < stops.length; i++) {
-      stops[i].lineIds.push(line.id);
+      if (!stops[i].lineIds.includes(line.id)) stops[i].lineIds.push(line.id);
       if (i > 0) {
         const a = stops[i - 1];
         const b = stops[i];
@@ -40,11 +43,19 @@ export function createMetroNetwork(definition, runtimeBySource, nodes, walk) {
         stationPositions.push(stationPositions.at(-1) + curve.length * M_PER_PX);
       }
     }
+    const stopIndices = new Map();
+    for (const [i, id] of line.stationIds.entries()) {
+      const list = stopIndices.get(id);
+      if (list) list.push(i);
+      else stopIndices.set(id, [i]);
+    }
     return {
       ...line,
-      stationIds: [...line.stationIds], stationPositions, segments,
+      stationIds: [...line.stationIds], stationPositions, segments, loop, uniqueStops,
       length: stationPositions.at(-1),
-      stopIndex: new Map(line.stationIds.map((id, i) => [id, i]))
+      // 非环线每个站唯一；环线重复的首站取末位序号，沿用旧的“取后出现者”语义。
+      stopIndex: new Map(line.stationIds.map((id, i) => [id, i])),
+      stopIndices
     };
   });
   const lineById = new Map(lines.map(line => [line.id, line]));
@@ -84,6 +95,20 @@ export function createMetroPlanner(net) {
     if (line.trainCount <= 0) continue;
     // 往返周期 / 列车数给出同方向的平均发车间隔；随机到站等半个间隔。
     const wait = (line.length / METRO_SPEED + (line.stationIds.length - 1) * METRO_DWELL) / line.trainCount;
+    if (line.loop) {
+      // 环线单向循环：只为 i → (i+1) mod uniqueStops 建链路，闭合段用站距的末段。
+      const u = line.uniqueStops;
+      const route = line.stationIds.slice(0, u).map(id => ({ id, lineId: line.id, wait, links: [] }));
+      for (let i = 0; i < u; i++) {
+        platforms.get(route[i].id).push(route[i]);
+        const j = (i + 1) % u;
+        const distance = j > i
+          ? line.stationPositions[j] - line.stationPositions[i]
+          : line.stationPositions[u] - line.stationPositions[i];
+        route[i].links.push({ to: route[j], distance, cost: distance / METRO_SPEED + METRO_DWELL });
+      }
+      continue;
+    }
     const route = line.stationIds.map(id => ({ id, lineId: line.id, wait, links: [] }));
     for (const [i, stop] of route.entries()) {
       platforms.get(stop.id).push(stop);

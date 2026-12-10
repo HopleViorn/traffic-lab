@@ -268,3 +268,153 @@ test('同站对的直线和不同曲线不会误判为共享轨道', () => {
   assert.ok(Math.abs(reverse.a.y - STATION_OFFSET) > 0.5);
   assert.ok((north.a.y - STATION_OFFSET) * (reverse.a.y - STATION_OFFSET) < 0);
 });
+
+// 三角形闭合环路：A(10) → B(11) → C(12) → 闭合段 → A(10)，只跑这一个方向。
+function triangleLoop({ controls } = {}) {
+  return {
+    nodes: [{ id: 0, x: 100, y: 100 }, { id: 1, x: 700, y: 100 }, { id: 2, x: 400, y: 500 }],
+    roads: [
+      { id: 0, from: 0, to: 1, roadClass: 'local', speed: 25 / 3.6, lanes: 1, walkable: true },
+      { id: 1, from: 1, to: 2, roadClass: 'local', speed: 25 / 3.6, lanes: 1, walkable: true },
+      { id: 2, from: 2, to: 0, roadClass: 'local', speed: 25 / 3.6, lanes: 1, walkable: true }
+    ],
+    stations: [{ id: 10, nodeId: 0, name: 'A 站' }, { id: 11, nodeId: 1, name: 'B 站' }, { id: 12, nodeId: 2, name: 'C 站' }],
+    lines: [{ id: 0, stationIds: [10, 11, 12, 10], trainCount: 3, name: '环线', color: '#38bdf8', controls }],
+    // 从 B 上班、回 A：沿运行方向要绕经 C 和闭合段，反方向没有链路可走。
+    homeColumns: [[1]], workColumns: [[0]]
+  };
+}
+
+function simulateLoop(options) {
+  const sim = createSimulation({
+    network: buildEditedNetwork(triangleLoop(options)),
+    random: mulberry32(3),
+    population: 1
+  });
+  sim.reset();
+  return sim;
+}
+
+const samePoint = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 1e-6;
+
+test('闭合环路按单向循环，列车始终 dir=1 并在闭合段后绕回始发站', () => {
+  const sim = simulateLoop();
+  const line = sim.net.metro.lineById.get(0);
+  assert.equal(line.loop, true);
+  assert.equal(line.uniqueStops, 3);
+  assert.equal(line.stationPositions.length, 4);
+  assert.equal(line.segments.length, 3);
+  assert.deepEqual([line.segments.at(-1).from, line.segments.at(-1).to], [12, 10]);
+  assert.deepEqual(line.stopIndices.get(10), [0, 3]);
+  assert.ok(line.stationPositions.every((pos, i) => i === 0 || pos > line.stationPositions[i - 1]));
+  assert.ok(sim.trains.every(train => train.dir === 1));
+
+  let wrapped = false;
+  for (let step = 0; step < 2500 && !wrapped; step++) {
+    sim.step(0.1);
+    for (const train of sim.trains) {
+      assert.equal(train.dir, 1);
+      assert.ok(train.pos >= 0 && train.pos <= line.length + 1e-9, `pos ${train.pos} 越界`);
+      assert.ok(train.nextStation >= 0 && train.nextStation < line.stationIds.length);
+      if (train.nextStation === 0 && train.state === 'dwelling') wrapped = true;
+    }
+  }
+  assert.ok(wrapped, '列车应在跑完闭合段后把 nextStation 绕回 0');
+});
+
+test('环线乘客沿单向更远的环形路径上车，并在目的站下车', () => {
+  const sim = simulateLoop();
+  const line = sim.net.metro.lineById.get(0);
+  const longWay = line.stationPositions[3] - line.stationPositions[1];
+  const shortWay = line.stationPositions[1] - line.stationPositions[0];
+
+  // 规划器只给单向链路：B→A 必须绕经 C 与闭合段，A→B 才是短边。
+  const back = sim.metroPlanner.plan(1, 0, { requireRide: true });
+  assert.deepEqual(back.rides.map(({ lineId, from, to }) => [lineId, from, to]), [[0, 11, 10]]);
+  assert.ok(Math.abs(back.rides[0].distance - longWay) < 1e-6);
+  const forth = sim.metroPlanner.plan(0, 1, { requireRide: true });
+  assert.deepEqual(forth.rides.map(({ lineId, from, to }) => [lineId, from, to]), [[0, 10, 11]]);
+  assert.ok(Math.abs(forth.rides[0].distance - shortWay) < 1e-6);
+
+  const [rider] = sim.people;
+  assert.equal(rider.home, 1);
+  assert.equal(rider.work, 0);
+  let sawWait = false;
+  let sawOnTrain = false;
+  let checkedPath = false;
+  let morningRide = null;
+  let eveningRide = null;
+  for (let step = 0; step < 9000 && rider.state !== 'done'; step++) {
+    sim.step(0.1);
+    if (rider.state === 'waiting' && rider.leg === 'morning' && !checkedPath) {
+      sawWait = true;
+      // 等车时的导航线也要沿运行方向绕过 C 和闭合段，终点落在 A 站坐标。
+      const [leg] = createPathLayer(sim).build(rider).filter(item => item.kind === 'metro');
+      assert.ok(leg);
+      assert.ok(Math.abs(leg.meters - longWay) < 1e-6);
+      assert.ok(samePoint(leg.pts.at(-1), sim.net.metro.stationById.get(10)));
+      checkedPath = true;
+    }
+    if (rider.state === 'on_train') {
+      sawOnTrain = true;
+      const train = sim.trains.find(t => t.id === rider.trainId);
+      assert.equal(sim.net.metro.lineById.get(train.lineId).loop, true);
+      const ride = rider.metroPlan.rides[rider.metroRideIndex];
+      if (rider.leg === 'morning') morningRide ??= { from: ride.from, to: ride.to };
+      else eveningRide ??= { from: ride.from, to: ride.to };
+    }
+  }
+  assert.ok(sawWait && sawOnTrain, '乘客应在 B 站等车并登上环线列车');
+  assert.ok(rider.morningArrived !== null, '乘客应在 A 站下车并走完早高峰');
+  assert.equal(rider.mode, 'metro');
+  // 早高峰 B→A 绕行整圈；晚高峰从绕回索引 0 的 A 站上车，一站到 B。
+  assert.deepEqual(morningRide, { from: 11, to: 10 });
+  assert.deepEqual(eveningRide, { from: 10, to: 11 });
+  assert.ok(rider.eveningArrived !== null, '晚高峰应在 B 站下车');
+  assert.equal(rider.state, 'done');
+});
+
+test('环线导航折线跨越闭合段仍逐站前进，且与站坐标重合', () => {
+  const sim = simulateLoop({ controls: { '10:12': { x: 250, y: 380 } } });
+  const line = sim.net.metro.lineById.get(0);
+  const stationA = sim.net.metro.stationById.get(10);
+  const stationB = sim.net.metro.stationById.get(11);
+  const stationC = sim.net.metro.stationById.get(12);
+  const layer = createPathLayer(sim);
+
+  const waiting = { state: 'waiting', metroRideIndex: 0, metroPlan: { rides: [{ lineId: 0, from: 11, to: 10 }] } };
+  const [leg] = layer.build(waiting);
+  assert.ok(Math.abs(leg.meters - (line.stationPositions[3] - line.stationPositions[1])) < 1e-6);
+  assert.ok(leg.pts.length > 3, '弯曲的闭合段应逐点采样');
+  assert.ok(samePoint(leg.pts[0], stationB), '折线从 B 站坐标出发');
+  const bAt = leg.pts.findIndex(p => samePoint(p, stationB));
+  const cAt = leg.pts.findIndex(p => samePoint(p, stationC));
+  assert.equal(bAt, 0, '离开 B 后不应再折返');
+  assert.ok(cAt > 0 && cAt < leg.pts.length - 1, '折线应先经过 C');
+  assert.ok(samePoint(leg.pts.at(-1), stationA), '折线终点落在 A 站坐标');
+
+  // 已在闭合段上行驶的列车：只剩到 A 的距离，不能回到 B 重新画。
+  const train = sim.trains[0];
+  train.pos = line.length - 100;
+  const riding = { state: 'on_train', trainId: train.id, metroRideIndex: 0, metroPlan: { rides: [{ lineId: 0, from: 11, to: 10 }] } };
+  const [rest] = layer.build(riding);
+  assert.ok(Math.abs(rest.meters - 100) < 1e-6);
+  assert.ok(!samePoint(rest.pts[0], stationB));
+  assert.ok(samePoint(rest.pts.at(-1), stationA));
+});
+
+test('环线快照读档后可精确恢复并继续运行', () => {
+  const sim = simulateLoop();
+  for (let i = 0; i < 400; i++) sim.step(0.1);
+  const snapshot = JSON.parse(JSON.stringify(sim.createSnapshot()));
+  const line = sim.net.metro.lineById.get(0);
+  assert.ok(snapshot.trains.every(t => t.dir === 1 && t.pos >= 0 && t.pos <= line.length + 1e-9));
+
+  const restored = createSimulation({ network: sim.net, random: mulberry32(3), snapshot });
+  assert.deepEqual(restored.createSnapshot(), snapshot);
+  for (let i = 0; i < 200; i++) {
+    sim.step(0.1);
+    restored.step(0.1);
+  }
+  assert.deepEqual(restored.createSnapshot(), sim.createSnapshot());
+});

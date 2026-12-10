@@ -51,7 +51,20 @@ function fail(message, target = {}) {
 const samePoint = (a, b) => !!a && !!b && a.x === b.x && a.y === b.y;
 const controlPoints = control => (Array.isArray(control) ? control : control ? [control] : []);
 
-function validateControl(a, b, control, minRadius, target) {
+// 端点等价：同一个已有路口，或落在同一坐标的世界点；用来识别“首尾闭合”的环路。
+function sameEndpoint(a, b) {
+  if (a.node && b.node) return a.node.id === b.node.id;
+  if (a.node) return samePoint(a.node, b.point);
+  if (b.node) return samePoint(a.point, b.node);
+  return samePoint(a.point, b.point);
+}
+
+// 编辑期只拒绝几何退化：自交、尖点和离谱的远程手柄。
+// 弯道有多急不在这里拦，运行期按曲率限速（见 network.js 的 curveVCap）。
+const MIN_CURVE_RADIUS_PX = 2.5;
+const MAX_HANDLE_SPAN_RATIO = 40;
+
+function validateControl(a, b, control, target) {
   if (control == null) return;
   // 支持旧二次点与新的三次控制点数组；数组必须是两个有限坐标点。
   if (Array.isArray(control) ? control.length !== 2 : typeof control !== 'object') {
@@ -66,8 +79,9 @@ function validateControl(a, b, control, minRadius, target) {
   const span = Math.max(...points.flatMap(p => [
     Math.hypot(p.x - a.x, p.y - a.y), Math.hypot(p.x - b.x, p.y - b.y)
   ]));
-  if (!chord || !Number.isFinite(span) || span > 8 * chord
-    || minimumCurveRadius(a, b, control) < minRadius || cubicSelfIntersects(a, b, control)) {
+  const maxSpan = Math.max(MAX_HANDLE_SPAN_RATIO * chord, 4000);
+  if (!chord || !Number.isFinite(span) || span > maxSpan
+    || minimumCurveRadius(a, b, control) < MIN_CURVE_RADIUS_PX || cubicSelfIntersects(a, b, control)) {
     fail('曲线弯得太急或控制点太远，请减小弯曲幅度。', target);
   }
 }
@@ -188,29 +202,76 @@ export function createNetworkEditor(definition) {
     }
   }
 
-  // 端点既可以是已有节点 id，也可以是世界坐标；世界点在追加道路时原子地物化成节点，
-  // 之后再被同一条路径复用，不会创建重复路口。
+  // 端点既可以是已有节点 id、世界坐标，也可以落在某条道路上：
+  // { roadId, x, y } 表示在该道路的投影点插入新路口（原子分段），之后复用这个节点。
   function endpointOf(doc, value) {
     if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
       if (!Number.isFinite(value.x) || !Number.isFinite(value.y)) fail('请输入有效的路口坐标。');
+      if (value.roadId != null) {
+        return { road: value.roadId, point: { x: value.x, y: value.y }, node: null };
+      }
       return { point: { x: value.x, y: value.y }, node: null };
     }
     return { node: getNode(doc, value), point: null };
   }
 
+  // 按投影点把道路分成两段并返回新路口；编号推进走 cursors，便于整笔绘制一次提交。
+  function splitRoadAt(doc, roadId, x, y, cursors) {
+    const road = getRoad(doc, roadId);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) fail('请输入有效的路口坐标。');
+    const a = getNode(doc, road.from);
+    const b = getNode(doc, road.to);
+    if (atSamePoint(a, b)) fail('道路端点重合，无法分段。', { roadId });
+    const t = closestCurveParameter(createCurve(a, b, road.control), { x, y });
+    if (t <= GEOMETRY_EPSILON || 1 - t <= GEOMETRY_EPSILON) {
+      fail('请在道路中间添加路口。', { roadId });
+    }
+    const { x: px, y: py } = bezierPoint(a, b, road.control, t);
+    checkPosition(doc, px, py);
+
+    const id = cursors.node++;
+    const tailId = cursors.road++;
+    const oldTo = road.to;
+    doc.nodes.push({
+      id, x: px, y: py, gx: null, gy: null,
+      // 高架与匝道的中点也属于高架层，地面道路的中点仍是地面路口。
+      express: !isGroundRoadClass(road.roadClass), signalized: false
+    });
+    // 原道路保留编号、属性和 from→to 方向，缩短到新路口；新增后半段继续到原终点。
+    const tail = { ...road, id: tailId, from: id, to: oldTo };
+    if (road.control != null) {
+      // De Casteljau 拆分保证两段曲线拼起来与原曲线完全重合。
+      const [headControl, tailControl] = splitCurveControl(a, b, road.control, t);
+      tail.control = storeControl(tailControl);
+      road.control = storeControl(headControl);
+    }
+    doc.roads.push(tail);
+    road.to = id;
+    return id;
+  }
+
   function appendRoad(doc, a, b, roadClass, cursors) {
     if (a.node && b.node && a.node.id === b.node.id) fail('请选择两个不同的路口。', { nodeId: a.node.id });
-    if (!a.node && !b.node && atSamePoint(a.point, b.point)) fail('两个路口不能重合。');
+    if (!a.node && !b.node && a.road == null && b.road == null && atSamePoint(a.point, b.point)) {
+      fail('两个路口不能重合。');
+    }
     if (a.node && b.node && doc.roads.some(r => samePair(r, a.node.id, b.node.id))) {
       fail('这两个路口之间已有道路。');
     }
     for (const end of [a, b]) {
-      if (!end.node) checkPosition(doc, end.point.x, end.point.y);
+      // 落在道路上的端点由 splitRoadAt 自己检查投影点，原始坐标不必再查重。
+      if (!end.node && end.road == null) checkPosition(doc, end.point.x, end.point.y);
     }
 
     // 未指定等级时保留原有推断：两端高架为快速路，一端高架为匝道，否则地面支路。
     // 只有一个已有端点时，新端点按同样的规律补出另一侧；两端都是新点时建地面节点。
-    const layers = [a, b].filter(end => end.node).map(end => Boolean(end.node.express));
+    // 落在道路上的端点已知所在层（随被分段道路），也参与等级推断。
+    const knownLayer = end => {
+      if (end.node) return Boolean(end.node.express);
+      if (end.road != null) return !isGroundRoadClass(getRoad(doc, end.road).roadClass);
+      return null;
+    };
+    const layers = [a, b].map(knownLayer).filter(layer => layer !== null);
     const selected = roadClass ?? (layers.length === 2
       ? (layers[0] && layers[1] ? 'expressway' : layers[0] || layers[1] ? 'ramp' : 'local')
       : (layers.some(Boolean) ? 'ramp' : 'local'));
@@ -227,12 +288,19 @@ export function createNetworkEditor(definition) {
       if (selected === 'expressway') return true;
       if (isGroundRoadClass(selected)) return false;
       if (end.node) return Boolean(end.node.express);
+      if (end.road != null) return !isGroundRoadClass(getRoad(doc, end.road).roadClass);
       // 匝道：已有端点决定另一侧；两端都为空时从地面接到高架。
       return layers.length === 1 ? !layers[0] : index === 1;
     };
 
     const materialize = (end, index) => {
       if (end.node) return end.node.id;
+      // 目标点落在道路上：先原子分段插入路口，再把它当作端点使用。
+      if (end.road != null) {
+        const id = splitRoadAt(doc, end.road, end.point.x, end.point.y, cursors);
+        end.node = getNode(doc, id);
+        return id;
+      }
       const id = cursors.node++;
       const node = {
         id, x: end.point.x, y: end.point.y, gx: null, gy: null,
@@ -255,8 +323,7 @@ export function createNetworkEditor(definition) {
   function applyControlToRoad(doc, id, control) {
     if (control == null) return;
     const road = getRoad(doc, id);
-    validateControl(getNode(doc, road.from), getNode(doc, road.to), control,
-      ROAD_SPEC[road.roadClass].width, { roadId: id });
+    validateControl(getNode(doc, road.from), getNode(doc, road.to), control, { roadId: id });
     road.control = storeControl(control);
   }
 
@@ -281,14 +348,18 @@ export function createNetworkEditor(definition) {
       const control = from < to ? raw : reverseControl(raw);
       const lo = Math.min(from, to);
       const hi = Math.max(from, to);
-      validateControl(stationPointOf(doc, lo), stationPointOf(doc, hi), control, 12, { lineId: line.id });
+      validateControl(stationPointOf(doc, lo), stationPointOf(doc, hi), control, { lineId: line.id });
       (line.controls ??= {})[trackKey(from, to)] = storeControl(control);
     }
   }
 
   function appendMetroPath(doc, nodeIds, lineId, controls, anchor, cursors) {
     if (!Array.isArray(nodeIds) || nodeIds.length < 2) fail('地铁线路至少需要两个车站。');
-    const duplicate = nodeIds.find((id, i) => nodeIds.indexOf(id) !== i);
+    // 首尾同站表示闭合环路：至少三站，其余站不得重复；延长既有线路时不允许成环。
+    const closes = nodeIds.length > 2 && nodeIds[0] === nodeIds.at(-1);
+    if (closes && nodeIds.length < 4) fail('环路至少需要三个不同的车站。');
+    const body = closes ? nodeIds.slice(0, -1) : nodeIds;
+    const duplicate = body.find((id, i) => body.indexOf(id) !== i);
     if (duplicate !== undefined) fail('请选择不同的路口。', { nodeId: duplicate });
     if (controls != null && (!Array.isArray(controls) || controls.length !== nodeIds.length - 1)) {
       fail('曲线控制点数量与轨道分段不一致。');
@@ -317,6 +388,10 @@ export function createNetworkEditor(definition) {
       applyTrackControls(doc, line, nodeIds, stationIds, controls);
       return line.id;
     }
+    if (line.stationIds[0] === line.stationIds.at(-1)) {
+      fail('环路不能再延长，请新建一条线路。', { lineId });
+    }
+    if (closes) fail('延长线路时不能闭合环路。', { lineId });
 
     const start = line.stationIds[0];
     const end = line.stationIds.at(-1);
@@ -396,15 +471,29 @@ export function createNetworkEditor(definition) {
     }),
     // 一次性画出折线道路；points 可混用节点 id 与世界坐标，controls 按路径方向
     // 给每段一个三次控制点数组或 null。整条路径成功后才写入一次历史。
+    // 末点与首点重合时视为闭合成环路：复用同一个端点，不会新建重复路口。
     addRoadPath: (points, roadClass, controls) => commit(doc => {
       if (!Array.isArray(points) || points.length < 2) fail('道路至少需要两个端点。');
       if (controls != null && (!Array.isArray(controls) || controls.length !== points.length - 1)) {
         fail('曲线控制点数量与道路分段不一致。');
       }
-      const endpoints = points.map(value => endpointOf(doc, value));
-      const nodeIds = endpoints.filter(end => end.node).map(end => end.node.id);
-      if (new Set(nodeIds).size !== nodeIds.length) {
-        fail('请选择不同的路口。', { nodeId: nodeIds.find((id, i) => nodeIds.indexOf(id) !== i) });
+      // 路径绘制时把与既有路口重合的坐标直接吸到该路口，便于首尾闭合与连线。
+      const snapExisting = value => {
+        if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+        const hit = doc.nodes.find(n => n.x === value.x && n.y === value.y);
+        return hit ? hit.id : value;
+      };
+      const endpoints = points.map(value => endpointOf(doc, snapExisting(value)));
+      const closes = endpoints.length > 2 && sameEndpoint(endpoints[0], endpoints.at(-1));
+      if (closes) {
+        // 让闭合段直接复用首端对象：坐标点在 materialize 后就是同一个节点。
+        endpoints[endpoints.length - 1] = endpoints[0];
+      }
+      // 除闭合点外不允许重复路口；相邻重复由 appendRoad 单独报错。
+      const bodyIds = (closes ? endpoints.slice(0, -1) : endpoints)
+        .filter(end => end.node).map(end => end.node.id);
+      if (new Set(bodyIds).size !== bodyIds.length) {
+        fail('请选择不同的路口。', { nodeId: bodyIds.find((id, i) => bodyIds.indexOf(id) !== i) });
       }
       const cursors = { node: nextNodeId, road: nextRoadId };
       const ids = [];
@@ -430,8 +519,7 @@ export function createNetworkEditor(definition) {
       }
       if (typeof walkable !== 'boolean') fail('道路步行属性无效。', { roadId: id });
       const control = patch.control === undefined ? r.control : patch.control;
-      if (control != null) validateControl(getNode(doc, r.from), getNode(doc, r.to), control,
-        ROAD_SPEC[roadClass].width, { roadId: id });
+      if (control != null) validateControl(getNode(doc, r.from), getNode(doc, r.to), control, { roadId: id });
       if (r.roadClass === roadClass && r.speed === speed && r.walkable === walkable
         && sameControl(control, r.control)) return false;
       Object.assign(r, { roadClass, speed, walkable, lanes: ROAD_SPEC[roadClass].lanes });
@@ -443,38 +531,10 @@ export function createNetworkEditor(definition) {
       doc.roads = doc.roads.filter(r => r.id !== id);
     }),
     splitRoad: (roadId, x, y) => commit(doc => {
-      const road = getRoad(doc, roadId);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) fail('请输入有效的路口坐标。');
-      const a = getNode(doc, road.from);
-      const b = getNode(doc, road.to);
-      if (atSamePoint(a, b)) fail('道路端点重合，无法分段。', { roadId });
-      const t = closestCurveParameter(createCurve(a, b, road.control), { x, y });
-      if (t <= GEOMETRY_EPSILON || 1 - t <= GEOMETRY_EPSILON) {
-        fail('请在道路中间添加路口。', { roadId });
-      }
-      const { x: px, y: py } = bezierPoint(a, b, road.control, t);
-      checkPosition(doc, px, py);
-
-      const id = nextNodeId;
-      const tailId = nextRoadId;
-      const oldTo = road.to;
-      doc.nodes.push({
-        id, x: px, y: py, gx: null, gy: null,
-        // 高架与匝道的中点也属于高架层，地面道路的中点仍是地面路口。
-        express: !isGroundRoadClass(road.roadClass), signalized: false
-      });
-      // 原道路保留编号、属性和 from→to 方向，缩短到新路口；新增后半段继续到原终点。
-      const tail = { ...road, id: tailId, from: id, to: oldTo };
-      if (road.control != null) {
-        // De Casteljau 拆分保证两段曲线拼起来与原曲线完全重合。
-        const [headControl, tailControl] = splitCurveControl(a, b, road.control, t);
-        tail.control = storeControl(tailControl);
-        road.control = storeControl(headControl);
-      }
-      doc.roads.push(tail);
-      road.to = id;
-      nextNodeId = id + 1;
-      nextRoadId = tailId + 1;
+      const cursors = { node: nextNodeId, road: nextRoadId };
+      const id = splitRoadAt(doc, roadId, x, y, cursors);
+      nextNodeId = cursors.node;
+      nextRoadId = cursors.road;
       return id;
     }),
     addStation: (nodeId) => commit(doc => {
@@ -523,7 +583,7 @@ export function createNetworkEditor(definition) {
         delete line.controls[key];
         retainLineControls(line);
       } else {
-        validateControl(stationPointOf(doc, lo), stationPointOf(doc, hi), control, 12, { lineId });
+        validateControl(stationPointOf(doc, lo), stationPointOf(doc, hi), control, { lineId });
         if (line.controls?.[key] && sameControl(line.controls[key], control)) return false;
         (line.controls ??= {})[key] = storeControl(control);
       }
@@ -537,8 +597,7 @@ export function createNetworkEditor(definition) {
         if (change.kind === 'road') {
           const road = getRoad(doc, change.id);
           const control = change.control ?? null;
-          if (control != null) validateControl(getNode(doc, road.from), getNode(doc, road.to), control,
-            ROAD_SPEC[road.roadClass].width, { roadId: road.id });
+          if (control != null) validateControl(getNode(doc, road.from), getNode(doc, road.to), control, { roadId: road.id });
           if (sameControl(control, road.control)) continue;
           if (control == null) delete road.control;
           else road.control = storeControl(control);
@@ -555,7 +614,7 @@ export function createNetworkEditor(definition) {
           } else {
             const lo = Math.min(change.from, change.to);
             const hi = Math.max(change.from, change.to);
-            validateControl(stationPointOf(doc, lo), stationPointOf(doc, hi), control, 12, { lineId: line.id });
+            validateControl(stationPointOf(doc, lo), stationPointOf(doc, hi), control, { lineId: line.id });
             if (line.controls?.[key] && sameControl(line.controls[key], control)) continue;
             (line.controls ??= {})[key] = storeControl(control);
           }
@@ -695,7 +754,12 @@ function validateLine(line, stationIds, requireStops) {
   if (!Array.isArray(line.stationIds) || (requireStops && line.stationIds.length < 2)) {
     fail('每条地铁线路至少需要两个不同的车站。', target);
   }
-  if (new Set(line.stationIds).size !== line.stationIds.length || line.stationIds.some(id => !stationIds.has(id))) {
+  const ids = line.stationIds;
+  // 首尾同站即闭合环路；其余车站仍须唯一。
+  const loop = ids.length > 2 && ids[0] === ids.at(-1);
+  if (loop && ids.length < 4) fail('环路至少需要三个不同的车站。', target);
+  const unique = loop ? ids.slice(0, -1) : ids;
+  if (new Set(unique).size !== unique.length || ids.some(id => !stationIds.has(id))) {
     fail('地铁线路的停靠站不存在或重复。', target);
   }
 }
@@ -753,8 +817,7 @@ export function buildEditedNetwork(definition) {
     pairs.add(key);
     if (!Object.hasOwn(ROAD_SPEC, r.roadClass) || !validSpeed(r.speed, r.roadClass)) fail('道路等级或限速无效。', target);
     if (typeof r.walkable !== 'boolean') fail('道路步行属性无效。', target);
-    if (r.control !== undefined) validateControl(nodes.get(r.from), nodes.get(r.to), r.control,
-      ROAD_SPEC[r.roadClass].width, target);
+    if (r.control !== undefined) validateControl(nodes.get(r.from), nodes.get(r.to), r.control, target);
     if (isGround(r) && (nodes.get(r.from).express || nodes.get(r.to).express)) fail('地面道路不能连接高架路口。', target);
   }
 
@@ -793,7 +856,7 @@ export function buildEditedNetwork(definition) {
       for (const [key, control] of Object.entries(line.controls)) {
         if (!keys.has(key)) fail('轨道曲线需要关联线路上的相邻车站。', target);
         const [a, b] = key.split(':').map(id => stationLocations.get(Number(id)));
-        validateControl(a, b, control, 12, target);
+        validateControl(a, b, control, target);
       }
     }
     lineIds.add(line.id);

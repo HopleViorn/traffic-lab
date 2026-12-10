@@ -16,7 +16,7 @@ function heuristic(nodeA, dest) {
 
 function averageSpeed(edge) {
   const cars = carsOnEdge(edge.id);
-  if (!cars.length) return edge.speed;
+  if (!cars.length) return edge.curveVCap ?? edge.speed;
   let sum = 0;
   for (const c of cars) sum += c.v;
   return sum / cars.length;
@@ -31,11 +31,12 @@ function turnPenalty(a, b) {
 }
 
 function edgeCost(edge, mode, incoming) {
-  const free = edge.length / edge.speed;
+  // 自由流按道路限速估时；弯道更慢，避免高估弯道路段的可达时间。
+  const free = edge.length / (edge.curveVCap ?? edge.speed);
   let cost = free;
   if (mode === 'congestion') {
     const avg = averageSpeed(edge);
-    const cong = Math.max(0, 1 - avg / edge.speed);
+    const cong = Math.max(0, 1 - avg / (edge.curveVCap ?? edge.speed));
     cost = free * (1 + 2.5 * cong * cong) + 0.02 + random() * 0.02;
   }
   if (incoming) {

@@ -4,11 +4,20 @@ import {
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
 import { createWalkNetwork } from './walk.js';
-import { createCurve, curvePointAt, reverseControl, reverseCurve } from './geometry.js';
+import { createCurve, curvePointAt, minimumCurveRadius, reverseControl, reverseCurve } from './geometry.js';
 import { clamp, lerp } from './utils.js';
 
 const gridKey = (gx, gy) => `${gx},${gy}`;
 const JUNCTION_MARGIN_PX = 0.25;
+
+// 弯道路段的舒适过弯速度 v = sqrt(2·R)，低于限速时才限速；直线路段没有该字段。
+function curveSpeedCap(a, b, control, speed) {
+  if (!control) return undefined;
+  const radiusPx = minimumCurveRadius(a, b, control);
+  if (!Number.isFinite(radiusPx) || radiusPx >= 500) return undefined;
+  const cap = clamp(Math.sqrt(2 * radiusPx * M_PER_PX), 4.2, speed);
+  return cap < speed - 1e-9 ? cap : undefined;
+}
 
 const finitePoint = p => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null);
 const roadControl = road => {
@@ -192,12 +201,15 @@ function addRoad(a, b, road) {
   const spec = ROAD_SPEC[roadClass];
   const lanes = clamp(Math.round(road.lanes ?? spec.lanes) || 1, 1, spec.lanes);
   const reverse = reverseCurve(curve);
+  // 急弯按曲率限速：画得再急也能应用，车辆会自然减速通过。
+  const curveVCap = curveSpeedCap({ x: a.x, y: a.y }, { x: b.x, y: b.y }, control, speed);
 
   const baseProps = {
     roadId,
     length: lenPx * M_PER_PX,   // finalizeGeometry 会用箱体边界重算
     lenPx,
     speed, roadClass, name, lanes, walkable,
+    curveVCap,
     halfWidth: spec.width / 2,
     laneOff: spec.laneOff,
     spec,

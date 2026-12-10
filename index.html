@@ -283,15 +283,22 @@
           <button class="seg-btn" type="button" data-layer="metro" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>地铁图层</span></button>
         </div>
         <div id="roadDrawing" class="editor-form editor-section" hidden>
-          <label class="editor-full">绘制道路等级
-            <select id="drawRoadClass" aria-describedby="drawRoadSpeed">
-              <option value="local">支路</option>
-              <option value="collector">次干路</option>
-              <option value="arterial">主干路</option>
-              <option value="expressway">快速路</option>
-              <option value="ramp">匝道</option>
-            </select>
-          </label>
+          <div class="segmented editor-full" id="buildMode" role="group" aria-label="建造模式">
+            <button class="seg-btn" type="button" data-build="chain" aria-pressed="true"><span>连续建造</span></button>
+            <button class="seg-btn" type="button" data-build="single" aria-pressed="false"><span>单段建造</span></button>
+          </div>
+          <div class="segmented editor-full" id="lineStyle" role="group" aria-label="线型" hidden>
+            <button class="seg-btn" type="button" data-style="curve" aria-pressed="true"><span>曲线</span></button>
+            <button class="seg-btn" type="button" data-style="straight" aria-pressed="false"><span>直线</span></button>
+          </div>
+          <div class="segmented editor-full editor-classes" id="drawRoadClass" role="group"
+            aria-label="绘制道路等级" aria-describedby="drawRoadSpeed">
+            <button class="seg-btn" type="button" data-class="local" aria-pressed="true"><span>支路</span></button>
+            <button class="seg-btn" type="button" data-class="collector" aria-pressed="false"><span>次干路</span></button>
+            <button class="seg-btn" type="button" data-class="arterial" aria-pressed="false"><span>主干路</span></button>
+            <button class="seg-btn" type="button" data-class="expressway" aria-pressed="false"><span>快速路</span></button>
+            <button class="seg-btn" type="button" data-class="ramp" aria-pressed="false"><span>匝道</span></button>
+          </div>
           <output id="drawRoadSpeed" class="editor-note editor-full" for="drawRoadClass"></output>
         </div>
         <p id="editorHint" class="editor-note" aria-live="polite"></p>
@@ -314,15 +321,13 @@
           </div>
         </form>
         <form id="roadProperties" class="editor-form" hidden>
-          <label>道路等级
-            <select id="roadClass">
-              <option value="local">支路</option>
-              <option value="collector">次干路</option>
-              <option value="arterial">主干路</option>
-              <option value="expressway">快速路</option>
-              <option value="ramp">匝道</option>
-            </select>
-          </label>
+          <div class="segmented editor-full editor-classes" id="roadClass" role="group" aria-label="道路等级">
+            <button class="seg-btn" type="button" data-class="local" aria-pressed="true"><span>支路</span></button>
+            <button class="seg-btn" type="button" data-class="collector" aria-pressed="false"><span>次干路</span></button>
+            <button class="seg-btn" type="button" data-class="arterial" aria-pressed="false"><span>主干路</span></button>
+            <button class="seg-btn" type="button" data-class="expressway" aria-pressed="false"><span>快速路</span></button>
+            <button class="seg-btn" type="button" data-class="ramp" aria-pressed="false"><span>匝道</span></button>
+          </div>
           <label>限速 (km/h)
             <input id="roadSpeed" type="number" inputmode="decimal" min="10" step="any" required />
           </label>

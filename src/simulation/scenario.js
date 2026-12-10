@@ -165,7 +165,8 @@ export function createTrains(net) {
   for (const line of net.metro.lines) {
     for (let i = 0; i < line.trainCount; i++) {
       const pos = line.length * i / line.trainCount;
-      const dir = i < Math.ceil(line.trainCount / 2) ? 1 : -1;
+      // 环线只有单向循环；均布位置仍按整圈长度取点。
+      const dir = line.loop ? 1 : (i < Math.ceil(line.trainCount / 2) ? 1 : -1);
       trains.push({
         id: trains.length + 1,
         lineId: line.id,

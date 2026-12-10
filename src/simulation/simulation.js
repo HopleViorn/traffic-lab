@@ -491,8 +491,9 @@ function considerLaneChange(edge, car, required) {
     || remaining < Math.max(30, car.v * LANE_CHANGE_SECONDS + car.length))) return;
 
   const origin = laneNeighbours(edge, car.lane, car);
-  const egoAcc = lead => idmAcceleration(car.v, edge.speed, lead.rear - car.s, lead.v);
-  const followerAcc = (follower, rear, v) => idmAcceleration(follower.car.v, edge.speed, rear - follower.s, v);
+  const laneSpeed = edge.curveVCap ?? edge.speed;
+  const egoAcc = lead => idmAcceleration(car.v, laneSpeed, lead.rear - car.s, lead.v);
+  const followerAcc = (follower, rear, v) => idmAcceleration(follower.car.v, laneSpeed, rear - follower.s, v);
   const rear = car.s - car.length;
   let bestLane = null;
   let bestGain = MOBIL_MIN_GAIN;
@@ -600,7 +601,8 @@ function updateCar(car, dt) {
 
   const { lead } = laneNeighbours(edge, car.lane, car);
   let sLimit = lead.rear - MIN_GAP;
-  let v0 = edge.speed;
+  // 弯道路段按曲率限速；直线路段没有 curveVCap，仍用道路限速。
+  let v0 = edge.curveVCap ?? edge.speed;
   if (car.nextConn) {
     const cap = Math.sqrt(car.nextConn.vCap ** 2 + 2 * 2.4 * Math.max(0, toStop));
     v0 = Math.min(v0, cap);
@@ -630,7 +632,7 @@ function updateCar(car, dt) {
     }
   }
 
-  car.v = clamp(car.v + clamp(acc, -7, IDM_A) * dt, 0, Math.min(edge.speed, MAX_SPEED));
+  car.v = clamp(car.v + clamp(acc, -7, IDM_A) * dt, 0, Math.min(edge.curveVCap ?? edge.speed, MAX_SPEED));
   const traverse = Math.min(car.v * dt, Math.max(0, sLimit - car.s));
   car.s += traverse;
   if (traverse < car.v * dt) car.v = traverse / dt;
@@ -793,6 +795,8 @@ function arriveCar(car, reason = 'arrived') {
 }
 
 function departureDirection(train, line) {
+  // 环线只有单向循环，不会在端点折返。
+  if (line.loop) return 1;
   if (train.nextStation === 0) return 1;
   if (train.nextStation === line.stationIds.length - 1) return -1;
   return train.dir;
@@ -806,6 +810,11 @@ function updateTrains(dt) {
       t.dwell -= dt;
       if (t.dwell <= 0) {
         t.dir = departureDirection(t, line);
+        // 环线兼容停在重复末位（索引 uniqueStops）的旧状态：驶离时归位到 0，避免 nextStation 越界。
+        if (line.loop && t.nextStation >= line.uniqueStops) {
+          t.nextStation = 0;
+          t.pos = 0;
+        }
         t.nextStation += t.dir;
         t.state = 'moving';
       }
@@ -816,6 +825,12 @@ function updateTrains(dt) {
     t.pos += t.dir * METRO_SPEED * dt;
     if ((t.dir > 0 && t.pos >= target) || (t.dir < 0 && t.pos <= target)) {
       t.pos = target;
+      // 环线末位是首站的重复副本：到站即归位到索引 0（两处坐标同址），
+      // 既复用现有到达判定，又避免同一站在一圈里停两次、pos 越过 length。
+      if (line.loop && t.nextStation === line.uniqueStops) {
+        t.nextStation = 0;
+        t.pos = 0;
+      }
       t.state = 'dwelling';
       t.dwell = METRO_DWELL;
       alightTrain(t, line.stationIds[t.nextStation]);
@@ -844,6 +859,18 @@ function alightTrain(train, stationId) {
   train.load = remain;
 }
 
+// 环线单方向可达：目的地任一出现序号在运行方向前方的环内距离 > 0。
+function loopAhead(line, stop, to) {
+  const u = line.uniqueStops;
+  const from = ((stop % u) + u) % u;
+  const indices = line.stopIndices?.get(to);
+  if (!indices) return false;
+  return indices.some(index => {
+    const target = ((index % u) + u) % u;
+    return (target - from + u) % u > 0;
+  });
+}
+
 function boardTrain(train, line) {
   const stop = train.nextStation;
   const station = metro.stationById.get(line.stationIds[stop]);
@@ -853,7 +880,11 @@ function boardTrain(train, line) {
   while (i < queue.length && train.load.length < METRO_CAPACITY) {
     const p = queue[i];
     const ride = p.metroPlan.rides[p.metroRideIndex];
-    if (ride.lineId === line.id && (line.stopIndex.get(ride.to) - stop) * dir > 0 && p.metroReadyAt <= simTime) {
+    // 环线按环形前方距离判断；非环线沿用有序站号的单向判断。
+    const ahead = ride.lineId !== line.id ? false : line.loop
+      ? loopAhead(line, stop, ride.to)
+      : (line.stopIndex.get(ride.to) - stop) * dir > 0;
+    if (ahead && p.metroReadyAt <= simTime) {
       queue.splice(i, 1);
       p.state = 'on_train';
       p.trainId = train.id;

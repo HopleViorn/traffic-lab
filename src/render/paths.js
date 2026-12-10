@@ -179,9 +179,46 @@ export function createPathLayer(sim) {
     else if (Math.hypot(anchor.x - endpoint.x, anchor.y - endpoint.y) >= 0.01) pts.unshift(anchor);
   }
 
+  // 环线单方向循环：从第一个出现的 from 站出发，沿环形前方依次经过各站（含闭合段）到 to。
+  function metroLoopLeg(line, ride, train, transferAt, transferSeconds) {
+    const { lineId, from, to } = ride;
+    const u = line.uniqueStops;
+    const positions = line.stationPositions;
+    const fromIndex = ((line.stopIndices?.get(from)?.[0] ?? line.stopIndex.get(from) ?? 0) % u + u) % u;
+    const toIndex = ((line.stopIndex.get(to) ?? 0) % u + u) % u;
+    // to 取 from 之后的首次出现；同站兜底整圈，避免画成零长度。
+    const advance = ((toIndex - fromIndex + u) % u) || u;
+    const endIndex = fromIndex + advance;
+    const startPos = train ? ((train.pos % line.length) + line.length) % line.length : positions[fromIndex];
+    const endPos = positions[endIndex];
+    const pts = [];
+    const pushAt = pos => {
+      const { x, y } = metro.pointAt(lineId, pos);
+      push(pts, { x, y });
+    };
+    if (train) pushAt(startPos);
+    else push(pts, stationPoint(from));
+
+    let previous = startPos;
+    for (let occ = fromIndex + 1; occ <= endIndex; occ++) {
+      const stop = positions[occ];
+      if (stop <= startPos + 1e-9) continue;   // 列车已越过的站不再回头补画
+      const segment = line.segments[occ - 1];
+      const count = segment?.control ? Math.max(1, Math.ceil((stop - previous) / (6 * M_PER_PX))) : 1;
+      for (let j = 1; j < count; j++) pushAt(previous + (stop - previous) * (j / count));
+      push(pts, stationPoint(line.stationIds[occ]));
+      previous = stop;
+    }
+
+    const meters = Math.max(0, endPos - startPos);
+    const seconds = meters / METRO_SPEED + transferSeconds;
+    return { kind: 'metro', lineId, from, to, transferAt, color: line.color, pts, meters, seconds };
+  }
+
   function metroLeg(ride, train, transferAt, transferSeconds) {
     const { lineId, from, to } = ride;
     const line = metro.lineById.get(lineId);
+    if (line.loop) return metroLoopLeg(line, ride, train, transferAt, transferSeconds);
     const fromIndex = line.stopIndex.get(from);
     const toIndex = line.stopIndex.get(to);
     const positions = line.stationPositions;

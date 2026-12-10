@@ -16,7 +16,7 @@ function edgeCurveRange(edge) {
 }
 
 export function trafficLevel(edge, delay) {
-  const ratio = delay / (edge.length / edge.speed);
+  const ratio = delay / (edge.length / (edge.curveVCap ?? edge.speed));
   return ratio >= 0.75 ? 2 : ratio >= 0.25 ? 1 : 0;
 }
 

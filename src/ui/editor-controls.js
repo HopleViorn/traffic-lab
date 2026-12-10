@@ -1,5 +1,5 @@
 import { ROAD_DEFAULT_SPEEDS, ROAD_SPEC } from '../simulation/constants.js';
-import { cubicControls, trackKey } from '../simulation/geometry.js';
+import { bezierPoint, closestCurveParameter, createCurve, cubicControls, trackKey } from '../simulation/geometry.js';
 import { buildEditedNetwork, createNetworkEditor, roadSpeedLimit } from '../simulation/network-editor.js';
 import { draftStationExitsForStations } from '../simulation/walk.js';
 import {
@@ -65,6 +65,9 @@ export function smoothPathControls(points, controls = []) {
     const incoming = unit(at.x - prev.x, at.y - prev.y);
     const outgoing = unit(next.x - at.x, next.y - at.y);
     if (!incoming || !outgoing) continue;
+    // 接近 180° 的回头弯没有可用的角平分方向，强行共线会在锚点制造尖点。
+    // 这种急回头保持各段自己的切线（直线段就是直角转），交给曲率校验兜底。
+    if (incoming.x * outgoing.x + incoming.y * outgoing.y < -0.2) continue;
     const before = out[j - 1];
     const after = out[j];
     const explicit = !samePoint(before[1], mix(prev, at, 2 / 3), 0.5);
@@ -96,8 +99,14 @@ export function withDraftHandle(points, controls, segIndex, handleIndex, point) 
   if (junction >= 0) {
     const at = points[junction];
     const dir = unit(point.x - at.x, point.y - at.y);
-    if (dir) {
-      const neighborSeg = handleIndex === 0 ? segIndex - 1 : segIndex + 1;
+    // 联动把手柄摆到锚点另一侧；若邻段在该锚点的走向与这个方向相反，
+    // 联动手柄会把邻段扭成尖点，这时保持邻段原样。
+    const neighborSeg = handleIndex === 0 ? segIndex - 1 : segIndex + 1;
+    const travel = handleIndex === 0 ? dir : (dir && { x: -dir.x, y: -dir.y });
+    const neighborDir = handleIndex === 0
+      ? unit(at.x - points[neighborSeg].x, at.y - points[neighborSeg].y)
+      : unit(points[neighborSeg + 1].x - at.x, points[neighborSeg + 1].y - at.y);
+    if (dir && travel && neighborDir && travel.x * neighborDir.x + travel.y * neighborDir.y > -0.2) {
       const neighborHandle = handleIndex === 0 ? 1 : 0;
       const chord = dist(points[neighborSeg], points[neighborSeg + 1]);
       const length = clampHandle(dist(out[neighborSeg][neighborHandle], at), chord);
@@ -162,11 +171,16 @@ export function neighborAt(target, context, endIndex) {
   const hi = Math.max(target.from, target.to);
   const stationId = endIndex === 0 ? lo : hi;
   const otherEnd = endIndex === 0 ? hi : lo;
-  const at = line.stationIds.indexOf(stationId);
-  if (at < 0) return null;
+  const ids = line.stationIds;
+  // 闭合环路上首站同时出现在首尾两个下标，逐个下标取前后邻站才不会漏掉闭合段。
+  const adjacent = [];
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i] !== stationId) continue;
+    if (i > 0) adjacent.push(ids[i - 1]);
+    if (i < ids.length - 1) adjacent.push(ids[i + 1]);
+  }
   // 同一线路上与该站相邻、且不是当前区段另一端的区段。
-  const neighbor = [line.stationIds[at - 1], line.stationIds[at + 1]]
-    .find(id => id != null && id !== otherEnd);
+  const neighbor = adjacent.find(id => id != null && id !== otherEnd);
   if (neighbor == null) return null;
   const nlo = Math.min(stationId, neighbor);
   const nhi = Math.max(stationId, neighbor);
@@ -206,8 +220,8 @@ export function linkedCurveChanges(target, control, context, { link = true, inde
 const HINTS = {
   select: '点击路口、道路或轨道查看属性，操作条给出可执行的操作；拖动任意位置平移地图，滚轮或双指缩放。',
   node: '点击空白处添加一个路口（一次性，添加后自动回到选择）；点击道路中间可把它分段。',
-  road: '钢笔式连续绘制：点击落下锚点，可连续多段；草稿两端的手柄可拖动调曲线。点「完成」或按 Enter 整笔提交并回到选择，Esc 暂存草稿。',
-  line: '新建地铁：依次点击既有地面路口或车站落锚点（不会新建路口），至少两站。点「完成」提交为一条新线路；要延长已有线路，先选中它再用操作条上的「从首站 / 从末站延长」。'
+  road: '画道路：点击落锚点，连续建造一笔多段、单段建造每次一段（可选曲线或直线）。落点靠近道路时会吸附并自动插入路口。想直接拖一条路，请从已有路口（或草稿末端）按住拖出；其余位置拖动仍是平移地图，触摸端用双指平移缩放。点「完成」或按 Enter 提交，Esc 暂存草稿。',
+  line: '新建地铁：依次点击既有地面路口或车站落锚点（不会新建路口），至少两站。点「完成」提交为一条新线路；拖动地图平移，触摸端用双指平移缩放。要延长已有线路，先选中它再用操作条上的「从首站 / 从末站延长」。'
 };
 
 const ROAD_LABELS = {
@@ -245,6 +259,8 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const roadDrawing = $('roadDrawing');
   const drawClass = $('drawRoadClass');
   const drawSpeed = $('drawRoadSpeed');
+  const buildModeBar = $('buildMode');
+  const lineStyleBar = $('lineStyle');
   const nodeForm = $('nodeProperties');
   const signalField = $('nodeSignalized');
   const expressField = $('nodeExpress');
@@ -281,10 +297,18 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   // 钢笔草稿：{ kind, anchors:[{point,nodeId,stationId}], controls:[pair|null], roadClass, lineId, color, stashed }
   let draft = null;
   let curveLink = true;
+  // 建造模式只影响道路工具：chain 一笔多段，single 每次一段（配 lineStyle 曲线 / 直线）。
+  let buildMode = 'chain';
+  // 绘制道路等级：按钮组直接展开，不再用下拉菜单。
+  let drawRoadClass = 'local';
+  let lineStyle = 'curve';
   let drag = null;
   let error = null;
   let lineSnapshot = null;
   let exitCache = null;
+  // 鼠标悬停预览：{ sx, sy, shiftKey }，仅用于「下一步会建什么」的半透明预测。
+  let hover = null;
+  let hoverFrame = 0;
 
   function stationExits(d, nodes = d.nodes) {
     if (nodes !== d.nodes) return draftStationExitsForStations(nodes, d.roads, d.stations);
@@ -325,12 +349,78 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     };
   }
 
+  // 鼠标悬停预测：只描述“下一步会新增什么”，不修改草稿。
+  function hoverPreview() {
+    if (!hover || drag || !editor) return null;
+    if (!['node', 'road', 'line'].includes(tool)) return null;
+    const d = editor.draft;
+    const ev = { pointerType: 'mouse', shiftKey: hover.shiftKey };
+    const active = !!draft && !draft.stashed;
+
+    if (tool === 'line' || (active && draft.kind === 'line')) {
+      const target = metroEndpoint(d, hover.sx, hover.sy, ev);
+      const from = active ? draft.anchors.at(-1) : null;
+      if (!target) {
+        if (!from) return null;
+        return {
+          mode: 'metro', point: scene.screenToWorld(hover.sx, hover.sy),
+          from: from.point, control: null, color: draft?.color, valid: false
+        };
+      }
+      const node = d.nodes.find(n => n.id === target.nodeId);
+      if (!node) return null;
+      const point = editorStationPoint(node);
+      const anchors = active ? draft.anchors : [];
+      const repeat = anchors.some(anchor => anchor.stationId === target.stationId);
+      const closing = repeat && anchors.length >= 3 && anchors[0].stationId === target.stationId;
+      const valid = !(repeat && !closing);
+      const control = valid && from
+        ? controlsForAnchors([...anchors, { point, nodeId: node.id }], draft.controls, draft.startTangent).at(-1)
+        : null;
+      return { mode: 'metro', point, from: from?.point ?? null, control, color: draft?.color, valid, station: true };
+    }
+
+    const target = roadEndpoint(d, hover.sx, hover.sy, ev);
+    const last = active ? draft.anchors.at(-1) : null;
+    const first = active ? draft.anchors[0] : null;
+    const closing = active && draft.anchors.length >= 3 && !!first && sameAnchor(first, target);
+    const duplicate = active && !closing
+      && draft.anchors.some(anchor => anchor.nodeId != null && target.nodeId != null && anchor.nodeId === target.nodeId);
+    let valid = tool === 'node' ? target.nodeId == null : !duplicate;
+    if (active && last && sameAnchor(last, target)) valid = false;
+    if (active && first && sameAnchor(first, target) && draft.anchors.length < 3) valid = false;
+    if (closing) valid = true;
+    const control = active && valid
+      ? controlsForAnchors([...draft.anchors, target], draft.controls, draft.startTangent).at(-1)
+      : null;
+    return {
+      mode: tool === 'node' ? 'node' : 'road',
+      point: target.point,
+      from: active && valid ? last?.point ?? null : null,
+      control,
+      roadClass: active ? draft.roadClass : drawRoadClass,
+      valid,
+      onRoad: !!target.road,
+      nodeId: target.nodeId ?? null
+    };
+  }
+
   function publishPreview(lines = editor.draft.lines) {
     const d = editor.draft;
     const nodes = new Map(d.nodes.map(n => [n.id, n]));
     const bounds = committedBounds(d);
     const moving = drag?.kind === 'node' && drag.point;
     if (moving) nodes.set(drag.id, { ...nodes.get(drag.id), ...drag.point });
+    // 拖放新建道路 / 地铁的预览：只画虚线，不带手柄。
+    const dragPath = drag?.kind === 'drag-path' && drag.to
+      ? { kind: 'road', points: [drag.from.point, drag.to.point], roadClass: drag.roadClass }
+      : null;
+    const hoverInfo = hoverPreview();
+    canvas.dataset.hover = !hoverInfo ? ''
+      : !hoverInfo.valid ? 'invalid'
+        : hoverInfo.station ? 'station'
+          : hoverInfo.nodeId != null ? 'connect'
+            : hoverInfo.from ? 'segment' : 'point';
     scene.setEditorPreview({
       nodes, bounds, roads: d.roads, stations: d.stations, lines, river: d.river,
       stationExits: stationExits(d, moving ? nodes : d.nodes),
@@ -343,6 +433,8 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       curveChanges: drag?.kind === 'curve' ? drag.changes : [],
       activeHandle: drag?.kind === 'curve' ? drag.index : undefined,
       pathDraft: draftPreview(),
+      dragPath,
+      hover: hoverInfo,
       movingNode: mode === 'move',
       movingNodeOrigin: moving ? drag.origin : undefined,
       errorNodeId: error?.nodeId,
@@ -369,9 +461,15 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     if (draft && !draft.stashed) {
       const count = draft.anchors.length;
       if (draft.kind === 'road') {
-        return count < 2
-          ? '已定起点。点击下一个路口或空白处落下第二个锚点；拖动地图仍可平移。'
-          : `道路草稿已落 ${count} 个锚点：继续点击接下一段，拖动预览段两端的手柄调曲线；「完成」或 Enter 整笔提交，Esc 暂存草稿。`;
+        if (count < 2) {
+          return buildMode === 'single'
+            ? `已定起点（单段建造 · ${lineStyle === 'straight' ? '直线' : '曲线'}）。点击下一个路口、道路附近或空白处落下第二个锚点；拖动地图仍是平移。`
+            : '已定起点。点击下一个路口、道路附近或空白处落下第二个锚点；拖动地图仍是平移。';
+        }
+        if (buildMode === 'single') {
+          return `单段建造（${lineStyle === 'straight' ? '直线' : '曲线'}）：已落 ${count} 个锚点，可拖动预览段两端的手柄调曲线；再点下一个位置会先提交这一段，再从该点开始新的一段。拖动地图平移。`;
+        }
+        return `道路草稿已落 ${count} 个锚点：继续点击接下一段，拖动预览段两端的手柄调曲线；从草稿末端按住拖动可接着续画；「完成」或 Enter 整笔提交，Esc 暂存草稿。`;
       }
       const extend = draft.lineId != null;
       return count < 2
@@ -454,7 +552,23 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     canvas.dataset.layer = layer;
     canvas.dataset.mode = mode || '';
     roadDrawing.hidden = !(tool === 'road' || draft?.kind === 'road');
-    drawSpeed.textContent = `默认限速 ${kmh(ROAD_DEFAULT_SPEEDS[drawClass.value])} km/h`;
+    drawSpeed.textContent = `默认限速 ${kmh(ROAD_DEFAULT_SPEEDS[drawRoadClass])} km/h`;
+    for (const btn of drawClass.querySelectorAll('[data-class]')) {
+      const active = btn.dataset.class === drawRoadClass;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    for (const btn of buildModeBar.querySelectorAll('[data-build]')) {
+      const active = btn.dataset.build === buildMode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
+    lineStyleBar.hidden = buildMode !== 'single';
+    for (const btn of lineStyleBar.querySelectorAll('[data-style]')) {
+      const active = btn.dataset.style === lineStyle;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    }
     hint.textContent = hintText();
 
     let summary = '';
@@ -481,7 +595,11 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       workField.checked = workColumns.flat().includes(item.id);
     }
     if (!roadForm.hidden) {
-      classField.value = item.roadClass;
+      for (const btn of classField.querySelectorAll('[data-class]')) {
+        const active = btn.dataset.class === item.roadClass;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
       speedField.max = String(kmh(roadSpeedLimit(item.roadClass)));
       speedField.value = String(kmh(item.speed));
       walkField.checked = !!item.walkable;
@@ -567,8 +685,13 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     drag = null;
     error = null;
     curveLink = true;
+    buildMode = 'chain';
+    drawRoadClass = 'local';
+    lineStyle = 'curve';
     lineSnapshot = null;
     exitCache = null;
+    hover = null;
+    if (hoverFrame) { cancelAnimationFrame(hoverFrame); hoverFrame = 0; }
   }
 
   function close(applied) {
@@ -581,6 +704,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     delete canvas.dataset.tool;
     delete canvas.dataset.layer;
     delete canvas.dataset.mode;
+    delete canvas.dataset.hover;
     scene.setEditorPreview(null);
     onClose(applied);
     entry.focus({ preventScroll: true });
@@ -602,16 +726,20 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
 
   // ---------- 工具与图层 ----------
 
-  function startDraft(kind, options = {}) {
+  function nextPreviewColor() {
     const used = new Set(editor.draft.lines.map(line => line.color.toLowerCase()));
+    return PREVIEW_COLORS.find(color => !used.has(color)) ?? '#34d399';
+  }
+
+  function startDraft(kind, options = {}) {
     draft = {
       kind,
       anchors: [],
       controls: [],
       anchorHistory: [],
-      roadClass: kind === 'road' ? drawClass.value : undefined,
+      roadClass: kind === 'road' ? drawRoadClass : undefined,
       lineId: options.lineId,
-      color: options.color ?? PREVIEW_COLORS.find(color => !used.has(color)) ?? '#34d399',
+      color: options.color ?? nextPreviewColor(),
       startTangent: null,
       stashed: false
     };
@@ -641,9 +769,26 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     perform(() => { layer = btn.dataset.layer; });
   });
 
-  drawClass.addEventListener('change', () => {
-    if (!editor) return;
-    perform(() => { if (draft?.kind === 'road') draft.roadClass = drawClass.value; });
+  drawClass.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-class]');
+    if (!editor || !btn || btn.dataset.class === drawRoadClass) return;
+    perform(() => {
+      drawRoadClass = btn.dataset.class;
+      if (draft?.kind === 'road') draft.roadClass = drawRoadClass;
+    });
+  });
+
+  // 建造模式与线型只影响道路工具，不打断已有草稿。
+  buildModeBar.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-build]');
+    if (!editor || !btn || btn.dataset.build === buildMode) return;
+    perform(() => { buildMode = btn.dataset.build; });
+  });
+
+  lineStyleBar.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-style]');
+    if (!editor || !btn || btn.dataset.style === lineStyle) return;
+    perform(() => { lineStyle = btn.dataset.style; });
   });
 
   function history(method) {
@@ -687,19 +832,29 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }));
   });
 
-  classField.addEventListener('change', () => {
+  // 属性面板同样用展开按钮选等级；切换等级时预填该类默认限速。
+  classField.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-class]');
     const road = editor && !roadForm.hidden && editor.draft.roads.find(r => r.id === selected?.id);
-    if (!road) return;
-    speedField.max = String(kmh(roadSpeedLimit(classField.value)));
-    speedField.value = String(kmh(classField.value === road.roadClass ? road.speed : ROAD_DEFAULT_SPEEDS[classField.value]));
+    if (!btn || !road) return;
+    // 只更新表单内的按钮和预填限速，不触发整面板重绘（否则会被草稿里的旧等级覆盖）。
+    for (const item of classField.querySelectorAll('[data-class]')) {
+      const active = item === btn;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-pressed', String(active));
+    }
+    speedField.max = String(kmh(roadSpeedLimit(btn.dataset.class)));
+    speedField.value = String(kmh(btn.dataset.class === road.roadClass
+      ? road.speed : ROAD_DEFAULT_SPEEDS[btn.dataset.class]));
   });
 
   roadForm.addEventListener('submit', ev => {
     ev.preventDefault();
     if (!editor || roadForm.hidden || selected?.kind !== 'road') return;
     const road = editor.draft.roads.find(r => r.id === selected.id);
+    const pressed = classField.querySelector('[data-class][aria-pressed="true"]');
     perform(() => editor.updateRoad(road.id, {
-      roadClass: classField.value,
+      roadClass: pressed?.dataset.class ?? road.roadClass,
       speed: speedField.valueAsNumber === kmh(road.speed) ? road.speed : speedField.valueAsNumber / 3.6,
       walkable: walkField.checked
     }));
@@ -800,19 +955,29 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       || samePoint(last.point, anchor.point, 0.01))) {
       throw new Error('请选择另一个位置。');
     }
-    draft.anchorHistory.push(draft.controls);
-    draft.anchors.push(anchor);
-    const points = draft.anchors.map(item => item.point);
-    const controls = smoothPathControls(points, draft.controls);
+    appendAnchor(anchor);
+  }
+
+  // 按当前锚点重算顺接控制点；悬停预测用同一套规则，保证预览与提交一致。
+  function controlsForAnchors(anchors, controls, startTangent = null) {
+    const points = anchors.map(item => item.point);
+    const next = smoothPathControls(points, controls);
     // 延长线路的第一段：首手柄顺着既有轨道的切线延伸。
-    if (draft.startTangent && points.length === 2) {
-      const pair = controls[0] ? clonePair(controls[0]) : defaultControl(points[0], points[1]);
+    if (startTangent && points.length === 2) {
+      const pair = next[0] ? clonePair(next[0]) : defaultControl(points[0], points[1]);
       const chord = dist(points[0], points[1]);
       const length = clampHandle(chord / 3, chord);
-      pair[0] = { x: points[0].x + draft.startTangent.x * length, y: points[0].y + draft.startTangent.y * length };
-      controls[0] = isStraightControl(points[0], points[1], pair) ? null : pair;
+      pair[0] = { x: points[0].x + startTangent.x * length, y: points[0].y + startTangent.y * length };
+      next[0] = isStraightControl(points[0], points[1], pair) ? null : pair;
     }
-    draft.controls = controls;
+    return next;
+  }
+
+  // 追加锚点并重算顺接控制点；闭合环路时直接复用首锚点，不做“与上一个锚点不同”的检查。
+  function appendAnchor(anchor) {
+    draft.anchorHistory.push(draft.controls);
+    draft.anchors.push(anchor);
+    draft.controls = controlsForAnchors(draft.anchors, draft.controls, draft.startTangent);
   }
 
   function popAnchor() {
@@ -823,13 +988,20 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     if (!draft.anchors.length && draft.lineId != null) { draft = null; tool = 'select'; }
   }
 
-  function commitDraft() {
+  // keepTool：单段建造提交后仍留在画道路工具里继续画下一段；
+  // straight：按直线提交（controls 全为 null）。
+  function commitDraft({ keepTool = false, straight = false } = {}) {
     if (!draft) return;
     if (draft.anchors.length < 2) throw new Error('至少需要两个锚点才能提交。');
-    const controls = draft.controls.map(control => (control ? clonePair(control) : null));
+    const controls = straight
+      ? draft.controls.map(() => null)
+      : draft.controls.map(control => (control ? clonePair(control) : null));
     if (draft.kind === 'road') {
+      // 落在道路上的锚点带上道路编号，由数据层在提交时一次性分段建点。
       const points = draft.anchors.map(anchor => (anchor.nodeId != null
-        ? anchor.nodeId : { x: anchor.point.x, y: anchor.point.y }));
+        ? anchor.nodeId
+        : anchor.road ? { roadId: anchor.road.roadId, x: anchor.road.x, y: anchor.road.y }
+          : { x: anchor.point.x, y: anchor.point.y }));
       const ids = editor.addRoadPath(points, draft.roadClass, controls) ?? [];
       const id = ids.at(-1);
       selected = id != null ? { kind: 'road', id } : null;
@@ -841,7 +1013,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }
     draft = null;
     mode = null;
-    tool = 'select';
+    if (!keepTool) tool = 'select';
   }
 
   function runAction(name) {
@@ -1015,6 +1187,27 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     return point;
   }
 
+  // 道路草稿的落点：优先命中路口；否则吸附到附近道路（提交时投影分段建点）；
+  // 都不满足时按网格吸附放一个新路口。
+  function roadEndpoint(d, sx, sy, ev) {
+    const hit = hitNode(d.nodes, sx, sy, nodeRadius(ev));
+    if (hit) return { point: { x: hit.x, y: hit.y }, nodeId: hit.id };
+    const road = hitRoad(d, sx, sy, pickRadius(ev));
+    if (road) {
+      const a = d.nodes.find(n => n.id === road.from);
+      const b = d.nodes.find(n => n.id === road.to);
+      if (a && b) {
+        const control = road.control ?? null;
+        const curve = createCurve(a, b, control);
+        const t = closestCurveParameter(curve, scene.screenToWorld(sx, sy));
+        const p = bezierPoint(a, b, control, t);
+        return { point: { x: p.x, y: p.y }, nodeId: null, road: { roadId: road.id, x: p.x, y: p.y } };
+      }
+    }
+    const p = snap(sx, sy, snapRadius(ev));
+    return { point: { x: p.x, y: p.y }, nodeId: null };
+  }
+
   // ---------- 点选 ----------
 
   function selectTap(sx, sy, ev) {
@@ -1060,16 +1253,43 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     tool = 'select';
   }
 
+  // 落点与首锚点等价：同一路口、同一坐标，或落在同一条道路的同一投影点。
+  function sameAnchor(a, b) {
+    if (!a || !b) return false;
+    if (a.nodeId != null && b.nodeId != null) return a.nodeId === b.nodeId;
+    if (a.road && b.road) return a.road.roadId === b.road.roadId && samePoint(a.point, b.point, 0.01);
+    return samePoint(a.point, b.point, 0.01);
+  }
+
   function drawTap(sx, sy, ev) {
     const d = editor.draft;
     if (!draft || draft.stashed) startDraft(tool === 'road' ? 'road' : 'line');
     if (hitDraftHandle(sx, sy, ev)) return;
     if (draft.kind === 'road') {
-      const hit = hitNode(d.nodes, sx, sy, nodeRadius(ev));
-      if (hit) addAnchor({ point: { x: hit.x, y: hit.y }, nodeId: hit.id });
-      else {
-        const p = snap(sx, sy, snapRadius(ev));
-        addAnchor({ point: { x: p.x, y: p.y }, nodeId: null });
+      const anchor = roadEndpoint(d, sx, sy, ev);
+      // 闭合环路：落点回到首锚点时补一段回程，先让用户看到闭合段并可拖手柄。
+      const first = draft.anchors[0];
+      if (first && sameAnchor(first, anchor)) {
+        // 已经闭合过再点首点：按重复落点处理。
+        if (sameAnchor(draft.anchors.at(-1), first)) throw new Error('请选择另一个位置。');
+        if (draft.anchors.length < 3) throw new Error('环路至少需要三个路口。');
+        appendAnchor({
+          point: { x: first.point.x, y: first.point.y },
+          nodeId: first.nodeId ?? null,
+          road: first.road ?? null
+        });
+        return;
+      }
+      // 单段建造：草稿最多两个锚点，满了就先提交这一段，再从新落点开下一段。
+      if (buildMode === 'single' && draft.anchors.length >= 2) {
+        commitDraft({ keepTool: true, straight: lineStyle === 'straight' });
+        startDraft('road');
+        addAnchor(anchor);
+        return;
+      }
+      addAnchor(anchor);
+      if (buildMode === 'single' && lineStyle === 'straight' && draft.anchors.length >= 2) {
+        commitDraft({ keepTool: true, straight: true });
       }
       return;
     }
@@ -1111,11 +1331,36 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       },
       cancel() {
         if (drag !== token) return;
-        const hadPreview = !!token.point || token.kind === 'curve' || token.kind === 'draft-handle';
+        const hadPreview = !!token.point || token.kind === 'curve' || token.kind === 'draft-handle'
+          || token.kind === 'drag-path';
         drag = null;
         if (hadPreview) publishPreview();
       }
     };
+  }
+
+  // 从已有路口（或草稿末端）按下并拖动：松手时续上一条道路。
+  // 只有这种“从节点续画”的拖动会接管手势，其余拖动仍然平移地图。
+  function dragPathDrag(from, sx, sy, ev) {
+    const token = { kind: 'drag-path', from, to: null, roadClass: drawRoadClass };
+    return dragPreview(token, (x, y, event = ev) => {
+      token.to = roadEndpoint(editor.draft, x, y, event);
+    }, (x, y, event = ev) => {
+      const to = roadEndpoint(editor.draft, x, y, event);
+      if (sameAnchor(from, to)) throw new Error('请选择另一个位置。');
+      const extending = !!draft && !draft.stashed;
+      if (extending && buildMode === 'single' && draft.anchors.length >= 2) {
+        commitDraft({ keepTool: true, straight: lineStyle === 'straight' });
+      } else if (!extending) {
+        startDraft('road');
+        addAnchor(from);
+      }
+      addAnchor(to);
+      // 单段 + 直线在满两段后立即提交，其余保留草稿供拖手柄或按「完成」。
+      if (buildMode === 'single' && lineStyle === 'straight') {
+        commitDraft({ keepTool: true, straight: true });
+      }
+    });
   }
 
   function nodeMoveDrag(node, sx, sy, ev) {
@@ -1177,11 +1422,48 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     });
   }
 
+  // 鼠标悬停：仅预测，不写草稿；拖动过程中不显示。
+  canvas.addEventListener('pointermove', ev => {
+    if (!editor || drag || ev.pointerType !== 'mouse') return;
+    if (!['node', 'road', 'line'].includes(tool)) return;
+    const rect = canvas.getBoundingClientRect();
+    hover = { sx: ev.clientX - rect.left, sy: ev.clientY - rect.top, shiftKey: ev.shiftKey };
+    if (hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = 0;
+      if (!editor || drag) return;
+      publishPreview();
+    });
+  });
+  canvas.addEventListener('pointerleave', () => {
+    hover = null;
+    if (hoverFrame) { cancelAnimationFrame(hoverFrame); hoverFrame = 0; }
+    if (editor && !drag) publishPreview();
+  });
+
   function onDragStart(sx, sy, ev) {
     if (!editor) return null;
     if (draft && !draft.stashed) {
       const hit = hitDraftHandle(sx, sy, ev);
-      return hit ? draftHandleDrag(hit, sx, sy) : null;
+      if (hit) return draftHandleDrag(hit, sx, sy);
+      // 只有从草稿末端继续拖出新一段才接管手势，其它位置照常平移。
+      if (tool === 'road' && !ev.altKey) {
+        const last = draft.anchors.at(-1);
+        const p = last && scene.worldToScreen(last.point.x, last.point.y);
+        if (p && Math.hypot(p.x - sx, p.y - sy) <= nodeRadius(ev) + 4) {
+          return dragPathDrag({
+            point: { x: last.point.x, y: last.point.y }, nodeId: last.nodeId ?? null, road: last.road ?? null
+          }, sx, sy, ev);
+        }
+      }
+      return null;
+    }
+    if (tool === 'road' && !ev.altKey) {
+      // 没有草稿时，只有从已有路口拖出才续画道路；空白处拖动仍是平移。
+      const node = hitNode(editor.draft.nodes, sx, sy, nodeRadius(ev));
+      if (node) {
+        return dragPathDrag({ point: { x: node.x, y: node.y }, nodeId: node.id }, sx, sy, ev);
+      }
     }
     if (mode === 'move' && selected?.kind === 'node') {
       // 只有按在选中路口上才接管指针，其余位置仍然是平移。
