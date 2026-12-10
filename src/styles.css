@@ -298,16 +298,6 @@ kbd{
   color:#cbd5e1;word-break:break-word;
 }
 
-/* ---------- 图例（收进“图层”标签页） ---------- */
-#legend{
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;
-  font-size:11px;color:var(--muted);
-}
-#legend span{display:flex;align-items:center;gap:6px;min-width:0}
-#legend i{
-  display:inline-block;width:9px;height:9px;border-radius:2px;flex:none;
-}
-
 /* 路况图例与说明：只在路况开关打开时出现，图层面板平时不堆内容 */
 .field .traffic-note{margin-top:8px}
 .traffic-info{display:grid;gap:4px;margin-top:8px}
@@ -573,7 +563,7 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
 .editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
 
 /* 编辑态：只留编辑器与视图工具条 */
-body.is-editing :is(#dock,#controls,#inspector,#navField,#legend,#followBtn){display:none}
+body.is-editing :is(#dock,#controls,#inspector,#navField,#followBtn){display:none}
 body.is-editing canvas[data-tool]:not([data-tool="select"]){cursor:crosshair}
 body.is-editing canvas.dragging{cursor:grabbing}
 
