@@ -53,6 +53,10 @@ canvas.dragging{cursor:grabbing}
   fill:none;stroke:currentColor;stroke-width:1.7;
   stroke-linecap:round;stroke-linejoin:round;
 }
+.sr-only{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;
+}
 
 /* ---------- 顶栏：悬浮信息条 ---------- */
 #topbar{
@@ -477,89 +481,166 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
   font-size:11px;display:none;z-index:99;max-width:90vw;
 }
 
-/* ---------- 路网编辑 ---------- */
+/* ---------- 路网编辑：左侧窄竖栏 ---------- */
 #networkEditor{
-  position:absolute;z-index:20;left:calc(18px + var(--safe-l));top:96px;width:296px;
-  max-height:calc(100dvh - 116px - var(--safe-b));overflow:hidden;
-  background:var(--panel-strong);border:1px solid var(--line-strong);border-radius:var(--radius);
+  position:absolute;z-index:20;left:calc(18px + var(--safe-l));top:96px;width:58px;
+  display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px;
+  background:var(--panel);border:1px solid var(--line-strong);border-radius:18px;
   box-shadow:var(--shadow);
+  backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);
+  pointer-events:auto;
 }
-#networkEditor:not([hidden]){display:flex;flex-direction:column}
-#networkEditor .panel-head{flex:none}
-#editorBody{overflow:auto;overscroll-behavior:contain;padding-bottom:8px}
-#networkEditor h2{font-size:13px;margin:0}
-#editorTools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;overflow:visible}
-#editorTools .seg-btn{
-  min-height:46px;white-space:normal;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
-  padding:5px 2px;font-size:10.5px;
+#networkEditor[hidden]{display:none}
+#networkEditor.collapsed #editorBody{display:none}
+.editor-rail-head{
+  appearance:none;flex:none;width:46px;height:38px;padding:0;border-radius:12px;
+  border:1px solid transparent;background:transparent;color:var(--muted);
+  display:flex;align-items:center;justify-content:center;cursor:pointer;
+  transition:color .18s var(--ease),background .18s var(--ease),transform .14s var(--ease);
 }
-#editorTools .ico{width:18px;height:18px}
-#editorLayers{margin-top:6px}
-#editorLayers .seg-btn{
-  display:flex;align-items:center;justify-content:center;gap:5px;min-height:32px;font-size:11px;
+.editor-rail-head:hover{color:var(--text);background:rgba(148,163,184,.1)}
+.editor-rail-head:active{transform:scale(.94)}
+.editor-rail-head:focus-visible{
+  outline:2px solid rgba(56,189,248,.75);outline-offset:2px;
 }
-#editorLayers .ico{width:15px;height:15px}
-.editor-note{font-size:11px;line-height:1.5;margin:8px 0;color:var(--muted);overflow-wrap:anywhere}
-#editorSelection{color:var(--text)}
-#editorError{color:#fca5a5}
-#editorError:empty{display:none}
-.editor-form:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 8px}
-.editor-form label{display:grid;gap:4px;min-width:0;font-size:11px;color:var(--muted)}
-.editor-form label.editor-check{display:flex;align-items:center;min-height:28px}
-.editor-form input:not([type=checkbox]),.editor-form select{
-  min-width:0;width:100%;height:34px;border:1px solid var(--line-strong);border-radius:8px;
-  background:#131f34;color:var(--text);font:inherit;padding:4px 6px;color-scheme:dark;
+.editor-rail-head .ico{width:18px;height:18px;transform:rotate(180deg);transition:transform .2s var(--ease)}
+#networkEditor.collapsed .editor-rail-head .ico{transform:none}
+.editor-rail-body{
+  display:flex;flex-direction:column;align-items:center;gap:3px;
+  width:100%;
 }
-.editor-check input{accent-color:var(--accent);margin:0 3px 0 0}
-.editor-buttons,.editor-full{grid-column:1/-1}
-.editor-buttons{display:flex;gap:6px}
-.editor-danger{color:#fca5a5}
-.editor-section{padding:8px;border:1px solid var(--line);border-radius:10px;background:rgba(30,41,59,.28)}
-/* 道路等级：五档直接展开，窄面板下压缩内边距而不是折行 */
-.editor-classes .seg-btn{padding:6px 1px;font-size:10px}
-#roadDrawing{margin-top:8px}
-#drawRoadSpeed{margin:0;color:#bae6fd}
-#curveTools{margin-top:8px}
-#curveNote{margin:0}
-#curveTools .btn{flex:1;padding:7px 4px;font-size:11px}
-#networkEditor.collapsed .panel-head{padding-bottom:12px}
-#networkEditor.collapsed .editor-actions{display:none}
-.editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
+.editor-rail-group{
+  position:relative;width:100%;
+  display:flex;flex-direction:column;align-items:center;gap:2px;
+}
+.editor-rail-divider{width:26px;height:1px;flex:none;background:var(--line)}
+.editor-rail-btn{
+  appearance:none;width:46px;min-height:48px;padding:4px 0;border-radius:12px;
+  border:1px solid transparent;background:transparent;color:var(--muted);
+  display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  font:inherit;font-size:9.5px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;
+  transition:transform .14s var(--ease),color .18s var(--ease),background .18s var(--ease),border-color .18s var(--ease);
+}
+.editor-rail-btn .ico{width:18px;height:18px}
+.editor-rail-btn:hover{color:var(--text);background:rgba(148,163,184,.1)}
+.editor-rail-btn:active{transform:scale(.94)}
+.editor-rail-btn:disabled{opacity:.35;cursor:default}
+.editor-rail-btn:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.editor-rail-btn[aria-expanded="true"]{
+  color:#bae6fd;background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.3);
+}
+.editor-rail-primary{
+  position:relative;
+  color:#bae6fd;
+  background:linear-gradient(180deg,rgba(56,189,248,.26),rgba(56,189,248,.14));
+  border-color:rgba(56,189,248,.45);
+}
+.editor-rail-primary:hover{
+  background:linear-gradient(180deg,rgba(56,189,248,.36),rgba(56,189,248,.2));
+}
+.editor-rail-dirty{
+  position:absolute;top:5px;right:7px;width:5px;height:5px;border-radius:50%;
+  background:var(--amber);box-shadow:0 0 0 2px rgba(251,191,36,.18);
+}
+/* 图层二级菜单 */
+.editor-layer-menu{
+  position:absolute;left:calc(100% + 10px);top:0;z-index:24;width:146px;
+  display:flex;flex-direction:column;gap:3px;padding:5px;
+  background:var(--panel-strong);border:1px solid var(--line-strong);border-radius:14px;
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);
+}
+.editor-layer-menu[hidden]{display:none}
+.editor-layer-option{
+  appearance:none;display:flex;align-items:center;gap:8px;width:100%;min-height:38px;padding:0 8px;
+  border:1px solid transparent;border-radius:9px;background:transparent;color:var(--muted);
+  font:inherit;font-size:11px;font-weight:600;text-align:left;white-space:nowrap;cursor:pointer;
+  transition:color .18s var(--ease),background .18s var(--ease),border-color .18s var(--ease);
+}
+.editor-layer-option .ico{width:16px;height:16px}
+.editor-layer-option:hover{color:var(--text);background:rgba(148,163,184,.1)}
+.editor-layer-option[aria-pressed="true"]{
+  color:#bae6fd;background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.3);
+}
+.editor-layer-option::after{
+  content:'';width:5px;height:5px;border-radius:50%;background:currentColor;
+  margin-left:auto;opacity:0;
+}
+.editor-layer-option[aria-pressed="true"]::after{opacity:1}
 
-/* ---------- 上下文操作条：桌面固定悬浮在地图下方 ---------- */
+/* ---------- 底部工具栏：工具固定，选项随状态切换 ---------- */
 #editorContext{
-  position:absolute;z-index:21;left:50%;transform:translateX(-50%);
-  bottom:calc(20px + var(--safe-b));
-  max-width:min(760px,calc(100vw - 24px));
-  display:flex;align-items:center;gap:8px;
-  padding:6px 8px;border-radius:14px;
-  background:var(--panel-strong);border:1px solid var(--line-strong);
+  position:absolute;z-index:21;left:50%;bottom:calc(14px + var(--safe-b));transform:translateX(-50%);
+  width:max-content;max-width:min(1040px,calc(100vw - 32px));
+  display:flex;flex-direction:column;padding:5px;
+  border-radius:18px;background:var(--panel-strong);border:1px solid var(--line-strong);
   box-shadow:var(--shadow);
-  backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);
+  backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);
   pointer-events:auto;
 }
 #editorContext[hidden]{display:none}
-.ctx-label{
-  flex:0 1 auto;min-width:0;max-width:24ch;padding-left:4px;
-  font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+.ctx-status{
+  display:flex;align-items:center;gap:7px;min-width:0;
+  padding:3px 9px 7px;margin-bottom:4px;border-bottom:1px solid var(--line);
 }
-.ctx-label:empty{display:none}
-.ctx-actions{display:flex;gap:6px;min-width:0;overflow-x:auto;scrollbar-width:none}
-.ctx-actions::-webkit-scrollbar{display:none}
+.ctx-status[hidden]{display:none}
+.ctx-status-dot{
+  width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none;
+  box-shadow:0 0 0 3px rgba(56,189,248,.15);
+}
+.ctx-hint,.ctx-error{
+  margin:0;font-size:11px;line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ctx-hint{color:var(--muted)}
+.ctx-error{color:#fca5a5}
+.ctx-error:empty{display:none}
+.ctx-main{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:center;
+  gap:4px 6px;min-width:0;
+}
+.ctx-tools{flex:none;border-radius:13px}
+.ctx-tool{
+  width:58px;min-height:52px;padding:4px 2px;
+  display:inline-flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:2px;font-size:10px;line-height:1;
+}
+.ctx-tool .ico{width:18px;height:18px}
+.ctx-options{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+.ctx-options[hidden]{display:none}
+.ctx-options:not([hidden]){margin-left:2px;padding-left:6px;border-left:1px solid var(--line)}
+.ctx-group{flex:none;border-radius:11px}
+.ctx-option{
+  width:46px;min-height:48px;padding:4px 2px;
+  display:inline-flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:2px;font-size:9.5px;line-height:1;
+}
+.ctx-option .ico{width:15px;height:15px}
+.ctx-classes .ctx-option{width:40px}
+.class-mark{display:block;border-radius:999px;background:currentColor;opacity:.72}
+.class-local{width:9px;height:2px}
+.class-collector{width:13px;height:3px}
+.class-arterial{width:17px;height:4px}
+.class-expressway{width:21px;height:5px}
+.class-ramp{width:14px;height:2px;transform:skewX(-28deg)}
+.ctx-option.active .class-mark{opacity:1}
+.ctx-actions{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-width:0}
+.ctx-actions[hidden]{display:none}
+.ctx-actions:not([hidden]){margin-left:2px;padding-left:6px;border-left:1px solid var(--line)}
 .ctx-btn{
-  appearance:none;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  min-height:36px;padding:0 12px;border-radius:10px;cursor:pointer;white-space:nowrap;
+  appearance:none;flex:0 0 auto;display:inline-flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:2px;
+  min-width:46px;min-height:48px;padding:4px 5px;border-radius:10px;cursor:pointer;
   border:1px solid var(--line);
   background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
-  color:var(--text);font:inherit;font-size:12px;font-weight:600;
+  color:var(--text);font:inherit;font-size:10px;font-weight:600;line-height:1;white-space:nowrap;
   transition:transform .14s var(--ease),border-color .18s var(--ease),background .18s var(--ease);
 }
 .ctx-btn .ico{width:16px;height:16px}
 .ctx-btn[hidden]{display:none}
 .ctx-btn:hover{border-color:var(--accent);background:linear-gradient(180deg,rgba(56,189,248,.2),rgba(56,189,248,.1))}
-.ctx-btn:active{transform:scale(.97)}
-.ctx-btn:disabled{opacity:.42;cursor:default}
+.ctx-btn:active{transform:scale(.95)}
+.ctx-btn:disabled{opacity:.36;cursor:default}
 .ctx-btn:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
 .ctx-btn[aria-pressed="true"]{
   color:#fde68a;background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.45);
@@ -569,6 +650,51 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
   border-color:rgba(56,189,248,.45);color:#bae6fd;
 }
 .ctx-btn.ctx-danger{color:#fca5a5}
+.ctx-btn.ctx-danger:hover{border-color:rgba(248,113,113,.55);background:rgba(248,113,113,.14)}
+
+/* ---------- 属性浮层 ---------- */
+.editor-properties{
+  position:absolute;z-index:22;left:50%;bottom:calc(var(--editor-bar-h,60px) + 28px + var(--safe-b));
+  transform:translateX(-50%);
+  width:min(430px,calc(100vw - 28px));max-height:min(52dvh,460px);
+  display:flex;flex-direction:column;overflow:hidden;
+  background:var(--panel-strong);border:1px solid var(--line-strong);border-radius:16px;
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);
+  animation:editor-pop .18s var(--ease) both;
+}
+.editor-properties[hidden]{display:none}
+@keyframes editor-pop{
+  from{opacity:0;transform:translate(-50%,8px) scale(.985)}
+  to{opacity:1;transform:translate(-50%,0) scale(1)}
+}
+.editor-properties-head{
+  flex:none;display:flex;align-items:center;gap:8px;
+  padding:8px 8px 8px 12px;border-bottom:1px solid var(--line);
+}
+.editor-properties-head > .ico{width:17px;height:17px;color:#bae6fd}
+.editor-properties-heading{flex:1;min-width:0;display:grid;gap:1px}
+#editorPropertiesTitle{font-size:12px;font-weight:650}
+.editor-selection{
+  margin:0;font-size:10.5px;color:var(--muted);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.editor-selection[hidden]{display:none}
+.editor-properties-body{padding:10px;overflow:auto;overscroll-behavior:contain}
+.editor-form:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.editor-form label{display:grid;gap:4px;min-width:0;font-size:11px;color:var(--muted)}
+.editor-form label.editor-check{display:flex;align-items:center;min-height:28px}
+.editor-form input:not([type=checkbox]),.editor-form select{
+  min-width:0;width:100%;height:34px;border:1px solid var(--line-strong);border-radius:8px;
+  background:#131f34;color:var(--text);font:inherit;padding:4px 6px;color-scheme:dark;
+}
+.editor-checks{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.editor-check input{accent-color:var(--accent);margin:0 3px 0 0}
+.editor-buttons,.editor-full{grid-column:1/-1}
+.editor-save{min-height:34px}
+/* 道路等级：五档直接展开，窄面板下压缩内边距而不是折行 */
+.editor-classes .seg-btn{padding:6px 1px;font-size:10px}
+#drawRoadSpeed{margin:0;color:#bae6fd}
 
 /* 编辑态：只留编辑器与视图工具条 */
 body.is-editing :is(#dock,#controls,#inspector,#navField,#followBtn){display:none}
@@ -655,33 +781,37 @@ body.is-editing canvas.dragging{cursor:grabbing}
   /* 面板打开时不再叠导航条，避免吃掉地图 */
   body.sheet-open .nav-bar{display:none}
 
+  /* 通用操作卡片固定在左上，底部留给工具栏和属性浮层 */
   #networkEditor{
-    top:auto;bottom:calc(10px + var(--safe-b));
-    left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));
-    width:auto;max-height:min(52dvh,380px);
+    top:calc(62px + var(--safe-t));bottom:auto;
+    left:calc(8px + var(--safe-l));right:auto;
+    width:58px;max-height:none;
   }
-  #networkEditor .panel-head{padding:8px 10px 6px}
-  #networkEditor .panel-body{padding:0 8px 8px}
-  .editor-actions{padding:5px 8px 8px}
-  /* 工具栏改成横向滑动的图标条，不再堆成两行按钮 */
-  #editorTools{
-    display:flex;overflow-x:auto;overscroll-behavior-x:contain;
-    scrollbar-width:none;padding:2px;gap:4px;
-  }
-  #editorTools::-webkit-scrollbar{display:none}
-  #editorTools .seg-btn{flex:0 0 auto;width:68px;min-height:52px;font-size:11px}
-  .editor-actions .btn{min-height:38px}
   .editor-form input:not([type=checkbox]),.editor-form select{font-size:16px}
 
-  /* 上下文操作条：移动端贴着底部面板上沿，按钮横向滑动 */
+  /* 底栏在手机上自动换行，选项不挤进横向滚动 */
   #editorContext{
     left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));
-    transform:none;max-width:none;
-    bottom:calc(var(--editor-panel-h, 0px) + 18px + var(--safe-b));
-    padding:5px 6px;gap:6px;
+    transform:none;width:auto;max-width:none;
+    bottom:calc(8px + var(--safe-b));padding:4px;
   }
-  .ctx-label{display:none}
-  .ctx-btn{min-height:40px;padding:0 12px;font-size:12.5px}
+  .ctx-tool{width:54px;min-height:50px}
+  .ctx-option{width:40px;padding:4px 1px;font-size:9px}
+  .ctx-classes .ctx-option{width:33px}
+  .ctx-group{border-radius:10px}
+  .ctx-options:not([hidden]),.ctx-actions:not([hidden]){
+    margin-left:0;padding-left:0;border-left:0;
+  }
+  .ctx-status{padding:2px 6px 6px;margin-bottom:3px}
+  .ctx-hint,.ctx-error{font-size:10.5px}
+
+  .editor-properties{
+    left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));
+    width:auto;transform:none;
+    bottom:calc(var(--editor-bar-h,60px) + 18px + var(--safe-b));
+    max-height:44dvh;
+    animation:none;
+  }
 }
 
 @keyframes sheet-up{
@@ -693,5 +823,5 @@ body.is-editing canvas.dragging{cursor:grabbing}
   /* 横屏窄高：面板再多也不能吃掉地图 */
   .sheet{max-height:min(62dvh,300px)}
   #inspector{max-height:min(58dvh,280px)}
-  #networkEditor{max-height:min(62dvh,300px)}
+  #editorProperties{max-height:min(52dvh,300px)}
 }

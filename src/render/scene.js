@@ -1822,7 +1822,7 @@ function insets() {
 
   const mobile = isMobileLayout();
   const bottomControls = ['dock', 'navField'];
-  if (mobile) bottomControls.push('inspector', 'controls', 'networkEditor');
+  if (mobile) bottomControls.push('inspector', 'controls');
   for (const id of bottomControls) {
     const r = rectOf(id);
     if (r) bottom = Math.max(bottom, H - r.top + 8);
@@ -1832,9 +1832,15 @@ function insets() {
     const z = rectOf('zoomControls');
     if (z) right = Math.max(right, W - z.left + 8);
   }
-  if (!mobile) {
-    const c = rectOf(editorPreview ? 'networkEditor' : 'controls');
+  // 编辑器竖栏固定在左上，不能按移动端底部面板计算，否则会把可用高度压成最小值。
+  if (editorPreview) {
+    const c = rectOf('networkEditor');
+    if (c) left = Math.max(left, c.right + (mobile ? 8 : 12));
+  } else if (!mobile) {
+    const c = rectOf('controls');
     if (c) left = Math.max(left, c.right + 12);
+  }
+  if (!mobile) {
     const i = rectOf('inspector');
     if (i) right = Math.max(right, W - i.left + 12);
   }

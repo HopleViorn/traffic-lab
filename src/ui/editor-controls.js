@@ -230,13 +230,6 @@ export function linkedCurveChanges(target, control, context, { link = true, inde
 
 // ---------- 编辑器 ----------
 
-const HINTS = {
-  select: '点击路口、道路或轨道查看属性，操作条给出可执行的操作；双击路口直接进入移动模式、双击道路或轨道直接编辑曲线。拖动任意位置平移地图，滚轮或双指缩放。',
-  node: '点击空白处添加一个路口（一次性，添加后自动回到选择）；点击道路中间可把它分段。',
-  road: '画道路：建造模式（连续 / 单段）与线型（曲线 / 直线）相互独立：连续模式一笔多段、双击完成，单段模式点第二下即完成（曲线模式会接着打开曲线编辑）。选定等级只是首选，实际会按两端层级自动修正：地面接高架用匝道、高架接高架用快速路、两端地面则降为地面道路。落点靠近道路会吸附并自动插入路口。连续绘制时点回首点＝闭合成环并联动首尾曲线；点回中间锚点＝ρ 形折返，保留引线且不联动。想直接拖一条路，请从已有路口（或草稿末端）按住拖出，拖动过程与单击前悬停一样会预览下一段、吸附目标和闭合效果，松手时同样支持吸附、闭合成环 / ρ 形与单段完成；其余位置拖动仍是平移地图，触摸端用双指平移缩放。按 Esc 暂存/放弃草稿。',
-  line: '新建地铁：依次点击既有地面路口或车站落锚点（不会新建路口），至少两站。点「完成」提交为一条新线路；拖动地图平移，触摸端用双指平移缩放。要延长已有线路，先选中它再用操作条上的「从首站 / 从末站延长」。'
-};
-
 const ROAD_LABELS = {
   local: '支路', collector: '次干路', arterial: '主干路', expressway: '快速路', ramp: '匝道'
 };
@@ -268,6 +261,9 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const panel = $('networkEditor');
   const tools = $('editorTools');
   const layers = $('editorLayers');
+  const layerToggle = $('editorLayerToggle');
+  const layerIcon = $('editorLayerIcon');
+  const layerLabel = $('editorLayerLabel');
   const hint = $('editorHint');
   const roadDrawing = $('roadDrawing');
   const drawClass = $('drawRoadClass');
@@ -287,21 +283,23 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const lineName = $('lineName');
   const lineColor = $('lineColor');
   const lineTrainCount = $('lineTrainCount');
-  const curveTools = $('curveTools');
-  const curveNote = $('curveNote');
-  const resetCurve = $('resetCurve');
-  const linkCurves = $('linkCurves');
   const contextBar = $('editorContext');
-  const contextLabel = $('editorContextLabel');
+  const contextStatus = $('editorStatus');
+  const contextActions = contextBar.querySelector('.ctx-actions');
+  const propertiesPanel = $('editorProperties');
+  const propertiesTitle = $('editorPropertiesTitle');
+  const closeProperties = $('closeProperties');
   const toggle = $('toggleEditor');
   const undo = $('editorUndo');
   const redo = $('editorRedo');
   const apply = $('editorApply');
+  const dirtyDot = $('editorDirtyDot');
   const selection = $('editorSelection');
   const errorBox = $('editorError');
   let editor = null;
   let tool = 'select';
   let layer = 'road';
+  let layerMenuOpen = false;
   let selected = null;
   // 当前高亮的区段：{ kind: 'road', id } 或 { kind: 'track', lineId, key, from, to }。
   let segment = null;
@@ -310,6 +308,8 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   // 钢笔草稿：{ kind, anchors:[{point,nodeId,stationId}], controls:[pair|null], roadClass, lineId, color, stashed }
   let draft = null;
   let curveLink = true;
+  // 属性浮层按需打开，避免选中对象时侧栏和底栏同时被表单撑开。
+  let propertiesOpen = false;
   // 建造模式只影响道路工具：chain 一笔多段，single 每次一段（配 lineStyle 曲线 / 直线）。
   let buildMode = 'chain';
   // 绘制道路等级：按钮组直接展开，不再用下拉菜单。
@@ -545,71 +545,51 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     if (draft && !draft.stashed) {
       const count = draft.anchors.length;
       if (draft.kind === 'road') {
-        const style = lineStyle === 'straight' ? '直线'
-          : curveLink ? '曲线 · 联动' : '曲线 · 不联动';
-        if (count < 2) {
-          return `已定起点（${buildMode === 'single' ? '单段' : '连续'}建造 · ${style}）。点击下一个路口、道路附近或空白处落下第二个锚点；拖动地图仍是平移。`;
-        }
-        if (buildMode === 'single') {
-          return `单段建造（${style}）：已定起点，点击第二个位置即完成本段${lineStyle === 'curve' ? '，随后直接打开这条路的曲线编辑' : ''}。拖动地图平移。`;
-        }
-        return `连续建造（${style}）：已落 ${count} 个锚点，继续点击接下一段；双击可完成整笔。点回首点闭合成环（首尾曲线联动）；点回中间锚点形成 ρ 形折返，保留前面的引线且不做联动。联动开启时悬停会用琥珀色标出会被带动改形的上一段；从草稿末端按住拖动可接着续画，拖动中同样有预览与吸附。Esc 暂存草稿。`;
+        if (count < 2) return '点击地图设置下一个点';
+        if (buildMode === 'single') return lineStyle === 'curve' ? '再点一个位置完成，并继续调曲线' : '再点一个位置完成本段';
+        return `已落 ${count} 点 · 双击完成`;
       }
       const extend = draft.lineId != null;
-      return count < 2
-        ? `${extend ? '延长线路' : '新建地铁'}：请再点击一个既有地面路口或车站。`
-        : `${extend ? '延长线路' : '新建地铁'}草稿已选 ${count} 站：可继续接站、双击完成，或点回已有站闭合成环；「完成」或 Enter 整笔提交，Esc 暂存。`;
+      if (count < 2) return extend ? '选择要接上的下一站' : '选择线路的第一站';
+      return `${extend ? '延长' : '新建'} · 已选 ${count} 站 · 双击完成`;
     }
-    if (draft) return '草稿已暂存：点「继续绘制」接着画，或「放弃草稿」丢弃；Esc 也会丢弃。';
-    if (mode === 'move') return `移动路口 #${selected?.id}：按住这个路口拖动可反复调整位置，点「完成移动」或 Esc 结束；拖动别处仍是平移。`;
-    if (mode === 'curve') return '拖动两个切线手柄调整曲线；开启「顺接联动」时，非分叉路口或同一线路上的相邻段会保持共线。点「完成曲线」或 Esc 退出。';
-    return HINTS[tool] ?? HINTS.select;
+    if (draft) return '草稿已暂存';
+    if (mode === 'move') return '拖动路口调整位置';
+    if (mode === 'curve') return '拖动手柄调整曲线';
+    if (tool === 'node') return '点击空白添加路口 · 点击道路分段';
+    if (tool === 'road') return '点击地图设置起点';
+    if (tool === 'line') return '选择路口或车站作为起点';
+    return '';
   }
 
-  function contextState() {
+  function contextActionsFor() {
     const actions = [];
-    let label = '';
     if (draft && !draft.stashed) {
-      label = draft.kind === 'road'
-        ? `道路草稿 · ${draft.anchors.length} 个锚点`
-        : `${draft.lineId != null ? '延长' : '新线路'}草稿 · ${draft.anchors.length} 站`;
-      actions.push('draft-finish');
+      // 单段道路落完第二点会自动提交，不再显示容易误解的「完成」。
+      if (!(draft.kind === 'road' && buildMode === 'single')) actions.push('draft-finish');
       if (draft.anchors.length) actions.push('draft-undo');
       // 曲线草稿可直接切换联动：开启时新段会带动上一段，预览用琥珀色标出。
       if (draft.kind === 'road' && lineStyle === 'curve') actions.push('curve-link');
       actions.push('draft-discard');
-      return { label, actions };
+      return actions;
     }
-    if (draft) {
-      label = `已暂存 · ${draft.anchors.length} 个锚点`;
-      actions.push('draft-resume', 'draft-discard');
-      return { label, actions };
-    }
-    if (mode === 'move') {
-      label = `移动路口 #${selected?.id}`;
-      actions.push('mode-done');
-      return { label, actions };
-    }
-    if (mode === 'curve') {
-      label = segmentLabel(segment, editor.draft);
-      actions.push('curve-done', 'curve-reset', 'curve-link');
-      return { label, actions };
-    }
-    if (!selected) return { label, actions };
+    if (draft) return ['draft-resume', 'draft-discard'];
+    if (mode === 'move') return ['mode-done'];
+    if (mode === 'curve') return ['curve-done', 'curve-reset', 'curve-link'];
+    // 处于绘制工具时，对象操作让位给绘制选项；撤销/重做仍保留在操作组里。
+    if (tool !== 'select') return ['undo', 'redo'];
+    if (!selected) return ['undo', 'redo'];
     if (selected.kind === 'node') {
-      label = `路口 #${selected.id}`;
-      actions.push('move', 'delete');
+      actions.push('move', 'properties', 'undo', 'redo', 'delete');
     } else if (selected.kind === 'road') {
-      label = `道路 #${selected.id}`;
-      actions.push('curve', 'delete');
+      actions.push('curve', 'properties', 'undo', 'redo', 'delete');
     } else {
       const line = selectedLine();
-      label = line ? `${line.name} · ${line.stationIds.length} 站` : '线路';
       if (line && line.stationIds.length) actions.push('extend-head', 'extend-tail');
       if (segment?.kind === 'track' && segment.lineId === selected.id) actions.push('curve');
-      actions.push('delete');
+      actions.push('properties', 'undo', 'redo', 'delete');
     }
-    return { label, actions };
+    return actions;
   }
 
   function render() {
@@ -618,11 +598,12 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     const { nodes, roads, homeColumns, workColumns, lines } = d;
     const byKind = { node: nodes, road: roads, line: lines };
     const item = selected && byKind[selected.kind]?.find(candidate => candidate.id === selected.id);
-    if (!item) { selected = null; segment = null; }
+    if (!item) { selected = null; segment = null; propertiesOpen = false; }
     // 撤销/重做或删改之后，选中的区段可能已经不存在。
     if (segment && !segmentGeometry(segment, d, 0)) segment = null;
     if (mode === 'curve' && !segment) mode = null;
     if (mode === 'move' && selected?.kind !== 'node') mode = null;
+    if (mode) propertiesOpen = false;
 
     for (const btn of tools.querySelectorAll('[data-tool]')) {
       const active = btn.dataset.tool === tool;
@@ -634,10 +615,17 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
     }
+    layers.hidden = !layerMenuOpen;
+    layerToggle.setAttribute('aria-expanded', String(layerMenuOpen));
+    layerIcon.setAttribute('href', layer === 'metro' ? '#i-train' : '#i-road');
+    layerLabel.textContent = '图层';
+    const layerName = layer === 'metro' ? '地铁' : '道路';
+    layerToggle.title = `图层：${layerName}`;
+    layerToggle.setAttribute('aria-label', `图层，当前${layerName}`);
     canvas.dataset.tool = tool;
     canvas.dataset.layer = layer;
     canvas.dataset.mode = mode || '';
-    roadDrawing.hidden = !(tool === 'road' || draft?.kind === 'road');
+    roadDrawing.hidden = !(tool === 'road' && !draft?.stashed);
     drawSpeed.textContent = `默认限速 ${kmh(ROAD_DEFAULT_SPEEDS[drawRoadClass])} km/h`;
     for (const btn of drawClass.querySelectorAll('[data-class]')) {
       const active = btn.dataset.class === drawRoadClass;
@@ -656,21 +644,29 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       btn.setAttribute('aria-pressed', String(active));
     }
     hint.textContent = hintText();
+    errorBox.textContent = error?.message || '';
+    contextStatus.hidden = !hint.textContent && !errorBox.textContent;
 
     let summary = '';
+    let title = '属性';
     if (item && selected.kind === 'node') {
-      summary = `路口 #${item.id} · (${Number(item.x.toFixed(1))}, ${Number(item.y.toFixed(1))})`;
+      title = `路口 #${item.id}`;
+      summary = `(${Number(item.x.toFixed(1))}, ${Number(item.y.toFixed(1))})`;
     } else if (item && selected.kind === 'road') {
-      summary = `道路 #${item.id} · ${item.from} ↔ ${item.to} · ${ROAD_LABELS[item.roadClass]}`;
+      title = `道路 #${item.id}`;
+      summary = `${item.from} ↔ ${item.to} · ${ROAD_LABELS[item.roadClass]}`;
     } else if (item && selected.kind === 'line') {
-      summary = `${item.name} · ${item.stationIds.length} 站 · ${item.trainCount} 列车`;
+      title = item.name;
+      summary = `${item.stationIds.length} 站 · ${item.trainCount} 列车`;
       if (item.stationIds.length < 2) summary += ' · 至少需要 2 站';
       if (segment?.kind === 'track' && segment.lineId === item.id) summary += ` · ${segmentLabel(segment, d)}`;
     }
     selection.hidden = !summary;
     selection.textContent = summary;
+    propertiesTitle.textContent = title;
 
-    const showProperties = !!selected && !(draft && !draft.stashed);
+    const showProperties = propertiesOpen && !!selected && !(draft && !draft.stashed) && !mode;
+    propertiesPanel.hidden = !showProperties;
     nodeForm.hidden = !(showProperties && selected.kind === 'node');
     roadForm.hidden = !(showProperties && selected.kind === 'road');
     lineForm.hidden = !(showProperties && selected.kind === 'line');
@@ -699,28 +695,31 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       lineSnapshot = item;
     }
 
-    curveTools.hidden = mode !== 'curve';
-    if (mode === 'curve') {
-      const info = segmentGeometry(segment, d, 0);
-      curveNote.textContent = `${segmentLabel(segment, d)}。拖动两端的切线手柄调整曲线，松手后一次提交；Esc 或双指可取消拖动。`;
-      resetCurve.disabled = !info?.control;
-      linkCurves.checked = curveLink;
-    }
-
-    const { label, actions } = contextState();
-    contextBar.hidden = !actions.length;
-    contextLabel.textContent = label;
+    const curveInfo = mode === 'curve' ? segmentGeometry(segment, d, 0) : null;
+    const actions = contextActionsFor();
+    contextBar.hidden = false;
+    contextActions.hidden = !actions.length;
     for (const btn of contextBar.querySelectorAll('[data-action]')) {
       const name = btn.dataset.action;
       btn.hidden = !actions.includes(name);
       if (name === 'draft-finish') btn.disabled = (draft?.anchors.length ?? 0) < 2;
+      if (name === 'curve-reset') btn.disabled = !curveInfo?.control;
       if (name === 'curve-link') btn.setAttribute('aria-pressed', String(curveLink));
+      if (name === 'properties') btn.setAttribute('aria-pressed', String(propertiesOpen));
     }
-    undo.disabled = !editor.canUndo || !!(draft && !draft.stashed);
-    redo.disabled = !editor.canRedo || !!(draft && !draft.stashed);
+    const deleteBtn = contextBar.querySelector('[data-action="delete"]');
+    if (deleteBtn) {
+      const target = selected?.kind === 'node' ? '路口' : selected?.kind === 'road' ? '道路' : '线路';
+      deleteBtn.setAttribute('aria-label', `删除${target}`);
+      deleteBtn.title = `删除${target}`;
+    }
+    const draftActive = !!(draft && !draft.stashed);
+    undo.disabled = !editor.canUndo || draftActive;
+    redo.disabled = !editor.canRedo || draftActive;
     apply.disabled = !!draft?.anchors.length;
-    apply.title = apply.disabled ? '请先完成或放弃正在绘制的路径。' : '';
-    errorBox.textContent = error?.message || '';
+    apply.title = apply.disabled ? '请先完成或放弃正在绘制的路径。'
+      : editor.canUndo ? '应用路网（有未应用的修改）' : '应用路网';
+    dirtyDot.hidden = !editor.canUndo;
     positionContextBar();
     publishPreview();
   }
@@ -740,23 +739,29 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       setCollapsed(false);
       scene.resize();
     }
-    errorBox.scrollIntoView({ block: 'nearest' });
+    positionContextBar();
   }
 
+  // 属性浮层要压在底栏上方，底栏高度会随状态行和选项变化。
   function positionContextBar() {
-    contextBar.style.setProperty('--editor-panel-h', `${panel.offsetHeight}px`);
+    const height = contextBar.hidden ? 0 : contextBar.offsetHeight;
+    document.documentElement.style.setProperty('--editor-bar-h', `${height}px`);
   }
 
-  new ResizeObserver(positionContextBar).observe(panel);
+  const floatingObserver = new ResizeObserver(positionContextBar);
+  floatingObserver.observe(contextBar);
+  floatingObserver.observe(panel);
 
   function setCollapsed(collapsed) {
     panel.classList.toggle('collapsed', collapsed);
     toggle.setAttribute('aria-expanded', String(!collapsed));
     toggle.setAttribute('aria-label', `${collapsed ? '展开' : '折叠'}路网编辑器`);
-    toggle.textContent = collapsed ? '+' : '–';
+    toggle.title = `${collapsed ? '展开' : '收起'}路网编辑器`;
   }
 
   toggle.addEventListener('click', () => {
+    layerMenuOpen = false;
+    layers.hidden = true;
     setCollapsed(!panel.classList.contains('collapsed'));
     scene.resize();
   });
@@ -764,6 +769,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   function resetState() {
     tool = 'select';
     layer = 'road';
+    layerMenuOpen = false;
     selected = null;
     segment = null;
     mode = null;
@@ -771,6 +777,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     drag = null;
     error = null;
     curveLink = true;
+    propertiesOpen = false;
     buildMode = 'chain';
     drawRoadClass = 'local';
     lineStyle = 'curve';
@@ -787,6 +794,9 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     entry.setAttribute('aria-expanded', 'false');
     panel.hidden = true;
     contextBar.hidden = true;
+    propertiesPanel.hidden = true;
+    layers.hidden = true;
+    positionContextBar();
     delete canvas.dataset.tool;
     delete canvas.dataset.layer;
     delete canvas.dataset.mode;
@@ -804,8 +814,11 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     document.body.classList.add('is-editing');
     entry.setAttribute('aria-expanded', 'true');
     panel.hidden = false;
+    contextBar.hidden = false;
+    propertiesPanel.hidden = true;
     setCollapsed(false);
     render();
+    positionContextBar();
     scene.fit(false);
     tools.querySelector('[data-tool="select"]').focus({ preventScroll: true });
   });
@@ -820,6 +833,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   function startDraft(kind, options = {}) {
     // 开始新草稿时退出曲线编辑，避免旧手柄抢走新手势。
     mode = null;
+    propertiesOpen = false;
     draft = {
       kind,
       anchors: [],
@@ -835,6 +849,10 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
 
   function setTool(next) {
     mode = null;
+    propertiesOpen = false;
+    layerMenuOpen = false;
+    // 进入绘制工具后不再保留对象操作，底栏只显示当前绘制选项。
+    if (next !== 'select') { selected = null; segment = null; }
     if (draft && !draft.stashed) draft.stashed = true;
     tool = next;
     if (next === 'road' || next === 'line') {
@@ -851,11 +869,27 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   });
 
   // 图层只是显示 / 拾取偏好，不切换工具，也不打断草稿。
+  layerToggle.addEventListener('click', () => {
+    if (!editor) return;
+    perform(() => { layerMenuOpen = !layerMenuOpen; });
+  });
+
   layers.addEventListener('click', ev => {
     const btn = ev.target.closest('[data-layer]');
-    if (!editor || !btn || btn.dataset.layer === layer) return;
-    perform(() => { layer = btn.dataset.layer; });
+    if (!editor || !btn) return;
+    perform(() => {
+      layer = btn.dataset.layer;
+      layerMenuOpen = false;
+    });
   });
+
+  // 点竖栏外的任何位置都收起图层菜单。
+  document.addEventListener('pointerdown', ev => {
+    if (!editor || !layerMenuOpen) return;
+    if (ev.target.closest('#editorLayerToggle, #editorLayers')) return;
+    layerMenuOpen = false;
+    render();
+  }, true);
 
   drawClass.addEventListener('click', ev => {
     const btn = ev.target.closest('[data-class]');
@@ -888,8 +922,6 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     });
   }
 
-  undo.addEventListener('click', () => history('undo'));
-  redo.addEventListener('click', () => history('redo'));
   $('editorCancel').addEventListener('click', () => { if (editor) close(false); });
   apply.addEventListener('click', () => {
     if (!editor || draft?.anchors.length) return;
@@ -956,32 +988,13 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     selected = null;
     segment = null;
     mode = null;
+    propertiesOpen = false;
   }
-
-  $('removeNode').addEventListener('click', () => {
-    if (editor && selected?.kind === 'node') perform(removeSelected);
-  });
-  $('removeRoad').addEventListener('click', () => {
-    if (editor && selected?.kind === 'road') perform(removeSelected);
-  });
-  $('removeLine').addEventListener('click', () => {
-    if (editor && selected?.kind === 'line') perform(removeSelected);
-  });
 
   function resetCurveToStraight() {
     if (!segment) return;
     editor.updateCurves([changeOf(segment, null)]);
   }
-
-  resetCurve.addEventListener('click', () => {
-    if (!editor || mode !== 'curve') return;
-    perform(resetCurveToStraight);
-  });
-
-  linkCurves.addEventListener('change', () => {
-    curveLink = linkCurves.checked;
-    if (editor) render();
-  });
 
   lineColor.addEventListener('input', () => {
     const line = editor && !lineForm.hidden && selectedLine();
@@ -999,6 +1012,12 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     perform(() => editor.updateLine(selected.id, {
       name: lineName.value.trim(), color: lineColor.value, trainCount: lineTrainCount.valueAsNumber
     }));
+  });
+
+  closeProperties.addEventListener('click', () => {
+    if (!editor) return;
+    propertiesOpen = false;
+    render();
   });
 
   // ---------- 上下文操作条 ----------
@@ -1132,8 +1151,19 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       // 对象操作一律回到选择模式：先切了画路工具再点操作条也不会把工具留在绘制态。
       if (!name.startsWith('draft-') && tool !== 'select') { tool = 'select'; draft = null; }
       switch (name) {
+        case 'undo':
+          if (!editor.canUndo || (draft && !draft.stashed)) break;
+          editor.undo();
+          mode = null;
+          break;
+        case 'redo':
+          if (!editor.canRedo || (draft && !draft.stashed)) break;
+          editor.redo();
+          mode = null;
+          break;
         case 'move':
           if (selected?.kind !== 'node') throw new Error('请先选中一个路口。');
+          propertiesOpen = false;
           mode = 'move';
           break;
         case 'delete':
@@ -1141,6 +1171,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
           break;
         case 'curve':
           if (!segment) throw new Error('请先点选一条道路或一段轨道。');
+          propertiesOpen = false;
           mode = 'curve';
           break;
         case 'curve-done':
@@ -1154,6 +1185,10 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
           break;
         case 'extend-tail':
           startExtend(true);
+          break;
+        case 'properties':
+          if (!selected) throw new Error('请先选中一个对象。');
+          propertiesOpen = !propertiesOpen;
           break;
         case 'mode-done':
           mode = null;
@@ -1724,9 +1759,11 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       ev.preventDefault();
       // 先取消拖动，再取消子模式 / 暂存整笔，最后才关闭编辑器。
       if (drag) { drag = null; render(); return true; }
+      if (layerMenuOpen) { perform(() => { layerMenuOpen = false; }); return true; }
       if (mode) { perform(() => { mode = null; }); return true; }
       if (draft && !draft.stashed) { perform(() => { draft.stashed = true; tool = 'select'; }); return true; }
       if (draft) { perform(() => { draft = null; }); return true; }
+      if (propertiesOpen) { perform(() => { propertiesOpen = false; }); return true; }
       if (tool !== 'select') { perform(() => { tool = 'select'; }); return true; }
       if (selected) { perform(() => { selected = null; segment = null; }); return true; }
       close(false);

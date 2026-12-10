@@ -42,7 +42,13 @@
       <symbol id="i-curve" viewBox="0 0 24 24"><path d="M4 18C4 9 20 15 20 6"/><circle cx="4" cy="18" r="1.8" fill="currentColor" stroke="none"/><circle cx="20" cy="6" r="1.8" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
       <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4.5 11.5 9 16"/><path d="M4.5 11.5H14a5.5 5.5 0 0 1 0 11h-3"/></symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 7l4.5 4.5L15 16"/><path d="M19.5 11.5H10a5.5 5.5 0 0 0 0 11h3"/></symbol>
       <symbol id="i-extend" viewBox="0 0 24 24"><path d="M4 12h9"/><path d="M9.5 8.5L13 12l-3.5 3.5"/><path d="M18 6v12"/></symbol>
+      <symbol id="i-extend-head" viewBox="0 0 24 24"><path d="M20 12h-9"/><path d="M14.5 8.5L11 12l3.5 3.5"/><path d="M6 6v12"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 14.5l6-6 6 6"/></symbol>
+      <symbol id="i-chain" viewBox="0 0 24 24"><path d="M4.5 18.5l5-6 5 4 5-8"/><circle cx="4.5" cy="18.5" r="1.6" fill="currentColor" stroke="none"/><circle cx="9.5" cy="12.5" r="1.6" fill="currentColor" stroke="none"/><circle cx="14.5" cy="16.5" r="1.6" fill="currentColor" stroke="none"/><circle cx="19.5" cy="8.5" r="1.6" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-single" viewBox="0 0 24 24"><path d="M5.5 18.5l13-13"/><circle cx="5.5" cy="18.5" r="1.9" fill="currentColor" stroke="none"/><circle cx="18.5" cy="5.5" r="1.9" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-line" viewBox="0 0 24 24"><path d="M4.5 19.5L19.5 4.5"/><circle cx="4.5" cy="19.5" r="1.6" fill="currentColor" stroke="none"/><circle cx="19.5" cy="4.5" r="1.6" fill="currentColor" stroke="none"/></symbol>
     </defs>
   </svg>
 
@@ -264,61 +270,106 @@
     </aside>
 
     <aside id="networkEditor" aria-labelledby="editorTitle" hidden>
-      <div class="panel-head">
-        <h2 id="editorTitle">路网编辑器</h2>
-        <div class="head-actions">
-          <span class="badge">草稿 · 仿真暂停</span>
-          <button id="toggleEditor" class="icon-btn" aria-label="折叠路网编辑器" aria-controls="editorBody" aria-expanded="true">–</button>
+      <h2 id="editorTitle" class="sr-only">路网编辑器</h2>
+      <button id="toggleEditor" class="editor-rail-head" type="button" aria-label="折叠路网编辑器" aria-controls="editorBody" aria-expanded="true" title="收起路网编辑器">
+        <svg class="ico" aria-hidden="true"><use href="#i-chevron"/></svg>
+      </button>
+      <div class="panel-body editor-rail-body" id="editorBody">
+        <div class="editor-rail-group editor-rail-layer">
+          <button id="editorLayerToggle" class="editor-rail-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="editorLayers" title="图层：道路">
+            <svg class="ico" aria-hidden="true"><use id="editorLayerIcon" href="#i-road"/></svg>
+            <span id="editorLayerLabel">图层</span>
+          </button>
+          <div id="editorLayers" class="editor-layer-menu" role="group" aria-label="图层面板" hidden>
+            <button class="editor-layer-option" type="button" data-layer="road" aria-pressed="true">
+              <svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>道路图层</span>
+            </button>
+            <button class="editor-layer-option" type="button" data-layer="metro" aria-pressed="false">
+              <svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>地铁图层</span>
+            </button>
+          </div>
+        </div>
+        <span class="editor-rail-divider" aria-hidden="true"></span>
+        <div class="editor-rail-group">
+          <button class="editor-rail-btn" id="editorCancel" type="button" aria-label="退出编辑器" title="退出并放弃改动"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg><span>退出</span></button>
+          <button class="editor-rail-btn editor-rail-primary" id="editorApply" type="button" aria-label="应用路网" title="应用路网"><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg><span>应用</span><i class="editor-rail-dirty" id="editorDirtyDot" aria-hidden="true" hidden></i></button>
         </div>
       </div>
-      <div class="panel-body" id="editorBody">
-        <div class="segmented" id="editorTools" role="group" aria-label="编辑工具">
-          <button class="seg-btn" type="button" data-tool="select" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-select"/></svg><span>选择</span></button>
-          <button class="seg-btn" type="button" data-tool="node" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-node"/></svg><span>加路口</span></button>
-          <button class="seg-btn" type="button" data-tool="road" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>画道路</span></button>
-          <button class="seg-btn" type="button" data-tool="line" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>新建地铁</span></button>
+    </aside>
+
+    <!-- 底部工具栏：左侧工具固定，其余选项随绘制状态或选中对象切换 -->
+    <div id="editorContext" role="toolbar" aria-label="路网编辑工具与对象操作" hidden>
+      <div class="ctx-status" id="editorStatus" hidden>
+        <span class="ctx-status-dot" aria-hidden="true"></span>
+        <p id="editorHint" class="ctx-hint" aria-live="polite"></p>
+        <p id="editorError" class="ctx-error" role="alert"></p>
+      </div>
+      <div class="ctx-main">
+        <div class="segmented ctx-tools" id="editorTools" role="group" aria-label="编辑工具">
+          <button class="seg-btn ctx-tool" type="button" data-tool="select" aria-pressed="true" aria-label="选择" title="选择"><svg class="ico" aria-hidden="true"><use href="#i-select"/></svg><span>选择</span></button>
+          <button class="seg-btn ctx-tool" type="button" data-tool="node" aria-pressed="false" aria-label="加路口" title="加路口"><svg class="ico" aria-hidden="true"><use href="#i-node"/></svg><span>加路口</span></button>
+          <button class="seg-btn ctx-tool" type="button" data-tool="road" aria-pressed="false" aria-label="画道路" title="画道路"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>画道路</span></button>
+          <button class="seg-btn ctx-tool" type="button" data-tool="line" aria-pressed="false" aria-label="新建地铁" title="新建地铁"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>新建地铁</span></button>
         </div>
-        <div class="segmented" id="editorLayers" role="group" aria-label="显示与拾取图层">
-          <button class="seg-btn" type="button" data-layer="road" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>道路图层</span></button>
-          <button class="seg-btn" type="button" data-layer="metro" aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-train"/></svg><span>地铁图层</span></button>
-        </div>
-        <div id="roadDrawing" class="editor-form editor-section" hidden>
-          <div class="segmented editor-full" id="buildMode" role="group" aria-label="建造模式">
-            <button class="seg-btn" type="button" data-build="chain" aria-pressed="true"><span>连续建造</span></button>
-            <button class="seg-btn" type="button" data-build="single" aria-pressed="false"><span>单段建造</span></button>
+        <div class="ctx-options" id="roadDrawing" hidden>
+          <div class="segmented ctx-group" id="buildMode" role="group" aria-label="建造模式">
+            <button class="seg-btn ctx-option" type="button" data-build="chain" aria-pressed="true" aria-label="连续建造" title="连续建造"><svg class="ico" aria-hidden="true"><use href="#i-chain"/></svg><span>连续建造</span></button>
+            <button class="seg-btn ctx-option" type="button" data-build="single" aria-pressed="false" aria-label="单段建造" title="单段建造"><svg class="ico" aria-hidden="true"><use href="#i-single"/></svg><span>单段建造</span></button>
           </div>
-          <div class="segmented editor-full" id="lineStyle" role="group" aria-label="线型">
-            <button class="seg-btn" type="button" data-style="curve" aria-pressed="true"><span>曲线</span></button>
-            <button class="seg-btn" type="button" data-style="straight" aria-pressed="false"><span>直线</span></button>
+          <div class="segmented ctx-group" id="lineStyle" role="group" aria-label="线型">
+            <button class="seg-btn ctx-option" type="button" data-style="curve" aria-pressed="true" aria-label="曲线" title="曲线"><svg class="ico" aria-hidden="true"><use href="#i-curve"/></svg><span>曲线</span></button>
+            <button class="seg-btn ctx-option" type="button" data-style="straight" aria-pressed="false" aria-label="直线" title="直线"><svg class="ico" aria-hidden="true"><use href="#i-line"/></svg><span>直线</span></button>
           </div>
-          <div class="segmented editor-full editor-classes" id="drawRoadClass" role="group"
+          <div class="segmented ctx-group ctx-classes" id="drawRoadClass" role="group"
             aria-label="绘制道路等级" aria-describedby="drawRoadSpeed">
-            <button class="seg-btn" type="button" data-class="local" aria-pressed="true"><span>支路</span></button>
-            <button class="seg-btn" type="button" data-class="collector" aria-pressed="false"><span>次干路</span></button>
-            <button class="seg-btn" type="button" data-class="arterial" aria-pressed="false"><span>主干路</span></button>
-            <button class="seg-btn" type="button" data-class="expressway" aria-pressed="false"><span>快速路</span></button>
-            <button class="seg-btn" type="button" data-class="ramp" aria-pressed="false"><span>匝道</span></button>
+            <button class="seg-btn ctx-option" type="button" data-class="local" aria-pressed="true" aria-label="支路" title="支路 · 默认 40 km/h"><span class="class-mark class-local" aria-hidden="true"></span><span>支路</span></button>
+            <button class="seg-btn ctx-option" type="button" data-class="collector" aria-pressed="false" aria-label="次干路" title="次干路 · 默认 50 km/h"><span class="class-mark class-collector" aria-hidden="true"></span><span>次干路</span></button>
+            <button class="seg-btn ctx-option" type="button" data-class="arterial" aria-pressed="false" aria-label="主干路" title="主干路 · 默认 60 km/h"><span class="class-mark class-arterial" aria-hidden="true"></span><span>主干路</span></button>
+            <button class="seg-btn ctx-option" type="button" data-class="expressway" aria-pressed="false" aria-label="快速路" title="快速路 · 默认 100 km/h"><span class="class-mark class-expressway" aria-hidden="true"></span><span>快速路</span></button>
+            <button class="seg-btn ctx-option" type="button" data-class="ramp" aria-pressed="false" aria-label="匝道" title="匝道 · 默认 40 km/h"><span class="class-mark class-ramp" aria-hidden="true"></span><span>匝道</span></button>
           </div>
-          <output id="drawRoadSpeed" class="editor-note editor-full" for="drawRoadClass"></output>
+          <output id="drawRoadSpeed" class="sr-only" for="drawRoadClass"></output>
         </div>
-        <p id="editorHint" class="editor-note" aria-live="polite"></p>
-        <p id="editorSelection" class="editor-note" aria-live="polite" hidden></p>
-        <div id="curveTools" class="editor-form editor-section" hidden>
-          <p id="curveNote" class="editor-note editor-full"></p>
-          <label class="editor-check editor-full"><input id="linkCurves" type="checkbox" checked /> 顺接联动（仅非分叉路口 / 同一线路）</label>
-          <div class="editor-buttons">
-            <button class="btn" type="button" id="resetCurve">重置为直线</button>
-          </div>
+        <div class="ctx-actions">
+          <button class="ctx-btn" type="button" data-action="move" aria-label="移动路口" title="移动路口"><svg class="ico" aria-hidden="true"><use href="#i-move"/></svg><span>移动路口</span></button>
+          <button class="ctx-btn" type="button" data-action="curve" aria-label="编辑曲线" title="编辑曲线"><svg class="ico" aria-hidden="true"><use href="#i-curve"/></svg><span>编辑曲线</span></button>
+          <button class="ctx-btn" type="button" data-action="curve-done" aria-label="完成曲线" title="完成曲线"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>完成曲线</span></button>
+          <button class="ctx-btn" type="button" data-action="curve-reset" aria-label="重置直线" title="重置直线"><svg class="ico" aria-hidden="true"><use href="#i-line"/></svg><span>重置直线</span></button>
+          <button class="ctx-btn" type="button" data-action="curve-link" aria-pressed="true" aria-label="顺接联动" title="顺接联动"><svg class="ico" aria-hidden="true"><use href="#i-swap"/></svg><span>顺接联动</span></button>
+          <button class="ctx-btn" type="button" data-action="extend-head" aria-label="从首站延长" title="从首站延长"><svg class="ico" aria-hidden="true"><use href="#i-extend-head"/></svg><span>从首站延长</span></button>
+          <button class="ctx-btn" type="button" data-action="extend-tail" aria-label="从末站延长" title="从末站延长"><svg class="ico" aria-hidden="true"><use href="#i-extend"/></svg><span>从末站延长</span></button>
+          <button class="ctx-btn" type="button" data-action="properties" aria-label="属性" title="属性"><svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg><span>属性</span></button>
+          <button class="ctx-btn" id="editorUndo" type="button" data-action="undo" aria-label="撤销" title="撤销（Ctrl+Z）"><svg class="ico" aria-hidden="true"><use href="#i-undo"/></svg><span>撤销</span></button>
+          <button class="ctx-btn" id="editorRedo" type="button" data-action="redo" aria-label="重做" title="重做"><svg class="ico" aria-hidden="true"><use href="#i-redo"/></svg><span>重做</span></button>
+          <button class="ctx-btn ctx-danger" type="button" data-action="delete" aria-label="删除" title="删除"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>删除</span></button>
+          <button class="ctx-btn ctx-primary" type="button" data-action="mode-done" aria-label="完成移动" title="完成移动"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>完成移动</span></button>
+          <button class="ctx-btn ctx-primary" type="button" data-action="draft-finish" aria-label="完成" title="完成"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>完成</span></button>
+          <button class="ctx-btn" type="button" data-action="draft-undo" aria-label="撤销锚点" title="撤销锚点"><svg class="ico" aria-hidden="true"><use href="#i-undo"/></svg><span>撤销锚点</span></button>
+          <button class="ctx-btn" type="button" data-action="draft-resume" aria-label="继续绘制" title="继续绘制"><svg class="ico" aria-hidden="true"><use href="#i-play"/></svg><span>继续绘制</span></button>
+          <button class="ctx-btn ctx-danger" type="button" data-action="draft-discard" aria-label="放弃草稿" title="放弃草稿"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>放弃草稿</span></button>
         </div>
+      </div>
+    </div>
+
+    <!-- 属性浮层：选中对象后由底栏的属性按钮打开 -->
+    <section id="editorProperties" class="editor-properties" aria-labelledby="editorPropertiesTitle" hidden>
+      <header class="editor-properties-head">
+        <svg class="ico" aria-hidden="true"><use href="#i-sliders"/></svg>
+        <div class="editor-properties-heading">
+          <b id="editorPropertiesTitle">属性</b>
+          <p id="editorSelection" class="editor-selection" aria-live="polite" hidden></p>
+        </div>
+        <button class="icon-btn" id="closeProperties" type="button" aria-label="关闭属性" title="关闭属性"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </header>
+      <div class="editor-properties-body">
         <form id="nodeProperties" class="editor-form" hidden>
-          <label class="editor-check"><input id="nodeSignalized" type="checkbox" /> 信号灯</label>
-          <label class="editor-check"><input id="nodeExpress" type="checkbox" /> 高架路口</label>
-          <label class="editor-check"><input id="nodeHome" type="checkbox" /> 居住锚点</label>
-          <label class="editor-check"><input id="nodeWork" type="checkbox" /> 工作锚点</label>
-          <div class="editor-buttons">
-            <button class="btn" type="submit">保存路口</button>
-            <button class="btn editor-danger" type="button" id="removeNode">删除路口</button>
+          <div class="editor-checks editor-full">
+            <label class="editor-check"><input id="nodeSignalized" type="checkbox" /> 信号灯</label>
+            <label class="editor-check"><input id="nodeExpress" type="checkbox" /> 高架路口</label>
+            <label class="editor-check"><input id="nodeHome" type="checkbox" /> 居住锚点</label>
+            <label class="editor-check"><input id="nodeWork" type="checkbox" /> 工作锚点</label>
           </div>
+          <button class="btn editor-save editor-full" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
         </form>
         <form id="roadProperties" class="editor-form" hidden>
           <div class="segmented editor-full editor-classes" id="roadClass" role="group" aria-label="道路等级">
@@ -332,12 +383,9 @@
             <input id="roadSpeed" type="number" inputmode="decimal" min="10" step="any" required />
           </label>
           <label class="editor-check"><input id="roadWalkable" type="checkbox" /> 允许步行</label>
-          <div class="editor-buttons">
-            <button class="btn" type="submit">保存道路</button>
-            <button class="btn editor-danger" type="button" id="removeRoad">删除道路</button>
-          </div>
+          <button class="btn editor-save editor-full" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
         </form>
-        <form id="lineProperties" class="editor-form editor-section" aria-label="地铁线路属性" hidden>
+        <form id="lineProperties" class="editor-form" aria-label="地铁线路属性" hidden>
           <label class="editor-full">线路名称
             <input id="lineName" type="text" required />
           </label>
@@ -347,41 +395,10 @@
           <label>列车数
             <input id="lineTrainCount" type="number" inputmode="numeric" min="1" max="12" step="1" required />
           </label>
-          <div class="editor-buttons">
-            <button class="btn" type="submit">保存线路属性</button>
-            <button class="btn editor-danger" type="button" id="removeLine">删除线路</button>
-          </div>
+          <button class="btn editor-save editor-full" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
         </form>
-        <p id="editorError" class="editor-note" role="alert"></p>
       </div>
-      <div class="row editor-actions">
-        <button class="btn" id="editorUndo">撤销</button>
-        <button class="btn" id="editorRedo">重做</button>
-        <button class="btn" id="editorCancel">取消</button>
-        <button class="btn primary" id="editorApply">应用路网</button>
-      </div>
-    </aside>
-
-    <!-- 上下文操作条：桌面固定悬浮在地图上方，移动端用同一组按钮 -->
-    <div id="editorContext" role="toolbar" aria-label="对象操作" hidden>
-      <span id="editorContextLabel" class="ctx-label"></span>
-      <div class="ctx-actions">
-        <button class="ctx-btn" type="button" data-action="move"><svg class="ico" aria-hidden="true"><use href="#i-move"/></svg><span>移动路口</span></button>
-        <button class="ctx-btn" type="button" data-action="curve"><svg class="ico" aria-hidden="true"><use href="#i-curve"/></svg><span>编辑曲线</span></button>
-        <button class="ctx-btn" type="button" data-action="curve-done"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>完成曲线</span></button>
-        <button class="ctx-btn" type="button" data-action="curve-reset"><svg class="ico" aria-hidden="true"><use href="#i-curve"/></svg><span>重置直线</span></button>
-        <button class="ctx-btn" type="button" data-action="curve-link" aria-pressed="true"><svg class="ico" aria-hidden="true"><use href="#i-swap"/></svg><span>顺接联动</span></button>
-        <button class="ctx-btn" type="button" data-action="extend-head"><svg class="ico" aria-hidden="true"><use href="#i-extend"/></svg><span>从首站延长</span></button>
-        <button class="ctx-btn" type="button" data-action="extend-tail"><svg class="ico" aria-hidden="true"><use href="#i-extend"/></svg><span>从末站延长</span></button>
-        <button class="ctx-btn ctx-danger" type="button" data-action="delete"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>删除</span></button>
-        <button class="ctx-btn ctx-primary" type="button" data-action="mode-done"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>完成移动</span></button>
-        <button class="ctx-btn" type="button" data-action="mode-cancel"><svg class="ico" aria-hidden="true"><use href="#i-close"/></svg><span>取消</span></button>
-        <button class="ctx-btn ctx-primary" type="button" data-action="draft-finish"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>完成</span></button>
-        <button class="ctx-btn" type="button" data-action="draft-undo"><svg class="ico" aria-hidden="true"><use href="#i-undo"/></svg><span>撤销锚点</span></button>
-        <button class="ctx-btn" type="button" data-action="draft-resume"><svg class="ico" aria-hidden="true"><use href="#i-road"/></svg><span>继续绘制</span></button>
-        <button class="ctx-btn ctx-danger" type="button" data-action="draft-discard"><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>放弃草稿</span></button>
-      </div>
-    </div>
+    </section>
 
     <!-- 底部悬浮主菜单：一级分类，点开才是二级面板 -->
     <nav id="dock" class="dock" aria-label="主菜单">
