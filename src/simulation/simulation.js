@@ -35,7 +35,7 @@ function newDrivingStats() {
 }
 
 // 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
-// population 是实例级配置（1–1000 的整数，默认 400），与路网解耦：
+// population 是实例级配置（1–5000 的整数，默认 400），与路网解耦：
 // 路网只提供居住/就业锚点，人数不写回 definition，也不从路网推导。
 // 传入 snapshot 时以存档里记录的人数为准（没有该字段的旧存档按 400 兼容）。
 export function createSimulation({

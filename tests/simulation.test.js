@@ -68,7 +68,7 @@ test('默认初始化 400 人，各居住组和就业中心都有通勤者，出
 test('人数是实例配置：按选项生成对应人数，与路网解耦，默认仍是 400', () => {
   const definition = createDefaultNetworkDefinition();
   const network = buildEditedNetwork(JSON.parse(JSON.stringify(definition)));
-  for (const count of [1, 25, 1000]) {
+  for (const count of [1, 25, 1000, POPULATION_MAX]) {
     const sim = createSimulation({ network, random: mulberry32(1), population: count });
     sim.reset();
     assert.equal(sim.population, count);
@@ -139,9 +139,9 @@ test('非通勤人流存档可续跑，读旧档可补齐，不能步行的路�
   assert.deepEqual(noWalk.leisureWalkers, []);
 });
 
-test('人数超出 1–1000 或不是整数时被拒绝', () => {
+test('人数超出 1–5000 或不是整数时被拒绝', () => {
   assert.equal(POPULATION_MIN, 1);
-  assert.equal(POPULATION_MAX, 1000);
+  assert.equal(POPULATION_MAX, 5000);
   for (const bad of [0, -1, POPULATION_MAX + 1, 2.5, NaN, Infinity, null, '400x', '']) {
     assert.throws(() => createSimulation({ population: bad }), /人口数量无效/, `不应接受 ${JSON.stringify(bad)}`);
   }
