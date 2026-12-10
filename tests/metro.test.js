@@ -251,11 +251,17 @@ test('同站对的直线和不同曲线不会误判为共享轨道', () => {
     { id: 0, stationIds: [10, 20] },
     { id: 1, stationIds: [10, 20], controls: { '10:20': { x: 50, y: 120 } } },
     { id: 2, stationIds: [20, 10], controls: { '10:20': { x: 50, y: 120 } } },
-    { id: 3, stationIds: [20, 10], controls: { '10:20': { x: 50, y: -40 } } }
+    { id: 3, stationIds: [20, 10], controls: { '10:20': { x: 50, y: -40 } } },
+    { id: 4, stationIds: [10, 20], controls: { '10:20': [{ x: 30, y: 10 }, { x: 65, y: 75 }] } },
+    { id: 5, stationIds: [20, 10], controls: { '10:20': [{ x: 30, y: 10 }, { x: 65, y: 75 }] } },
+    { id: 6, stationIds: [10, 20], controls: { '10:20': [{ x: 30, y: 10 }, { x: 65, y: 78 }] } }
   ];
   const { segments } = metroTrackGeometry(nodes, stations, lines, 1);
-  assert.equal(segments.length, 4);
-  const [straight, north, reverse, south] = lines.map(line => segments.find(s => s.line.id === line.id));
+  assert.equal(segments.length, 7);
+  const [straight, north, reverse, south, cubic, cubicReverse, different] = lines.map(line => segments.find(s => s.line.id === line.id));
+  assert.equal(cubic.offset, -2);
+  assert.equal(cubicReverse.offset, 2);
+  assert.equal(different.offset, 0);
   assert.equal(straight.a.y, STATION_OFFSET);
   assert.equal(south.a.y, STATION_OFFSET);
   assert.ok(Math.abs(north.a.y - STATION_OFFSET) > 0.5);

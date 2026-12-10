@@ -1,5 +1,5 @@
 import { METRO_DWELL, METRO_SPEED, M_PER_PX } from './constants.js';
-import { createCurve, curvePointAt, trackKey } from './geometry.js';
+import { createCurve, curvePointAt, reverseControl, trackKey } from './geometry.js';
 import { clamp, lerp } from './utils.js';
 
 export const STATION_OFFSET = 40;
@@ -32,8 +32,9 @@ export function createMetroNetwork(definition, runtimeBySource, nodes, walk) {
       if (i > 0) {
         const a = stops[i - 1];
         const b = stops[i];
-        // 控制点按无序站对存档，两个方向的列车走同一条物理曲线。
-        const control = line.controls?.[trackKey(a.id, b.id)] ?? null;
+        // 控制点按无序站对存档，且统一以站 ID 小到大为方向；运行曲线按实际行进方向翻转。
+        const stored = line.controls?.[trackKey(a.id, b.id)] ?? null;
+        const control = a.id < b.id ? stored : reverseControl(stored);
         const curve = createCurve(a, b, control);
         segments.push({ from: a.id, to: b.id, curve, control });
         stationPositions.push(stationPositions.at(-1) + curve.length * M_PER_PX);

@@ -522,9 +522,53 @@ body.traffic-on .dock-btn[data-tab="layers"]::after{
 #networkEditor.collapsed .editor-actions{display:none}
 .editor-actions{flex:none;margin:0;padding:8px 14px 12px;border-top:1px solid var(--line)}
 
+/* ---------- 上下文操作条：桌面固定悬浮在地图下方 ---------- */
+#editorContext{
+  position:absolute;z-index:21;left:50%;transform:translateX(-50%);
+  bottom:calc(20px + var(--safe-b));
+  max-width:min(760px,calc(100vw - 24px));
+  display:flex;align-items:center;gap:8px;
+  padding:6px 8px;border-radius:14px;
+  background:var(--panel-strong);border:1px solid var(--line-strong);
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);
+  pointer-events:auto;
+}
+#editorContext[hidden]{display:none}
+.ctx-label{
+  flex:0 1 auto;min-width:0;max-width:24ch;padding-left:4px;
+  font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.ctx-label:empty{display:none}
+.ctx-actions{display:flex;gap:6px;min-width:0;overflow-x:auto;scrollbar-width:none}
+.ctx-actions::-webkit-scrollbar{display:none}
+.ctx-btn{
+  appearance:none;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:36px;padding:0 12px;border-radius:10px;cursor:pointer;white-space:nowrap;
+  border:1px solid var(--line);
+  background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
+  color:var(--text);font:inherit;font-size:12px;font-weight:600;
+  transition:transform .14s var(--ease),border-color .18s var(--ease),background .18s var(--ease);
+}
+.ctx-btn .ico{width:16px;height:16px}
+.ctx-btn[hidden]{display:none}
+.ctx-btn:hover{border-color:var(--accent);background:linear-gradient(180deg,rgba(56,189,248,.2),rgba(56,189,248,.1))}
+.ctx-btn:active{transform:scale(.97)}
+.ctx-btn:disabled{opacity:.42;cursor:default}
+.ctx-btn:focus-visible{outline:2px solid rgba(56,189,248,.75);outline-offset:2px}
+.ctx-btn[aria-pressed="true"]{
+  color:#fde68a;background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.45);
+}
+.ctx-btn.ctx-primary{
+  background:linear-gradient(180deg,rgba(56,189,248,.26),rgba(56,189,248,.14));
+  border-color:rgba(56,189,248,.45);color:#bae6fd;
+}
+.ctx-btn.ctx-danger{color:#fca5a5}
+
 /* 编辑态：只留编辑器与视图工具条 */
 body.is-editing :is(#dock,#controls,#inspector,#navField,#followBtn){display:none}
 body.is-editing canvas[data-tool]:not([data-tool="select"]){cursor:crosshair}
+body.is-editing canvas[data-mode="move"]{cursor:move}
 body.is-editing canvas.dragging{cursor:grabbing}
 
 @media (prefers-reduced-motion:reduce){
@@ -621,6 +665,16 @@ body.is-editing canvas.dragging{cursor:grabbing}
   #editorTools .seg-btn{flex:0 0 auto;width:68px;min-height:52px;font-size:11px}
   .editor-actions .btn{min-height:38px}
   .editor-form input:not([type=checkbox]),.editor-form select{font-size:16px}
+
+  /* 上下文操作条：移动端贴着底部面板上沿，按钮横向滑动 */
+  #editorContext{
+    left:calc(8px + var(--safe-l));right:calc(8px + var(--safe-r));
+    transform:none;max-width:none;
+    bottom:calc(var(--editor-panel-h, 0px) + 18px + var(--safe-b));
+    padding:5px 6px;gap:6px;
+  }
+  .ctx-label{display:none}
+  .ctx-btn{min-height:40px;padding:0 12px;font-size:12.5px}
 }
 
 @keyframes sheet-up{

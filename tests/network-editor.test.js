@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 
 import { createDefaultNetworkDefinition } from '../src/simulation/network.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
-import { bezierPoint, createCurve, trackKey } from '../src/simulation/geometry.js';
+import { bezierPoint, createCurve, cubicControls, curvePointAt, reverseCurve, trackKey } from '../src/simulation/geometry.js';
+import { metroTrackGeometry } from '../src/render/editor-overlay.js';
+import { linkedCurveChanges, smoothPathControls, withDraftHandle } from '../src/ui/editor-controls.js';
 import {
   ARTERIAL_SPEED, COLLECTOR_SPEED, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_DEFAULT_SPEEDS
 } from '../src/simulation/constants.js';
@@ -493,4 +495,170 @@ test('地铁轨道曲率按相邻站保存，列车弧长和朝向随曲线改�
   assert.equal(editor.draft.lines[0].controls, undefined);
   doc.lines[0].controls['0:2'] = control;
   assert.throws(() => buildEditedNetwork(doc), /相邻车站/);
+});
+
+const cubic = [{ x: 90, y: 120 }, { x: 210, y: 20 }];
+
+function assertPointNear(actual, expected, tolerance) {
+  assertNear(actual.x, expected.x, tolerance);
+  assertNear(actual.y, expected.y, tolerance);
+}
+
+test('二次曲线提升后形状不变，三次曲线反向保留弧长及相反切线', () => {
+  const [a, b] = curveFixture().nodes;
+  const legacy = { x: 120, y: 100 };
+  const elevated = cubicControls(a, b, legacy);
+  for (const t of [0, 0.1, 0.33, 0.67, 0.9, 1]) {
+    assertPointNear(bezierPoint(a, b, elevated, t), bezierPoint(a, b, legacy, t));
+  }
+  const curve = createCurve(a, b, cubic);
+  const reverse = reverseCurve(curve);
+  assert.deepEqual(reverse.control, [...cubic].reverse());
+  assert.equal(reverse.length, curve.length);
+  for (const fraction of [0, 0.12, 0.5, 0.7, 1]) {
+    const p = curvePointAt(curve, curve.length * fraction);
+    const q = curvePointAt(reverse, curve.length * (1 - fraction));
+    assertPointNear(p, q);
+    assertNear(p.ux, -q.ux);
+    assertNear(p.uy, -q.uy);
+  }
+});
+
+test('非对称三次道路拆分保持形状，双向车道和步行使用同一曲线', () => {
+  const editor = createNetworkEditor(curveFixture());
+  editor.updateRoad(0, { control: cubic });
+  const [a, b] = editor.draft.nodes;
+  const t = 0.37;
+  const split = bezierPoint(a, b, cubic, t);
+  const nodeId = editor.splitRoad(0, split.x, split.y);
+  const n = nodeById(editor, nodeId);
+  assertPointNear(n, split);
+  const head = editor.draft.roads.find(r => r.id === 0);
+  const tail = editor.draft.roads.find(r => r.from === nodeId);
+  for (const u of [0.1, 0.5, 0.9]) {
+    assertPointNear(bezierPoint(a, n, head.control, u), bezierPoint(a, b, cubic, t * u));
+    assertPointNear(bezierPoint(n, b, tail.control, u), bezierPoint(a, b, cubic, t + (1 - t) * u));
+  }
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+  editor.undo();
+  const net = buildEditedNetwork(editor.draft);
+  const [forward, reverse] = net.edges.filter(e => e.roadId === 0);
+  assert.equal(forward.lenPx, reverse.lenPx);
+  assertPointNear(net.roadPointAt(forward, forward.lenPx * 0.23), net.roadPointAt(reverse, reverse.lenPx * 0.77));
+  assert.ok(net.walk.pathBetweenNodes(forward.from, forward.to).points.some(p => p.y > 30));
+});
+
+test('多段画路与切线联动分别原子提交，失败不写草稿或历史', () => {
+  const editor = createNetworkEditor(curveFixture());
+  const original = structuredClone(editor.draft);
+  const a = { x: 900, y: 0 }, b = { x: 1200, y: 0 };
+  assert.throws(() => editor.addRoadPath([2, a, a], 'local', [null, null]));
+  assert.deepEqual(editor.draft, original);
+  assert.equal(editor.canUndo, false);
+  const roads = editor.addRoadPath([2, a, b], 'local', [null, null]);
+  assert.equal(roads.length, 2);
+  assert.equal(editor.draft.roads.find(r => r.id === roads[0]).to, editor.draft.roads.find(r => r.id === roads[1]).from);
+  editor.undo();
+  assert.deepEqual(editor.draft.roads, original.roads);
+  assert.deepEqual(editor.draft.nodes, original.nodes);
+  editor.redo();
+  const changes = [
+    { kind: 'road', id: roads[0], control: [{ x: 700, y: 0 }, { x: 800, y: -45 }] },
+    { kind: 'road', id: roads[1], control: [{ x: 1000, y: 45 }, { x: 1100, y: 0 }] }
+  ];
+  const straight = structuredClone(editor.draft);
+  assert.throws(() => editor.updateCurves([changes[0], { ...changes[1], control: [{ x: NaN, y: 0 }] }]));
+  assert.deepEqual(editor.draft, straight);
+  editor.updateCurves(changes);
+  const net = buildEditedNetwork(editor.draft);
+  const first = net.roadCurves.get(roads[0]);
+  const second = net.roadCurves.get(roads[1]);
+  const incoming = curvePointAt(first, first.length);
+  const outgoing = curvePointAt(second, 0);
+  assertNear(incoming.angle, outgoing.angle);
+  editor.undo();
+  assert.deepEqual(editor.draft, straight);
+});
+
+test('地铁路径允许从首站向外连续延伸，倒序运行与编辑预览使用同一轨道', () => {
+  const fixture = curveFixture();
+  fixture.nodes.push({ id: 3, x: -300, y: 0 }, { id: 4, x: -600, y: 0 });
+  const editor = createNetworkEditor(fixture);
+  const before = structuredClone(editor.draft);
+  const from = [{ x: -80, y: 140 }, { x: -210, y: 55 }];
+  const next = [{ x: -390, y: 25 }, { x: -510, y: 40 }];
+  assert.throws(() => editor.connectMetroPath([0, 3, 2], 0, [from, next]));
+  assert.deepEqual(editor.draft, before);
+  assert.equal(editor.canUndo, false);
+  assert.equal(editor.connectMetroPath([0, 3, 4], 0, [from, next]), 0);
+  assert.deepEqual(stationNodeIds(editor, 0), [4, 3, 0, 1, 2]);
+  const doc = JSON.parse(JSON.stringify(editor.draft));
+  assert.deepEqual(doc.lines[0].controls['0:3'], from);
+  const net = buildEditedNetwork(doc);
+  const segment = net.metro.lineById.get(0).segments.find(s => s.from === 3 && s.to === 0);
+  assert.deepEqual(segment.control, [...from].reverse());
+  const track = metroTrackGeometry(doc.nodes, doc.stations, doc.lines).segments.find(s => s.key === '0:3');
+  assertPointNear(curvePointAt(segment.curve, segment.curve.length * 0.7), curvePointAt(track.curve, track.curve.length * 0.3));
+  editor.undo();
+  assert.deepEqual(editor.draft.lines, before.lines);
+  assert.deepEqual(editor.draft.stations, before.stations);
+});
+
+test('移动路口只平移该端的三次道路和轨道手柄', () => {
+  const fixture = curveFixture();
+  fixture.roads[0].control = cubic;
+  fixture.roads[1].control = { x: 450, y: 80 };
+  fixture.lines[0].controls = { '0:1': cubic.map(p => ({ x: p.x, y: p.y + 40 })) };
+  const editor = createNetworkEditor(fixture);
+  editor.moveNode(1, 320, 12);
+  const draft = editor.draft;
+  assert.deepEqual(draft.roads[0].control, [cubic[0], { x: cubic[1].x + 20, y: cubic[1].y + 12 }]);
+  assert.deepEqual(draft.roads[1].control, fixture.roads[1].control);
+  assert.deepEqual(draft.lines[0].controls['0:1'], [fixture.lines[0].controls['0:1'][0],
+    { x: cubic[1].x + 20, y: cubic[1].y + 52 }]);
+  editor.undo();
+  assert.deepEqual(editor.draft.lines, fixture.lines);
+  assert.deepEqual(editor.draft.roads, fixture.roads);
+});
+
+test('三次曲线拒绝共线反折和非有限手柄', () => {
+  const editor = createNetworkEditor(curveFixture());
+  assert.throws(() => editor.updateRoad(0, { control: [{ x: 203, y: 0 }, { x: -401, y: 0 }] }), /曲线/);
+  assert.throws(() => editor.updateTrackCurve(0, 0, 1, [{ x: 100, y: 60 }, { x: 250, y: Infinity }]), /曲线/);
+  assert.equal(editor.canUndo, false);
+});
+
+const endpointAngles = (a, b, c, controls) => {
+  const left = createCurve(a, b, controls[0]);
+  const right = createCurve(b, c, controls[1]);
+  return [curvePointAt(left, left.length).angle, curvePointAt(right, 0).angle];
+};
+
+test('连续绘制自动顺接；草稿拖动共享端点手柄会更新两段且不改原预览', () => {
+  const points = [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 550, y: 140 }];
+  const controls = smoothPathControls(points);
+  assert.ok(controls.every(Array.isArray));
+  assertNear(...endpointAngles(...points, controls));
+  const before = structuredClone(controls);
+  const adjusted = withDraftHandle(points, controls, 1, 0, { x: 390, y: 57 });
+  assert.deepEqual(controls, before);
+  assertNear(...endpointAngles(...points, adjusted));
+  assert.notDeepEqual(adjusted, controls);
+});
+
+test('已建轨道只联动同线路相邻区段，分叉道路不联动', () => {
+  const fixture = curveFixture();
+  fixture.lines.push({ id: 1, name: 'M2', color: '#fbbf24', stationIds: [2, 1, 0], trainCount: 2 });
+  const track = { kind: 'track', lineId: 1, from: 0, to: 1 };
+  const trackControl = cubic.map(p => ({ x: p.x, y: p.y + 40 }));
+  const changes = linkedCurveChanges(track, trackControl, fixture, { index: 1 });
+  assert.equal(changes.length, 2);
+  assert.deepEqual({ ...changes[1], control: null }, { kind: 'track', lineId: 1, from: 1, to: 2, control: null });
+  assertNear(...endpointAngles(...fixture.nodes.map(n => ({ x: n.x, y: n.y + 40 })), changes.map(c => c.control)));
+  assert.equal(linkedCurveChanges(track, cubic, fixture, { index: 0 }).length, 1);
+  const road = { kind: 'road', id: 0 };
+  assert.equal(linkedCurveChanges(road, cubic, fixture, { index: 1 }).length, 2);
+  fixture.nodes.push({ id: 3, x: 300, y: 300 });
+  fixture.roads.push({ ...fixture.roads[1], id: 2, to: 3 });
+  assert.equal(linkedCurveChanges(road, cubic, fixture, { index: 1 }).length, 1);
 });

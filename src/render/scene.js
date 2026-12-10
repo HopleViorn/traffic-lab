@@ -10,7 +10,7 @@ import {
   fmtDistance
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
-import { curvePointAt, trackKey } from '../simulation/geometry.js';
+import { controlKey, curvePointAt, reverseControl, reverseCurve, trackKey } from '../simulation/geometry.js';
 import { drawEditorOverlay, drawRiver } from './editor-overlay.js';
 import { drawRoadTraffic, drawNavigationRoute } from './navigation-overlay.js';
 import { carPoint, trainPoint, personPoint, personAnchor, idleSpot, homeAnchor, workAnchor } from './agents.js';
@@ -38,12 +38,12 @@ function trackSegments(metro) {
   const groups = new Map();
   for (const line of metro.lines) {
     for (const segment of line.segments ?? []) {
-      const control = segment.control ?? null;
-      const key = `${trackKey(segment.from, segment.to)}|${control ? `${control.x},${control.y}` : ''}`;
+      const reverse = segment.from > segment.to;
+      const control = reverse ? reverseControl(segment.control) : segment.control;
+      const key = `${trackKey(segment.from, segment.to)}|${controlKey(control)}`;
       let group = groups.get(key);
       if (!group) {
         // 按站点编号从小到大统一方向，反向线路复用同一条几何。
-        const reverse = segment.from > segment.to;
         const points = reverse ? [...segment.curve.points].reverse() : segment.curve.points;
         group = { points, colors: [] };
         groups.set(key, group);
@@ -302,15 +302,6 @@ function strokePolyline(points, width, color) {
   ctx.moveTo(points[0].x, points[0].y);
   for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
   ctx.stroke();
-}
-
-function reverseCurve(curve) {
-  const points = [...curve.points].reverse();
-  const lengths = [0];
-  for (let i = 1; i < points.length; i++) {
-    lengths.push(lengths[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
-  }
-  return { a: curve.b, b: curve.a, control: curve.control, points, lengths, length: lengths.at(-1) };
 }
 
 function orientedCurve(curve, start) {

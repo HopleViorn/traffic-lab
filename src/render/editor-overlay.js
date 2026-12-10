@@ -1,5 +1,5 @@
 import { MARGIN, ROAD_SPEC } from '../simulation/constants.js';
-import { createCurve, curvePointAt, trackKey } from '../simulation/geometry.js';
+import { controlKey, createCurve, cubicControls, curvePointAt, trackKey } from '../simulation/geometry.js';
 import { STATION_OFFSET } from '../simulation/metro.js';
 
 // 草稿全图范围：路口加上已提交的道路/轨道曲线采样点，避免曲线被全图裁切。
@@ -84,7 +84,7 @@ export function metroTrackGeometry(nodes, stations, lines, unit = 0) {
       const key = trackKey(u, v);
       const control = line.controls?.[key] ?? null;
       // 同站对但控制点不同的轨道不是同一条几何，不能一起偏移；与运行态分组一致。
-      const groupKey = `${key}|${control ? `${control.x},${control.y}` : ''}`;
+      const groupKey = `${key}|${controlKey(control)}`;
       let group = groups.get(groupKey);
       if (!group) {
         group = { key, a: points.get(u), b: points.get(v), entries: [] };
@@ -163,24 +163,84 @@ function withLineControl(line, key, control) {
   return next;
 }
 
+export function curveHandles(a, b, control, unit, offset = 0) {
+  const points = cubicControls(a, b, control);
+  const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const nx = (a.y - b.y) / length;
+  const ny = (b.x - a.x) / length;
+  const spread = 18 * unit * Math.max(0, 1 - length / (96 * unit));
+  return points.map((point, index) => {
+    const screenOffset = offset + (index === 0 ? -spread : spread);
+    return { x: point.x + nx * screenOffset, y: point.y + ny * screenOffset };
+  });
+}
+
+function drawCurveHandles(ctx, a, b, control, unit, offset, active) {
+  const handles = curveHandles(a, b, control, unit, offset);
+  const tangents = cubicControls(a, b, control);
+  for (const [index, point] of handles.entries()) {
+    const tangent = tangents[index];
+    ctx.setLineDash([3 * unit, 3 * unit]);
+    strokeSegment(ctx, index === 0 ? a : b, tangent, 1.5 * unit, 'rgba(251,191,36,.75)');
+    if (Math.hypot(tangent.x - point.x, tangent.y - point.y) > 2 * unit) {
+      strokeSegment(ctx, tangent, point, unit, 'rgba(251,191,36,.55)');
+    }
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(point.x, point.y, (active === index ? 10 : 8) * unit, 0, Math.PI * 2);
+    ctx.fillStyle = active === index ? '#fbbf24' : '#0b1728';
+    ctx.fill();
+    ctx.strokeStyle = active === index ? '#f8fafc' : '#fbbf24';
+    ctx.lineWidth = 2 * unit;
+    ctx.stroke();
+  }
+}
+
 export function drawEditorOverlay(ctx, preview, scale) {
   const {
     nodes, roads, stations = [], lines = [], river, homes = new Set(), works = new Set(),
-    roadId, nodeId, lineId, roadStart, drawing, errorRoadId, errorNodeId, errorStationId, errorLineId, tool,
-    layer = 'road', segment = null, curveDrag = null, stationExits = new Map()
+    roadId, nodeId, lineId, pathDraft, errorRoadId, errorNodeId, errorStationId, errorLineId,
+    layer = 'road', segment = null, curveEditing = false, curveChanges = [], activeHandle, movingNode,
+    movingNodeOrigin, stationExits = new Map()
   } = preview;
   const px = 1 / scale;
   const metroLayer = layer === 'metro';
-  const metroMode = metroLayer || tool === 'line';
+  const metroMode = metroLayer || pathDraft?.kind === 'line';
   const selectedStops = metroMode ? lines.find(line => line.id === lineId)?.stationIds : null;
 
-  // 拖动手柄时用预览控制点重算曲线，不改草稿。
-  const previewRoads = curveDrag && segment?.kind === 'road'
-    ? roads.map(r => r.id === segment.id ? withRoadControl(r, curveDrag.control) : r)
-    : roads;
-  const previewLines = curveDrag && segment?.kind === 'track'
-    ? lines.map(l => l.id === segment.lineId ? withLineControl(l, segment.key, curveDrag.control) : l)
-    : lines;
+  let previewRoads = roads;
+  let previewLines = lines;
+  for (const change of curveChanges) {
+    if (change.kind === 'road') {
+      previewRoads = previewRoads.map(r => r.id === change.id ? withRoadControl(r, change.control) : r);
+    } else {
+      const key = trackKey(change.from, change.to);
+      previewLines = previewLines.map(l => l.id === change.lineId ? withLineControl(l, key, change.control) : l);
+    }
+  }
+
+  if (movingNodeOrigin && nodes.has(nodeId)) {
+    const node = nodes.get(nodeId);
+    const dx = node.x - movingNodeOrigin.x;
+    const dy = node.y - movingNodeOrigin.y;
+    const movedControl = (control, index) => control.map((point, i) => i === index
+      ? { x: point.x + dx, y: point.y + dy } : point);
+    previewRoads = previewRoads.map(road => {
+      const index = road.from === nodeId ? 0 : road.to === nodeId ? 1 : -1;
+      return index >= 0 && Array.isArray(road.control) ? withRoadControl(road, movedControl(road.control, index)) : road;
+    });
+    const station = stations.find(s => s.nodeId === nodeId);
+    if (station) {
+      previewLines = previewLines.map(line => {
+        let next = line;
+        for (const [key, control] of Object.entries(line.controls ?? {})) {
+          const index = key.split(':').indexOf(String(station.id));
+          if (index >= 0 && Array.isArray(control)) next = withLineControl(next, key, movedControl(control, index));
+        }
+        return next;
+      });
+    }
+  }
 
   const drawRoad = (r) => {
     const a = nodes.get(r.from);
@@ -236,15 +296,17 @@ export function drawEditorOverlay(ctx, preview, scale) {
     strokePoints(ctx, points, (active || picked ? 3.5 : 2.5) * px, line.color);
   }
 
-  if (drawing) {
-    const { kind, from, point, roadClass, snapped } = drawing;
-    const color = kind === 'road' ? '#7dd3fc' : drawing.color;
-    const width = kind === 'road' ? Math.max(3 * px, 0.58 * ROAD_SPEC[roadClass].width) : 4 * px;
-    ctx.globalAlpha = snapped ? 0.9 : 0.65;
-    ctx.setLineDash([6 * px, 5 * px]);
-    strokeSegment(ctx, from, point, width, color);
-    ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
+  if (pathDraft) {
+    const { kind, points, controls, roadClass, handleIndex } = pathDraft;
+    const color = pathDraft.color || (kind === 'road' ? '#7dd3fc' : '#34d399');
+    const width = kind === 'road' ? Math.max(3 * px, 0.58 * (ROAD_SPEC[roadClass]?.width ?? ROAD_SPEC.local.width)) : 4 * px;
+    for (let i = 0; i < points.length - 1; i++) {
+      const curve = roadCurvePoints(points[i], points[i + 1], controls[i]);
+      strokePoints(ctx, curve, width + 3 * px, '#0b1728');
+      ctx.setLineDash([7 * px, 4 * px]);
+      strokePoints(ctx, curve, width, i === handleIndex ? '#fbbf24' : color);
+      ctx.setLineDash([]);
+    }
   }
 
   ctx.globalAlpha = metroLayer ? 0.7 : 1;
@@ -278,13 +340,6 @@ export function drawEditorOverlay(ctx, preview, scale) {
     ctx.lineWidth = 1.5 * px;
     ctx.stroke();
   };
-  if (roadStart) drawHandle(roadStart, '#fbbf24');
-  if (drawing) {
-    const color = drawing.color ?? '#7dd3fc';
-    drawHandle(drawing.from, color);
-    drawHandle(drawing.point, drawing.snapped ? '#f8fafc' : color, drawing.snapped ? 10 : 5);
-  }
-
   for (const station of stations) {
     const p = trackPoints.get(station.id);
     if (!p) continue;
@@ -333,39 +388,18 @@ export function drawEditorOverlay(ctx, preview, scale) {
     }
   }
 
-  // 曲率手柄：画在选中区段轨迹的中点，拖动时显示实际曲线和控制点辅助线。
-  if (segment) {
-    const info = segmentGeometry(segment, {
-      nodes, roads: previewRoads, stations, lines: previewLines
-    }, px);
-    if (info) {
-      const mid = curvePointAt(info.curve, info.curve.length / 2, info.offset);
-      if (info.control) {
-        ctx.setLineDash([3 * px, 3 * px]);
-        strokeSegment(ctx, info.a, info.control, px, 'rgba(251,191,36,.6)');
-        strokeSegment(ctx, info.control, info.b, px, 'rgba(251,191,36,.6)');
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.rect(info.control.x - 3 * px, info.control.y - 3 * px, 6 * px, 6 * px);
-        ctx.fillStyle = '#0b1728';
-        ctx.fill();
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1.5 * px;
-        ctx.stroke();
-      }
-      const dragging = !!curveDrag;
-      ctx.beginPath();
-      ctx.arc(mid.x, mid.y, (dragging ? 9 : 7.5) * px, 0, Math.PI * 2);
-      ctx.fillStyle = dragging ? '#fbbf24' : 'rgba(11,23,40,.92)';
-      ctx.fill();
-      ctx.strokeStyle = dragging ? '#f8fafc' : '#fbbf24';
-      ctx.lineWidth = 2 * px;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(mid.x, mid.y, 2 * px, 0, Math.PI * 2);
-      ctx.fillStyle = dragging ? '#0b1728' : '#fbbf24';
-      ctx.fill();
+  if (movingNode && nodes.has(nodeId)) drawHandle(nodes.get(nodeId), '#fbbf24', 15);
+  if (pathDraft) {
+    const { points, controls, handleIndex } = pathDraft;
+    const color = pathDraft.color || (pathDraft.kind === 'road' ? '#7dd3fc' : '#34d399');
+    points.forEach((point, index) => drawHandle(point, index === points.length - 1 ? '#fbbf24' : color, 8));
+    if (points[handleIndex] && points[handleIndex + 1]) {
+      drawCurveHandles(ctx, points[handleIndex], points[handleIndex + 1], controls[handleIndex], px, 0, pathDraft.activeHandle);
     }
+  }
+  if (curveEditing && segment) {
+    const info = segmentGeometry(segment, { nodes, roads: previewRoads, stations, lines: previewLines }, px);
+    if (info) drawCurveHandles(ctx, info.a, info.b, info.control, px, info.offset, activeHandle);
   }
   ctx.restore();
 }

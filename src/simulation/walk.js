@@ -10,9 +10,16 @@ const WALK_INSET = 1.6;
 // 曲线人行道/车行带按固定长度采样，既贴合曲率，也保证检查用矩形足够细。
 const CURVE_STEP_PX = 6;
 
-const controlOf = road => (road?.control
-  && Number.isFinite(road.control.x) && Number.isFinite(road.control.y)
-  ? { x: road.control.x, y: road.control.y } : null);
+const finitePoint = p => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null);
+const controlOf = road => {
+  const control = road?.control;
+  if (Array.isArray(control)) {
+    const a = finitePoint(control[0]);
+    const b = finitePoint(control[1]);
+    return a && b ? [a, b] : null;
+  }
+  return finitePoint(control);
+};
 
 function curveOf(a, b, road) {
   const control = controlOf(road);

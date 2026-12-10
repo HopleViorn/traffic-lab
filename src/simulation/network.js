@@ -4,27 +4,22 @@ import {
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
 import { createWalkNetwork } from './walk.js';
-import { createCurve, curvePointAt } from './geometry.js';
+import { createCurve, curvePointAt, reverseControl, reverseCurve } from './geometry.js';
 import { clamp, lerp } from './utils.js';
 
 const gridKey = (gx, gy) => `${gx},${gy}`;
 const JUNCTION_MARGIN_PX = 0.25;
 
-const roadControl = road => (road?.control
-  && Number.isFinite(road.control.x) && Number.isFinite(road.control.y)
-  ? { x: road.control.x, y: road.control.y } : null);
-
-// 反向曲线复用正向采样点与弧长，避免同一段路两个方向出现细微长度差。
-function reverseCurve(curve) {
-  if (!curve) return null;
-  const total = curve.length;
-  return {
-    a: curve.b, b: curve.a, control: curve.control,
-    points: curve.points.slice().reverse(),
-    lengths: curve.lengths.map(length => total - length).reverse(),
-    length: total
-  };
-}
+const finitePoint = p => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null);
+const roadControl = road => {
+  const control = road?.control;
+  if (Array.isArray(control)) {
+    const a = finitePoint(control[0]);
+    const b = finitePoint(control[1]);
+    return a && b ? [a, b] : null;
+  }
+  return finitePoint(control);
+};
 
 const axisOf = (ux, uy) => (Math.abs(ux) >= Math.abs(uy) ? 'h' : 'v');
 
@@ -216,6 +211,8 @@ function addRoad(a, b, road) {
   };
   const e2 = {
     id: edges.length + 1, from: b.id, to: a.id, ...baseProps,
+    // 控制点随有向路段翻转，渲染按方向读取时仍是同一条物理曲线。
+    control: reverseControl(control),
     curve: reverse, ux: -endUx, uy: -endUy,
     startUx: -endUx, startUy: -endUy,
     endUx: -startUx, endUy: -startUy,
@@ -224,7 +221,9 @@ function addRoad(a, b, road) {
 
   if (curve) {
     roadCurves.set(roadId, curve);
-    const points = curve.points;
+    // 旧二次曲线仍只用采样点，避免老存档的全图范围发生变化；
+    // 三次曲线额外计入完整控制点，防止极值落在采样点之间被裁掉。
+    const points = Array.isArray(control) ? [...curve.points, ...control] : curve.points;
     for (const p of points) {
       bounds.minX = Math.min(bounds.minX, p.x - MARGIN);
       bounds.minY = Math.min(bounds.minY, p.y - MARGIN);
@@ -426,6 +425,20 @@ function buildLanePeers() {
 
   const walk = createWalkNetwork({ nodes, edges, edgeMap, outgoing, key });
   const metro = createMetroNetwork(definition, runtimeBySource, nodes, walk);
+  // 轨道弧线（尤其是三次贝塞尔）可能伸出路网节点范围，运行视图必须把它计入全图 bounds。
+  for (const line of metro.lines) {
+    for (const segment of line.segments) {
+      const points = Array.isArray(segment.control)
+        ? [...segment.curve.points, ...segment.control]
+        : segment.curve.points;
+      for (const p of points) {
+        bounds.minX = Math.min(bounds.minX, p.x - MARGIN);
+        bounds.minY = Math.min(bounds.minY, p.y - MARGIN);
+        bounds.maxX = Math.max(bounds.maxX, p.x + MARGIN);
+        bounds.maxY = Math.max(bounds.maxY, p.y + MARGIN);
+      }
+    }
+  }
   // 旧单线路接口仅供兼容；仿真与渲染使用 metro 的真实折线和车站。
   const firstLine = metro.lines[0];
   const stationNodes = firstLine?.stationIds.map(id => metro.stationById.get(id).nodeId) ?? [];

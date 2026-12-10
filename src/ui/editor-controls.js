@@ -1,27 +1,224 @@
 import { ROAD_DEFAULT_SPEEDS, ROAD_SPEC } from '../simulation/constants.js';
-import { createCurve, curvePointAt } from '../simulation/geometry.js';
+import { cubicControls, trackKey } from '../simulation/geometry.js';
 import { buildEditedNetwork, createNetworkEditor, roadSpeedLimit } from '../simulation/network-editor.js';
 import { draftStationExitsForStations } from '../simulation/walk.js';
 import {
-  draftBounds, editorStationPoint, metroTrackGeometry, roadCurvePoints, segmentGeometry
+  curveHandles, draftBounds, editorStationPoint, metroTrackGeometry, roadCurvePoints, segmentGeometry
 } from '../render/editor-overlay.js';
 
+// ---------- 纯函数：路径顺接与端点联动（可单独测试） ----------
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const mix = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+const unit = (x, y) => {
+  const length = Math.hypot(x, y);
+  return length > 1e-9 ? { x: x / length, y: y / length } : null;
+};
+const samePoint = (a, b, eps = 1e-6) => !!a && !!b && Math.abs(a.x - b.x) <= eps && Math.abs(a.y - b.y) <= eps;
+const clonePair = control => [{ x: control[0].x, y: control[0].y }, { x: control[1].x, y: control[1].y }];
+
+// 手柄长度保持在弦长的合理区间内，避免提交时弯得太急或自交。
+const clampHandle = (length, chord) => {
+  const base = chord > 1e-9 ? chord : 1;
+  const value = Number.isFinite(length) && length > 1e-9 ? length : base / 3;
+  return Math.min(Math.max(value, base * 0.05), base * 1.5);
+};
+
+export function defaultControl(a, b) {
+  return [mix(a, b, 1 / 3), mix(a, b, 2 / 3)];
+}
+
+// 两个控制点都落在弦上时曲线就是直线，提交时按 null 处理。
+export function isStraightControl(a, b, control, eps = 0.5) {
+  if (!control) return true;
+  const length = dist(a, b);
+  if (length < 1e-9) return false;
+  const ux = (b.x - a.x) / length;
+  const uy = (b.y - a.y) / length;
+  let previous = 0;
+  for (const point of Array.isArray(control) ? control : [control]) {
+    const dx = point.x - a.x;
+    const dy = point.y - a.y;
+    const along = dx * ux + dy * uy;
+    const across = Math.abs(dx * uy - dy * ux);
+    if (across > eps || along < previous || along > length) return false;
+    previous = along;
+  }
+  return true;
+}
+
+/**
+ * 连续绘制的自动顺接：中间锚点两侧的手柄共线。
+ * 上一段末端手柄被手动摆过时沿用它的切线方向，否则取前后方向的角平分；
+ * 手柄长度保留，只旋转方向。
+ */
+export function smoothPathControls(points, controls = []) {
+  const out = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const control = controls[i];
+    out.push(Array.isArray(control) ? clonePair(control) : defaultControl(points[i], points[i + 1]));
+  }
+  for (let j = 1; j < points.length - 1; j++) {
+    const prev = points[j - 1];
+    const at = points[j];
+    const next = points[j + 1];
+    const incoming = unit(at.x - prev.x, at.y - prev.y);
+    const outgoing = unit(next.x - at.x, next.y - at.y);
+    if (!incoming || !outgoing) continue;
+    const before = out[j - 1];
+    const after = out[j];
+    const explicit = !samePoint(before[1], mix(prev, at, 2 / 3), 0.5);
+    const fromHandle = unit(at.x - before[1].x, at.y - before[1].y);
+    const average = unit(incoming.x + outgoing.x, incoming.y + outgoing.y);
+    const dir = (explicit && fromHandle) || average || incoming;
+    const lenBefore = clampHandle(dist(before[1], at), dist(prev, at));
+    const lenAfter = clampHandle(dist(after[0], at), dist(at, next));
+    before[1] = { x: at.x - dir.x * lenBefore, y: at.y - dir.y * lenBefore };
+    after[0] = { x: at.x + dir.x * lenAfter, y: at.y + dir.y * lenAfter };
+  }
+  return out.map((pair, i) => (isStraightControl(points[i], points[i + 1], pair) ? null : pair));
+}
+
+/**
+ * 拖动草稿某一段的手柄：手柄落在中间锚点上时，相邻段同一锚点的手柄保持共线。
+ */
+export function withDraftHandle(points, controls, segIndex, handleIndex, point) {
+  const out = [];
+  for (let i = 0; i < points.length - 1; i++) {
+    const control = controls[i];
+    out.push(Array.isArray(control) ? clonePair(control) : defaultControl(points[i], points[i + 1]));
+  }
+  if (!out[segIndex]) return controls;
+  out[segIndex][handleIndex] = { x: point.x, y: point.y };
+  const junction = handleIndex === 0
+    ? (segIndex > 0 ? segIndex : -1)
+    : (segIndex < points.length - 2 ? segIndex + 1 : -1);
+  if (junction >= 0) {
+    const at = points[junction];
+    const dir = unit(point.x - at.x, point.y - at.y);
+    if (dir) {
+      const neighborSeg = handleIndex === 0 ? segIndex - 1 : segIndex + 1;
+      const neighborHandle = handleIndex === 0 ? 1 : 0;
+      const chord = dist(points[neighborSeg], points[neighborSeg + 1]);
+      const length = clampHandle(dist(out[neighborSeg][neighborHandle], at), chord);
+      out[neighborSeg][neighborHandle] = { x: at.x - dir.x * length, y: at.y - dir.y * length };
+    }
+  }
+  return out.map((pair, i) => (isStraightControl(points[i], points[i + 1], pair) ? null : pair));
+}
+
+const changeOf = (target, control) => (target.kind === 'road'
+  ? { kind: 'road', id: target.id, control }
+  : {
+    kind: 'track', lineId: target.lineId,
+    from: Math.min(target.from, target.to), to: Math.max(target.from, target.to), control
+  });
+
+const stationPointOf = (context, stationId) => {
+  const station = context.stations.find(s => s.id === stationId);
+  const node = station && context.nodes.find(n => n.id === station.nodeId);
+  return node ? editorStationPoint(node) : null;
+};
+
+// 目标区段两端的规范坐标：道路按 from→to，轨道按站 ID 小→大。
+function targetEnds(target, context) {
+  if (target.kind === 'road') {
+    const road = context.roads.find(r => r.id === target.id);
+    if (!road) return null;
+    const a = context.nodes.find(n => n.id === road.from);
+    const b = context.nodes.find(n => n.id === road.to);
+    return a && b ? { a, b } : null;
+  }
+  if (target.kind !== 'track') return null;
+  const a = stationPointOf(context, Math.min(target.from, target.to));
+  const b = stationPointOf(context, Math.max(target.from, target.to));
+  return a && b ? { a, b } : null;
+}
+
+/**
+ * 共有端点上的邻段：道路只在“该路口只有两条道路”时联动（分叉口不动），
+ * 轨道只在同一条线路的相邻区段之间联动（端点站没有邻段）。
+ */
+export function neighborAt(target, context, endIndex) {
+  if (target.kind === 'road') {
+    const road = context.roads.find(r => r.id === target.id);
+    if (!road) return null;
+    const nodeId = endIndex === 0 ? road.from : road.to;
+    const others = context.roads.filter(r => r.id !== road.id && (r.from === nodeId || r.to === nodeId));
+    if (others.length !== 1) return null;
+    const other = others[0];
+    const a = context.nodes.find(n => n.id === other.from);
+    const b = context.nodes.find(n => n.id === other.to);
+    if (!a || !b) return null;
+    return {
+      target: { kind: 'road', id: other.id }, a, b, control: other.control ?? null,
+      index: other.from === nodeId ? 0 : 1
+    };
+  }
+  if (target.kind !== 'track') return null;
+  const line = context.lines.find(l => l.id === target.lineId);
+  if (!line) return null;
+  const lo = Math.min(target.from, target.to);
+  const hi = Math.max(target.from, target.to);
+  const stationId = endIndex === 0 ? lo : hi;
+  const otherEnd = endIndex === 0 ? hi : lo;
+  const at = line.stationIds.indexOf(stationId);
+  if (at < 0) return null;
+  // 同一线路上与该站相邻、且不是当前区段另一端的区段。
+  const neighbor = [line.stationIds[at - 1], line.stationIds[at + 1]]
+    .find(id => id != null && id !== otherEnd);
+  if (neighbor == null) return null;
+  const nlo = Math.min(stationId, neighbor);
+  const nhi = Math.max(stationId, neighbor);
+  const a = stationPointOf(context, nlo);
+  const b = stationPointOf(context, nhi);
+  if (!a || !b) return null;
+  const key = trackKey(nlo, nhi);
+  return {
+    target: { kind: 'track', lineId: line.id, from: nlo, to: nhi, key }, a, b,
+    control: line.controls?.[key] ?? null, index: nlo === stationId ? 0 : 1
+  };
+}
+
+/**
+ * 生成 updateCurves 形状的变更：当前段 + （可选）被拖动手柄那一端的邻段，
+ * 邻段手柄与当前段手柄在共有端点处共线、长度保持不变。
+ */
+export function linkedCurveChanges(target, control, context, { link = true, index = null } = {}) {
+  const changes = [changeOf(target, control)];
+  if (!link || !Array.isArray(control) || (index !== 0 && index !== 1)) return changes;
+  const ends = targetEnds(target, context);
+  if (!ends) return changes;
+  const anchor = index === 0 ? ends.a : ends.b;
+  const dir = unit(control[index].x - anchor.x, control[index].y - anchor.y);
+  if (!dir) return changes;
+  const neighbor = neighborAt(target, context, index);
+  if (!neighbor) return changes;
+  const pair = cubicControls(neighbor.a, neighbor.b, neighbor.control);
+  const length = clampHandle(dist(pair[neighbor.index], anchor), dist(neighbor.a, neighbor.b));
+  pair[neighbor.index] = { x: anchor.x - dir.x * length, y: anchor.y - dir.y * length };
+  changes.push(changeOf(neighbor.target, pair));
+  return changes;
+}
+
+// ---------- 编辑器 ----------
+
 const HINTS = {
-  select: '点选查看属性；拖动路口可移动（按住 Shift 不吸附），拖动空白处可平移地图。选中道路或轨道后，拖动轨迹中点的手柄可调整曲率。',
-  node: '点击空白处添加路口，或点击道路中间将它分段。按住 Shift 可关闭坐标吸附。',
-  road: '拖动或依次点击两端画路，空白处自动建路口。按住 Alt 拖动或用双指可平移地图。',
-  delete: '点击要删除的路口或道路。删除路口也会移除相连道路、车站及其站序引用。',
-  properties: '点击任意路口、道路或轨道，编辑其属性；拖动轨迹中点的手柄可调整曲率。',
-  line: '在两个地面路口或车站之间拖动可新建线路。点击彩色轨道选中该区段并显示所属线路属性，拖动中点手柄可调整曲率；从高亮的端点拖动可延长；点击空白可取消选线。'
+  select: '点击路口、道路或轨道查看属性，操作条给出可执行的操作；拖动任意位置平移地图，滚轮或双指缩放。',
+  node: '点击空白处添加一个路口（一次性，添加后自动回到选择）；点击道路中间可把它分段。',
+  road: '钢笔式连续绘制：点击落下锚点，可连续多段；草稿两端的手柄可拖动调曲线。点「完成」或按 Enter 整笔提交并回到选择，Esc 暂存草稿。',
+  line: '新建地铁：依次点击既有地面路口或车站落锚点（不会新建路口），至少两站。点「完成」提交为一条新线路；要延长已有线路，先选中它再用操作条上的「从首站 / 从末站延长」。'
 };
 
 const ROAD_LABELS = {
   local: '支路', collector: '次干路', arterial: '主干路', expressway: '快速路', ramp: '匝道'
 };
+const PREVIEW_COLORS = ['#34d399', '#fb7185', '#fbbf24', '#60a5fa', '#fb923c', '#c084fc', '#22d3ee', '#f472b6'];
 const kmh = speed => Number((speed * 3.6).toFixed(9));
 const nodeRadius = ev => ev.pointerType === 'touch' ? 16 : 10;
 const snapRadius = ev => ev.shiftKey ? 0 : ev.pointerType === 'touch' ? 9 : 6;
 const handleRadius = ev => ev.pointerType === 'touch' ? 22 : 14;
+const pickRadius = ev => ev.pointerType === 'touch' ? 13 : 9;
 
 function segmentDistance(x, y, a, b) {
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -64,64 +261,90 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const curveTools = $('curveTools');
   const curveNote = $('curveNote');
   const resetCurve = $('resetCurve');
+  const linkCurves = $('linkCurves');
+  const contextBar = $('editorContext');
+  const contextLabel = $('editorContextLabel');
   const toggle = $('toggleEditor');
   const undo = $('editorUndo');
   const redo = $('editorRedo');
+  const apply = $('editorApply');
   const selection = $('editorSelection');
   const errorBox = $('editorError');
   let editor = null;
   let tool = 'select';
   let layer = 'road';
   let selected = null;
-  // 当前可调曲率的区段：{ kind: 'road', id } 或 { kind: 'track', lineId, key, from, to }。
+  // 当前高亮的区段：{ kind: 'road', id } 或 { kind: 'track', lineId, key, from, to }。
   let segment = null;
-  let linkFrom = null;
+  // 显式子模式：null | 'move'（一次拖动改位置）| 'curve'（显示两个切线手柄）。
+  let mode = null;
+  // 钢笔草稿：{ kind, anchors:[{point,nodeId,stationId}], controls:[pair|null], roadClass, lineId, color, stashed }
+  let draft = null;
+  let curveLink = true;
   let drag = null;
   let error = null;
   let lineSnapshot = null;
   let exitCache = null;
 
-  function stationExits(draft, nodes = draft.nodes) {
-    if (nodes !== draft.nodes) return draftStationExitsForStations(nodes, draft.roads, draft.stations);
-    if (exitCache?.nodes !== nodes || exitCache.roads !== draft.roads || exitCache.stations !== draft.stations) {
-      exitCache = { nodes, roads: draft.roads, stations: draft.stations,
-        exits: draftStationExitsForStations(nodes, draft.roads, draft.stations) };
+  function stationExits(d, nodes = d.nodes) {
+    if (nodes !== d.nodes) return draftStationExitsForStations(nodes, d.roads, d.stations);
+    if (exitCache?.nodes !== nodes || exitCache.roads !== d.roads || exitCache.stations !== d.stations) {
+      exitCache = { nodes, roads: d.roads, stations: d.stations,
+        exits: draftStationExitsForStations(nodes, d.roads, d.stations) };
     }
     return exitCache.exits;
   }
 
   // 全图范围只跟已提交的草稿几何走，拖动预览期间不随指针变化。
-  function committedBounds(draft) {
-    const nodes = new Map(draft.nodes.map(n => [n.id, n]));
+  function committedBounds(d) {
+    const nodes = new Map(d.nodes.map(n => [n.id, n]));
     const extra = [];
-    for (const r of draft.roads) {
+    for (const r of d.roads) {
       if (!r.control) continue;
       const a = nodes.get(r.from), b = nodes.get(r.to);
       if (a && b) extra.push(...roadCurvePoints(a, b, r.control));
     }
-    const { segments } = metroTrackGeometry(draft.nodes, draft.stations, draft.lines, 0);
+    const { segments } = metroTrackGeometry(d.nodes, d.stations, d.lines, 0);
     for (const track of segments) if (track.control) extra.push(...track.points);
-    return draftBounds(draft.nodes, extra);
+    return draftBounds(d.nodes, extra);
+  }
+
+  function draftPreview() {
+    // 暂存的草稿不画预览，避免暂存路径仍显示可拖手柄。
+    if (!draft || draft.stashed) return null;
+    const points = draft.anchors.map(anchor => anchor.point);
+    const dragging = drag?.kind === 'draft-handle';
+    return {
+      kind: draft.kind,
+      points,
+      controls: dragging && drag.controls ? drag.controls : draft.controls,
+      roadClass: draft.roadClass,
+      color: draft.color ?? undefined,
+      handleIndex: points.length >= 2 ? points.length - 2 : undefined,
+      activeHandle: dragging ? drag.index : undefined
+    };
   }
 
   function publishPreview(lines = editor.draft.lines) {
-    const draft = editor.draft;
-    const nodes = new Map(draft.nodes.map(n => [n.id, n]));
-    const bounds = committedBounds(draft);
-    const movingNode = drag?.kind === 'node' && drag.point;
-    if (movingNode) nodes.set(drag.id, { ...nodes.get(drag.id), ...drag.point });
-    const from = endpointPoint(linkFrom, nodes);
-    const drawing = drag?.point && (drag.kind === 'road' || drag.kind === 'line') ? drag : null;
+    const d = editor.draft;
+    const nodes = new Map(d.nodes.map(n => [n.id, n]));
+    const bounds = committedBounds(d);
+    const moving = drag?.kind === 'node' && drag.point;
+    if (moving) nodes.set(drag.id, { ...nodes.get(drag.id), ...drag.point });
     scene.setEditorPreview({
-      nodes, bounds, roads: draft.roads, stations: draft.stations, lines, river: draft.river,
-      stationExits: stationExits(draft, movingNode ? nodes : draft.nodes),
-      homes: new Set(draft.homeColumns.flat()), works: new Set(draft.workColumns.flat()), tool, layer,
-      drawing, roadStart: !drawing ? from : null,
+      nodes, bounds, roads: d.roads, stations: d.stations, lines, river: d.river,
+      stationExits: stationExits(d, moving ? nodes : d.nodes),
+      homes: new Set(d.homeColumns.flat()), works: new Set(d.workColumns.flat()), tool, layer,
       nodeId: selected?.kind === 'node' ? selected.id : null,
       roadId: selected?.kind === 'road' ? selected.id : null,
       lineId: selected?.kind === 'line' ? selected.id : null,
       segment,
-      curveDrag: drag?.kind === 'curve' ? { control: drag.control } : null,
+      curveEditing: mode === 'curve',
+      curveChanges: drag?.kind === 'curve' ? drag.changes : [],
+      activeHandle: drag?.kind === 'curve' ? drag.index : undefined,
+      pathDraft: draftPreview(),
+      movingNode: mode === 'move',
+      movingNodeOrigin: moving ? drag.origin : undefined,
       errorNodeId: error?.nodeId,
       errorRoadId: error?.roadId,
       errorStationId: error?.stationId,
@@ -129,25 +352,94 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     });
   }
 
-  function segmentLabel(target, draft) {
+  function segmentLabel(target, d) {
     if (!target) return '';
-    const info = segmentGeometry(target, draft, 0);
+    const info = segmentGeometry(target, d, 0);
     const state = info?.control ? '曲线' : '直线';
     if (target.kind === 'road') return `道路 #${target.id} · ${state}`;
-    const name = id => draft.stations.find(s => s.id === id)?.name ?? `#${id}`;
-    return `区段 ${name(target.from)} → ${name(target.to)} · ${state}`;
+    const name = id => d.stations.find(s => s.id === id)?.name ?? `#${id}`;
+    return `区段 ${name(Math.min(target.from, target.to))} → ${name(Math.max(target.from, target.to))} · ${state}`;
+  }
+
+  function selectedLine() {
+    return selected?.kind === 'line' ? editor.draft.lines.find(line => line.id === selected.id) : null;
+  }
+
+  function hintText() {
+    if (draft && !draft.stashed) {
+      const count = draft.anchors.length;
+      if (draft.kind === 'road') {
+        return count < 2
+          ? '已定起点。点击下一个路口或空白处落下第二个锚点；拖动地图仍可平移。'
+          : `道路草稿已落 ${count} 个锚点：继续点击接下一段，拖动预览段两端的手柄调曲线；「完成」或 Enter 整笔提交，Esc 暂存草稿。`;
+      }
+      const extend = draft.lineId != null;
+      return count < 2
+        ? `${extend ? '延长线路' : '新建地铁'}：请再点击一个既有地面路口或车站。`
+        : `${extend ? '延长线路' : '新建地铁'}草稿已选 ${count} 站：可继续接站或拖动手柄调曲线；「完成」或 Enter 整笔提交，Esc 暂存。`;
+    }
+    if (draft) return '草稿已暂存：点「继续绘制」接着画，或「放弃草稿」丢弃；Esc 也会丢弃。';
+    if (mode === 'move') return `移动路口 #${selected?.id}：按住这个路口拖动即可改位置（一次拖动），Esc 或双指取消；拖动别处仍是平移。`;
+    if (mode === 'curve') return '拖动两个切线手柄调整曲线；开启「顺接联动」时，非分叉路口或同一线路上的相邻段会保持共线。点「完成曲线」或 Esc 退出。';
+    return HINTS[tool] ?? HINTS.select;
+  }
+
+  function contextState() {
+    const actions = [];
+    let label = '';
+    if (draft && !draft.stashed) {
+      label = draft.kind === 'road'
+        ? `道路草稿 · ${draft.anchors.length} 个锚点`
+        : `${draft.lineId != null ? '延长' : '新线路'}草稿 · ${draft.anchors.length} 站`;
+      actions.push('draft-finish');
+      if (draft.anchors.length) actions.push('draft-undo');
+      actions.push('draft-discard');
+      return { label, actions };
+    }
+    if (draft) {
+      label = `已暂存 · ${draft.anchors.length} 个锚点`;
+      actions.push('draft-resume', 'draft-discard');
+      return { label, actions };
+    }
+    if (mode === 'move') {
+      label = `移动路口 #${selected?.id}`;
+      actions.push('mode-cancel');
+      return { label, actions };
+    }
+    if (mode === 'curve') {
+      label = segmentLabel(segment, editor.draft);
+      actions.push('curve-done', 'curve-reset', 'curve-link');
+      return { label, actions };
+    }
+    if (!selected) return { label, actions };
+    if (selected.kind === 'node') {
+      label = `路口 #${selected.id}`;
+      actions.push('move', 'delete');
+    } else if (selected.kind === 'road') {
+      label = `道路 #${selected.id}`;
+      actions.push('curve', 'delete');
+    } else {
+      const line = selectedLine();
+      label = line ? `${line.name} · ${line.stationIds.length} 站` : '线路';
+      if (line && line.stationIds.length) actions.push('extend-head', 'extend-tail');
+      if (segment?.kind === 'track' && segment.lineId === selected.id) actions.push('curve');
+      actions.push('delete');
+    }
+    return { label, actions };
   }
 
   function render() {
     if (!editor) return;
-    const draft = editor.draft;
-    const { nodes, roads, homeColumns, workColumns, lines } = draft;
+    const d = editor.draft;
+    const { nodes, roads, homeColumns, workColumns, lines } = d;
     const byKind = { node: nodes, road: roads, line: lines };
-    const kind = selected?.kind;
-    const item = byKind[kind]?.find(candidate => candidate.id === selected.id);
-    if (!item) selected = null;
+    const item = selected && byKind[selected.kind]?.find(candidate => candidate.id === selected.id);
+    if (!item) { selected = null; segment = null; }
     // 撤销/重做或删改之后，选中的区段可能已经不存在。
-    if (segment && !segmentGeometry(segment, draft, 0)) segment = null;
+    if (segment && !segmentGeometry(segment, d, 0)) segment = null;
+    if (mode === 'curve' && !segment) mode = null;
+    if (mode === 'move' && selected?.kind !== 'node') mode = null;
+
     for (const btn of tools.querySelectorAll('[data-tool]')) {
       const active = btn.dataset.tool === tool;
       btn.classList.toggle('active', active);
@@ -160,29 +452,28 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }
     canvas.dataset.tool = tool;
     canvas.dataset.layer = layer;
-    roadDrawing.hidden = tool !== 'road';
+    canvas.dataset.mode = mode || '';
+    roadDrawing.hidden = !(tool === 'road' || draft?.kind === 'road');
     drawSpeed.textContent = `默认限速 ${kmh(ROAD_DEFAULT_SPEEDS[drawClass.value])} km/h`;
-    hint.textContent = tool === 'road' && linkFrom !== null
-      ? '已定位起点。点击终点完成道路，再次点击起点或按 Esc 取消。' : HINTS[tool];
+    hint.textContent = hintText();
 
     let summary = '';
-    if (item && kind === 'node') {
+    if (item && selected.kind === 'node') {
       summary = `路口 #${item.id} · (${Number(item.x.toFixed(1))}, ${Number(item.y.toFixed(1))})`;
-    } else if (item && kind === 'road') {
+    } else if (item && selected.kind === 'road') {
       summary = `道路 #${item.id} · ${item.from} ↔ ${item.to} · ${ROAD_LABELS[item.roadClass]}`;
-    } else if (item && kind === 'line') {
+    } else if (item && selected.kind === 'line') {
       summary = `${item.name} · ${item.stationIds.length} 站 · ${item.trainCount} 列车`;
       if (item.stationIds.length < 2) summary += ' · 至少需要 2 站';
-      if (segment?.kind === 'track' && segment.lineId === item.id) {
-        summary += ` · ${segmentLabel(segment, draft)}`;
-      }
+      if (segment?.kind === 'track' && segment.lineId === item.id) summary += ` · ${segmentLabel(segment, d)}`;
     }
     selection.hidden = !summary;
     selection.textContent = summary;
-    const showProperties = tool === 'select' || tool === 'properties';
-    nodeForm.hidden = !(showProperties && selected?.kind === 'node');
-    roadForm.hidden = !(showProperties && selected?.kind === 'road');
-    lineForm.hidden = !((tool === 'line' || layer === 'metro') && selected?.kind === 'line');
+
+    const showProperties = !!selected && !(draft && !draft.stashed);
+    nodeForm.hidden = !(showProperties && selected.kind === 'node');
+    roadForm.hidden = !(showProperties && selected.kind === 'road');
+    lineForm.hidden = !(showProperties && selected.kind === 'line');
     if (!nodeForm.hidden) {
       signalField.checked = !!item.signalized;
       expressField.checked = !!item.express;
@@ -203,25 +494,40 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       if (!sameLine || lineSnapshot.trainCount !== item.trainCount) lineTrainCount.value = item.trainCount;
       lineSnapshot = item;
     }
-    curveTools.hidden = !segment;
-    if (segment) {
-      const info = segmentGeometry(segment, draft, 0);
-      curveNote.textContent = `${segmentLabel(segment, draft)}。拖动轨迹中点的手柄调整曲率，松手后一次提交；Esc 或双指可取消。`;
+
+    curveTools.hidden = mode !== 'curve';
+    if (mode === 'curve') {
+      const info = segmentGeometry(segment, d, 0);
+      curveNote.textContent = `${segmentLabel(segment, d)}。拖动两端的切线手柄调整曲线，松手后一次提交；Esc 或双指可取消拖动。`;
       resetCurve.disabled = !info?.control;
+      linkCurves.checked = curveLink;
     }
-    undo.disabled = !editor.canUndo;
-    redo.disabled = !editor.canRedo;
+
+    const { label, actions } = contextState();
+    contextBar.hidden = !actions.length;
+    contextLabel.textContent = label;
+    for (const btn of contextBar.querySelectorAll('[data-action]')) {
+      const name = btn.dataset.action;
+      btn.hidden = !actions.includes(name);
+      if (name === 'draft-finish') btn.disabled = (draft?.anchors.length ?? 0) < 2;
+      if (name === 'curve-link') btn.setAttribute('aria-pressed', String(curveLink));
+    }
+    undo.disabled = !editor.canUndo || !!(draft && !draft.stashed);
+    redo.disabled = !editor.canRedo || !!(draft && !draft.stashed);
+    apply.disabled = !!draft?.anchors.length;
+    apply.title = apply.disabled ? '请先完成或放弃正在绘制的路径。' : '';
     errorBox.textContent = error?.message || '';
+    positionContextBar();
     publishPreview();
   }
 
   function perform(action) {
-    const height = panel.offsetHeight;
+    // 局部 UI 变化（多一个锚点、选中对象）不再触发 scene.resize()：
+    // 面板高度变化时重新 fit 会让地图在手机上跳动。
     drag = null;
     error = null;
     try { action(); } catch (e) { error = e; }
     render();
-    if (panel.offsetHeight !== height) scene.resize();
     if (error) revealError();
   }
 
@@ -232,6 +538,12 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }
     errorBox.scrollIntoView({ block: 'nearest' });
   }
+
+  function positionContextBar() {
+    contextBar.style.setProperty('--editor-panel-h', `${panel.offsetHeight}px`);
+  }
+
+  new ResizeObserver(positionContextBar).observe(panel);
 
   function setCollapsed(collapsed) {
     panel.classList.toggle('collapsed', collapsed);
@@ -245,20 +557,30 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     scene.resize();
   });
 
-  function close(applied) {
-    editor = null;
-    drag = null;
-    error = null;
+  function resetState() {
+    tool = 'select';
+    layer = 'road';
     selected = null;
     segment = null;
-    layer = 'road';
+    mode = null;
+    draft = null;
+    drag = null;
+    error = null;
+    curveLink = true;
     lineSnapshot = null;
     exitCache = null;
+  }
+
+  function close(applied) {
+    editor = null;
+    resetState();
     document.body.classList.remove('is-editing');
     entry.setAttribute('aria-expanded', 'false');
     panel.hidden = true;
+    contextBar.hidden = true;
     delete canvas.dataset.tool;
     delete canvas.dataset.layer;
+    delete canvas.dataset.mode;
     scene.setEditorPreview(null);
     onClose(applied);
     entry.focus({ preventScroll: true });
@@ -267,11 +589,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   entry.addEventListener('click', () => {
     if (editor) return;
     editor = createNetworkEditor(getDefinition());
-    tool = 'select';
-    layer = 'road';
-    selected = null;
-    segment = null;
-    linkFrom = null;
+    resetState();
     onEnter();
     document.body.classList.add('is-editing');
     entry.setAttribute('aria-expanded', 'true');
@@ -282,62 +600,71 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     tools.querySelector('[data-tool="select"]').focus({ preventScroll: true });
   });
 
+  // ---------- 工具与图层 ----------
+
+  function startDraft(kind, options = {}) {
+    const used = new Set(editor.draft.lines.map(line => line.color.toLowerCase()));
+    draft = {
+      kind,
+      anchors: [],
+      controls: [],
+      anchorHistory: [],
+      roadClass: kind === 'road' ? drawClass.value : undefined,
+      lineId: options.lineId,
+      color: options.color ?? PREVIEW_COLORS.find(color => !used.has(color)) ?? '#34d399',
+      startTangent: null,
+      stashed: false
+    };
+  }
+
+  function setTool(next) {
+    mode = null;
+    if (draft && !draft.stashed) draft.stashed = true;
+    tool = next;
+    if (next === 'road' || next === 'line') {
+      const kind = next;
+      if (draft && draft.kind === kind && draft.lineId == null) draft.stashed = false;
+      else draft = null;
+    }
+  }
+
   tools.addEventListener('click', ev => {
     const btn = ev.target.closest('[data-tool]');
     if (!editor || !btn || btn.dataset.tool === tool) return;
-    perform(() => {
-      tool = btn.dataset.tool;
-      linkFrom = null;
-      segment = null;
-      if (!['select', 'properties'].includes(tool)) selected = null;
-      // 图层跟着工具走：画地铁进地铁图层，道路类工具回到道路图层。
-      if (tool === 'line') layer = 'metro';
-      else if (['node', 'road', 'delete'].includes(tool)) layer = 'road';
-    });
+    perform(() => setTool(btn.dataset.tool));
   });
 
+  // 图层只是显示 / 拾取偏好，不切换工具，也不打断草稿。
   layers.addEventListener('click', ev => {
     const btn = ev.target.closest('[data-layer]');
     if (!editor || !btn || btn.dataset.layer === layer) return;
-    perform(() => {
-      layer = btn.dataset.layer;
-      linkFrom = null;
-      if (layer === 'metro') {
-        // 地铁图层直接进入画地铁：选轨、调曲率和新建都在同一个工具里。
-        tool = 'line';
-        if (selected?.kind !== 'line') {
-          selected = null;
-          segment = null;
-        }
-      } else {
-        if (tool === 'line') tool = 'select';
-        if (segment?.kind === 'track') segment = null;
-      }
-    });
+    perform(() => { layer = btn.dataset.layer; });
   });
 
   drawClass.addEventListener('change', () => {
-    if (editor && tool === 'road') perform(() => { linkFrom = null; });
+    if (!editor) return;
+    perform(() => { if (draft?.kind === 'road') draft.roadClass = drawClass.value; });
   });
 
   function history(method) {
     if (!editor || !editor[method === 'undo' ? 'canUndo' : 'canRedo']) return;
     perform(() => {
       editor[method]();
-      linkFrom = null;
+      // 选中对象是否还在由 render() 校验；子模式一律退出，避免对着旧几何拖手柄。
+      mode = null;
     });
   }
 
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   $('editorCancel').addEventListener('click', () => { if (editor) close(false); });
-  $('editorApply').addEventListener('click', () => {
-    if (!editor) return;
+  apply.addEventListener('click', () => {
+    if (!editor || draft?.anchors.length) return;
     try {
       const line = !lineForm.hidden && selectedLine();
       if (line && line.color.toLowerCase() !== lineColor.value) editor.updateLine(line.id, { color: lineColor.value });
-      const draft = editor.draft;
-      onApply(draft, buildEditedNetwork(draft));
+      const d = editor.draft;
+      onApply(d, buildEditedNetwork(d));
     } catch (e) {
       error = e;
       drag = null;
@@ -348,6 +675,8 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }
     close(true);
   });
+
+  // ---------- 属性表单 ----------
 
   nodeForm.addEventListener('submit', ev => {
     ev.preventDefault();
@@ -364,6 +693,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     speedField.max = String(kmh(roadSpeedLimit(classField.value)));
     speedField.value = String(kmh(classField.value === road.roadClass ? road.speed : ROAD_DEFAULT_SPEEDS[classField.value]));
   });
+
   roadForm.addEventListener('submit', ev => {
     ev.preventDefault();
     if (!editor || roadForm.hidden || selected?.kind !== 'road') return;
@@ -375,27 +705,39 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     }));
   });
 
-  $('removeNode').addEventListener('click', () => {
-    if (editor && selected?.kind === 'node') perform(() => editor.removeNode(selected.id));
-  });
-  $('removeRoad').addEventListener('click', () => {
-    if (editor && selected?.kind === 'road') perform(() => editor.removeRoad(selected.id));
-  });
-
-  function selectedLine() {
-    return selected?.kind === 'line' ? editor.draft.lines.find(line => line.id === selected.id) : null;
+  function removeSelected() {
+    if (!selected) return;
+    if (selected.kind === 'node') editor.removeNode(selected.id);
+    else if (selected.kind === 'road') editor.removeRoad(selected.id);
+    else if (selected.kind === 'line') editor.removeLine(selected.id);
+    selected = null;
+    segment = null;
+    mode = null;
   }
 
-  function commitCurve(target, control) {
-    if (!target) return;
-    if (target.kind === 'road') editor.updateRoad(target.id, { control });
-    else editor.updateTrackCurve(target.lineId, target.from, target.to, control);
+  $('removeNode').addEventListener('click', () => {
+    if (editor && selected?.kind === 'node') perform(removeSelected);
+  });
+  $('removeRoad').addEventListener('click', () => {
+    if (editor && selected?.kind === 'road') perform(removeSelected);
+  });
+  $('removeLine').addEventListener('click', () => {
+    if (editor && selected?.kind === 'line') perform(removeSelected);
+  });
+
+  function resetCurveToStraight() {
+    if (!segment) return;
+    editor.updateCurves([changeOf(segment, null)]);
   }
 
   resetCurve.addEventListener('click', () => {
-    if (!editor || !segment) return;
-    const target = segment;
-    perform(() => commitCurve(target, null));
+    if (!editor || mode !== 'curve') return;
+    perform(resetCurveToStraight);
+  });
+
+  linkCurves.addEventListener('change', () => {
+    curveLink = linkCurves.checked;
+    if (editor) render();
   });
 
   lineColor.addEventListener('input', () => {
@@ -415,9 +757,157 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       name: lineName.value.trim(), color: lineColor.value, trainCount: lineTrainCount.valueAsNumber
     }));
   });
-  $('removeLine').addEventListener('click', () => {
-    if (editor && selected?.kind === 'line') perform(() => editor.removeLine(selected.id));
+
+  // ---------- 上下文操作条 ----------
+
+  // 延长时新段首手柄沿用既有轨道在端点处的切线方向（只改新段，不动旧段）。
+  function anchorTangent(line, stationId) {
+    const ids = line.stationIds;
+    const at = ids.indexOf(stationId);
+    if (at < 0) return null;
+    const neighbor = at === 0 ? ids[1] : ids.at(-2);
+    if (neighbor == null) return null;
+    const control = line.controls?.[trackKey(stationId, neighbor)];
+    const d = editor.draft;
+    const lo = Math.min(stationId, neighbor);
+    const hi = Math.max(stationId, neighbor);
+    const a = stationPointOf(d, lo);
+    const b = stationPointOf(d, hi);
+    if (!a || !b) return null;
+    const pair = cubicControls(a, b, control);
+    const anchor = stationId === lo ? a : b;
+    const handle = stationId === lo ? pair[0] : pair[1];
+    return unit(anchor.x - handle.x, anchor.y - handle.y);
+  }
+
+  function startExtend(atEnd) {
+    const line = selectedLine();
+    if (!line || !line.stationIds.length) throw new Error('请先选中一条地铁线路。');
+    const stationId = atEnd ? line.stationIds.at(-1) : line.stationIds[0];
+    const station = editor.draft.stations.find(s => s.id === stationId);
+    const node = station && editor.draft.nodes.find(n => n.id === station.nodeId);
+    if (!node) throw new Error('线路端点车站不存在。');
+    startDraft('line', { lineId: line.id, color: line.color });
+    draft.anchors.push({ point: editorStationPoint(node), nodeId: node.id, stationId });
+    draft.startTangent = anchorTangent(line, stationId);
+    mode = null;
+    tool = 'line';
+  }
+
+  function addAnchor(anchor) {
+    const last = draft.anchors.at(-1);
+    if (last && ((last.nodeId != null && last.nodeId === anchor.nodeId)
+      || samePoint(last.point, anchor.point, 0.01))) {
+      throw new Error('请选择另一个位置。');
+    }
+    draft.anchorHistory.push(draft.controls);
+    draft.anchors.push(anchor);
+    const points = draft.anchors.map(item => item.point);
+    const controls = smoothPathControls(points, draft.controls);
+    // 延长线路的第一段：首手柄顺着既有轨道的切线延伸。
+    if (draft.startTangent && points.length === 2) {
+      const pair = controls[0] ? clonePair(controls[0]) : defaultControl(points[0], points[1]);
+      const chord = dist(points[0], points[1]);
+      const length = clampHandle(chord / 3, chord);
+      pair[0] = { x: points[0].x + draft.startTangent.x * length, y: points[0].y + draft.startTangent.y * length };
+      controls[0] = isStraightControl(points[0], points[1], pair) ? null : pair;
+    }
+    draft.controls = controls;
+  }
+
+  function popAnchor() {
+    if (!draft || !draft.anchors.length) return;
+    draft.anchors.pop();
+    draft.controls = draft.anchorHistory.pop() ?? [];
+    // 延长草稿撤回首站后就没有可画的了：回到选择，避免下一笔变成新建线路。
+    if (!draft.anchors.length && draft.lineId != null) { draft = null; tool = 'select'; }
+  }
+
+  function commitDraft() {
+    if (!draft) return;
+    if (draft.anchors.length < 2) throw new Error('至少需要两个锚点才能提交。');
+    const controls = draft.controls.map(control => (control ? clonePair(control) : null));
+    if (draft.kind === 'road') {
+      const points = draft.anchors.map(anchor => (anchor.nodeId != null
+        ? anchor.nodeId : { x: anchor.point.x, y: anchor.point.y }));
+      const ids = editor.addRoadPath(points, draft.roadClass, controls) ?? [];
+      const id = ids.at(-1);
+      selected = id != null ? { kind: 'road', id } : null;
+      segment = id != null ? { kind: 'road', id } : null;
+    } else {
+      const id = editor.connectMetroPath(draft.anchors.map(anchor => anchor.nodeId), draft.lineId, controls);
+      selected = { kind: 'line', id };
+      segment = null;
+    }
+    draft = null;
+    mode = null;
+    tool = 'select';
+  }
+
+  function runAction(name) {
+    if (name === 'curve-link') {
+      curveLink = !curveLink;
+      render();
+      return;
+    }
+    perform(() => {
+      // 对象操作一律回到选择模式：先切了画路工具再点操作条也不会把工具留在绘制态。
+      if (!name.startsWith('draft-') && tool !== 'select') { tool = 'select'; draft = null; }
+      switch (name) {
+        case 'move':
+          if (selected?.kind !== 'node') throw new Error('请先选中一个路口。');
+          mode = 'move';
+          break;
+        case 'delete':
+          removeSelected();
+          break;
+        case 'curve':
+          if (!segment) throw new Error('请先点选一条道路或一段轨道。');
+          mode = 'curve';
+          break;
+        case 'curve-done':
+          mode = null;
+          break;
+        case 'curve-reset':
+          resetCurveToStraight();
+          break;
+        case 'extend-head':
+          startExtend(false);
+          break;
+        case 'extend-tail':
+          startExtend(true);
+          break;
+        case 'mode-cancel':
+          mode = null;
+          break;
+        case 'draft-finish':
+          commitDraft();
+          break;
+        case 'draft-undo':
+          popAnchor();
+          break;
+        case 'draft-resume':
+          if (!draft) break;
+          draft.stashed = false;
+          tool = draft.kind === 'road' ? 'road' : 'line';
+          break;
+        case 'draft-discard':
+          draft = null;
+          if (tool === 'road' || tool === 'line') tool = 'select';
+          break;
+        default:
+          break;
+      }
+    });
+  }
+
+  contextBar.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-action]');
+    if (!editor || !btn || btn.hidden || btn.disabled) return;
+    runAction(btn.dataset.action);
   });
+
+  // ---------- 命中 ----------
 
   function hitNode(nodes, sx, sy, radius) {
     let best = null;
@@ -447,66 +937,61 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     return best;
   }
 
-  function hitTrack(draft, sx, sy, radius) {
-    const unit = 1 / scene.getView().scale;
-    const { segments } = metroTrackGeometry(draft.nodes, draft.stations, draft.lines, unit);
+  function hitTrack(d, sx, sy, radius) {
+    const unitPx = 1 / scene.getView().scale;
+    const { segments } = metroTrackGeometry(d.nodes, d.stations, d.lines, unitPx);
     let best = null;
     let distance = radius;
     for (const track of segments) {
       const points = track.points.map(p => scene.worldToScreen(p.x, p.y));
-      const d = polylineDistance(sx, sy, points);
-      if (d < distance) { best = track; distance = d; }
+      const dist2 = polylineDistance(sx, sy, points);
+      if (dist2 < distance) { best = track; distance = dist2; }
     }
     return best;
   }
 
   function trackSegment(track) {
-    return { kind: 'track', lineId: track.line.id, key: track.key, from: track.from, to: track.to };
+    return {
+      kind: 'track', lineId: track.line.id, key: track.key,
+      from: Math.min(track.from, track.to), to: Math.max(track.from, track.to)
+    };
   }
 
-  function hitCurveHandle(draft, sx, sy, ev) {
-    if (!segment) return null;
-    const info = segmentGeometry(segment, draft, 1 / scene.getView().scale);
-    if (!info) return null;
-    const mid = curvePointAt(info.curve, info.curve.length / 2, info.offset);
-    const p = scene.worldToScreen(mid.x, mid.y);
-    return Math.hypot(p.x - sx, p.y - sy) <= handleRadius(ev) ? info : null;
-  }
-
-  // 让轨迹中点跟着指针走：二次贝塞尔中点对控制点的系数是 2t(1-t)，迭代几次即可收敛。
-  // grab 是按下时指针与手柄的偏移，拖动和松手都保持它，手柄不会在按下瞬间跳到指针下。
-  function controlFromHandle(info, sx, sy, grab = { x: 0, y: 0 }) {
-    const point = scene.screenToWorld(sx, sy);
-    const target = { x: point.x + grab.x, y: point.y + grab.y };
-    const mid = { x: (info.a.x + info.b.x) / 2, y: (info.a.y + info.b.y) / 2 };
-    let control = { x: 2 * target.x - mid.x, y: 2 * target.y - mid.y };
-    for (let i = 0; i < 4; i++) {
-      const curve = createCurve(info.a, info.b, control);
-      const at = curvePointAt(curve, curve.length / 2, info.offset);
-      control = { x: control.x + 2 * (target.x - at.x), y: control.y + 2 * (target.y - at.y) };
-    }
-    // 控制点落回弦中点附近时按直线提交，避免存一个没有意义的控制点。
-    return Math.hypot(control.x - mid.x, control.y - mid.y) < 0.5 ? null : control;
-  }
-
-  function curveDrag(info, target, sx, sy) {
-    const start = scene.screenToWorld(sx, sy);
-    const mid = curvePointAt(info.curve, info.curve.length / 2, info.offset);
-    const grab = { x: mid.x - start.x, y: mid.y - start.y };
-    const controlAt = (x, y) => controlFromHandle(info, x, y, grab);
-    const token = { kind: 'curve', control: info.control ?? null };
-    return dragPreview(token, (x, y) => {
-      token.control = controlAt(x, y);
-    }, (x, y) => {
-      // 以松手坐标为准提交一次，拖动过程只做预览。
-      commitCurve(target, controlAt(x, y));
+  function hitHandles(handles, sx, sy, ev) {
+    let best = null;
+    let distance = handleRadius(ev);
+    handles.forEach((point, index) => {
+      const p = scene.worldToScreen(point.x, point.y);
+      const d = Math.hypot(p.x - sx, p.y - sy);
+      if (d <= distance) { distance = d; best = index; }
     });
+    return best;
   }
 
-  function metroEndpoint(draft, sx, sy, ev) {
-    const byNode = new Map(draft.stations.map(s => [s.nodeId, s]));
-    const exits = stationExits(draft);
-    const candidates = draft.nodes.filter(n => !n.express).flatMap(node => {
+  function hitCurveHandle(sx, sy, ev) {
+    if (mode !== 'curve' || !segment) return null;
+    const unitPx = 1 / scene.getView().scale;
+    const info = segmentGeometry(segment, editor.draft, unitPx);
+    if (!info) return null;
+    const index = hitHandles(curveHandles(info.a, info.b, info.control, unitPx, info.offset), sx, sy, ev);
+    return index == null ? null : { info, index };
+  }
+
+  function hitDraftHandle(sx, sy, ev) {
+    if (!draft || draft.stashed) return null;
+    const points = draft.anchors.map(anchor => anchor.point);
+    const segIndex = points.length - 2;
+    if (segIndex < 0) return null;
+    const unitPx = 1 / scene.getView().scale;
+    const handles = curveHandles(points[segIndex], points[segIndex + 1], draft.controls[segIndex] ?? null, unitPx, 0);
+    const index = hitHandles(handles, sx, sy, ev);
+    return index == null ? null : { segIndex, index };
+  }
+
+  function metroEndpoint(d, sx, sy, ev) {
+    const byNode = new Map(d.stations.map(s => [s.nodeId, s]));
+    const exits = stationExits(d);
+    const candidates = d.nodes.filter(n => !n.express).flatMap(node => {
       const station = byNode.get(node.id);
       const point = editorStationPoint(node);
       const endpoint = { nodeId: node.id, stationId: station?.id, point };
@@ -530,95 +1015,91 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     return point;
   }
 
-  function roadEndpoint(nodes, sx, sy, ev) {
-    return hitNode(nodes, sx, sy, nodeRadius(ev))?.id ?? snap(sx, sy, snapRadius(ev));
+  // ---------- 点选 ----------
+
+  function selectTap(sx, sy, ev) {
+    const d = editor.draft;
+    const node = hitNode(d.nodes, sx, sy, nodeRadius(ev));
+    const road = node ? null : hitRoad(d, sx, sy, pickRadius(ev));
+    const track = node ? null : hitTrack(d, sx, sy, pickRadius(ev));
+    mode = null;
+    // 地铁图层里轨道优先，道路图层里道路优先。
+    if (track && (!road || layer === 'metro')) {
+      selected = { kind: 'line', id: track.line.id };
+      segment = trackSegment(track);
+    } else if (node) {
+      selected = { kind: 'node', id: node.id };
+      segment = null;
+    } else if (road) {
+      selected = { kind: 'road', id: road.id };
+      segment = { kind: 'road', id: road.id };
+    } else if (track) {
+      selected = { kind: 'line', id: track.line.id };
+      segment = trackSegment(track);
+    } else {
+      const stationId = layer === 'metro' ? metroEndpoint(d, sx, sy, ev)?.stationId : null;
+      const line = stationId == null ? null
+        : [selectedLine(), ...d.lines].find(l => l?.stationIds.includes(stationId));
+      selected = line ? { kind: 'line', id: line.id } : null;
+      segment = null;
+    }
   }
 
-  function endpointPoint(endpoint, nodes) {
-    return typeof endpoint === 'number' ? nodes.get(endpoint) : endpoint;
+  function nodeToolTap(sx, sy, ev) {
+    const d = editor.draft;
+    const node = hitNode(d.nodes, sx, sy, nodeRadius(ev));
+    if (node) throw Object.assign(new Error('此处已有路口，请点击空白处或道路中间。'), { nodeId: node.id });
+    const road = hitRoad(d, sx, sy, pickRadius(ev));
+    const id = road
+      ? (() => { const p = scene.screenToWorld(sx, sy); return editor.splitRoad(road.id, p.x, p.y); })()
+      : (() => { const p = snap(sx, sy, snapRadius(ev)); return editor.addNode(p.x, p.y); })();
+    // 一次性：加完（或分段完）就回到选择。
+    selected = { kind: 'node', id };
+    segment = null;
+    mode = null;
+    tool = 'select';
   }
 
-  function sameEndpoint(a, b) {
-    return a === b || (typeof a === 'object' && typeof b === 'object' && a.x === b.x && a.y === b.y);
+  function drawTap(sx, sy, ev) {
+    const d = editor.draft;
+    if (!draft || draft.stashed) startDraft(tool === 'road' ? 'road' : 'line');
+    if (hitDraftHandle(sx, sy, ev)) return;
+    if (draft.kind === 'road') {
+      const hit = hitNode(d.nodes, sx, sy, nodeRadius(ev));
+      if (hit) addAnchor({ point: { x: hit.x, y: hit.y }, nodeId: hit.id });
+      else {
+        const p = snap(sx, sy, snapRadius(ev));
+        addAnchor({ point: { x: p.x, y: p.y }, nodeId: null });
+      }
+      return;
+    }
+    const hit = metroEndpoint(d, sx, sy, ev);
+    if (!hit) throw new Error('地铁站只能建在既有地面路口上，请先添加路口。');
+    const line = draft.lineId != null ? d.lines.find(l => l.id === draft.lineId) : null;
+    if (line && draft.anchors.length && line.stationIds.includes(hit.stationId)) {
+      throw Object.assign(new Error('这条线路已经停靠该车站。'), { lineId: line.id, stationId: hit.stationId });
+    }
+    addAnchor({ point: editorStationPoint(d.nodes.find(n => n.id === hit.nodeId)), nodeId: hit.nodeId, stationId: hit.stationId });
   }
 
   function onTap(sx, sy, ev) {
     if (!editor) return;
-    const draft = editor.draft;
     perform(() => {
-      if (tool === 'road') {
-        const to = roadEndpoint(draft.nodes, sx, sy, ev);
-        if (linkFrom === null) {
-          selected = null;
-          segment = null;
-          linkFrom = to;
-        } else {
-          if (!sameEndpoint(linkFrom, to)) {
-            selected = { kind: 'road', id: editor.addRoad(linkFrom, to, drawClass.value) };
-            segment = { kind: 'road', id: selected.id };
-          }
-          linkFrom = null;
-        }
-        return;
-      }
-      const radius = ev.pointerType === 'touch' ? 13 : 9;
-      if (tool === 'line') {
-        // 点轨道选中具体区段，并显示它所属线路的属性。
-        const track = hitTrack(draft, sx, sy, ev.pointerType === 'touch' ? 14 : 10);
-        if (track) {
-          selected = { kind: 'line', id: track.line.id };
-          segment = trackSegment(track);
-          return;
-        }
-        const stationId = metroEndpoint(draft, sx, sy, ev)?.stationId;
-        const line = stationId == null ? null
-          : [selectedLine(), ...draft.lines].find(l => l?.stationIds.includes(stationId));
-        selected = line ? { kind: 'line', id: line.id } : null;
-        segment = null;
-        return;
-      }
-      const node = hitNode(draft.nodes, sx, sy, nodeRadius(ev));
-      const road = !node ? hitRoad(draft, sx, sy, radius) : null;
-      if (tool === 'node') {
-        if (node) throw Object.assign(new Error('此处已有路口，请点击空白处或道路中间。'), { nodeId: node.id });
-        if (road) {
-          const p = scene.screenToWorld(sx, sy);
-          selected = { kind: 'node', id: editor.splitRoad(road.id, p.x, p.y) };
-        } else {
-          const p = snap(sx, sy, snapRadius(ev));
-          selected = { kind: 'node', id: editor.addNode(p.x, p.y) };
-        }
-        segment = null;
-        return;
-      }
-      if (tool === 'delete') {
-        if (node) editor.removeNode(node.id);
-        else if (road) editor.removeRoad(road.id);
-        selected = null;
-        segment = null;
-        return;
-      }
-      const track = !node ? hitTrack(draft, sx, sy, radius) : null;
-      // 地铁图层里轨道优先，道路图层里道路优先。
-      if (track && (!road || layer === 'metro')) {
-        selected = { kind: 'line', id: track.line.id };
-        segment = trackSegment(track);
-      } else if (node) {
-        selected = { kind: 'node', id: node.id };
-        segment = null;
-      } else if (road) {
-        selected = { kind: 'road', id: road.id };
-        segment = { kind: 'road', id: road.id };
-      } else {
-        selected = null;
-        segment = null;
-      }
+      if (draft && !draft.stashed) { drawTap(sx, sy, ev); return; }
+      if (mode === 'move') return;
+      if (mode === 'curve' && hitCurveHandle(sx, sy, ev)) return;
+      if (tool === 'node') { nodeToolTap(sx, sy, ev); return; }
+      if (tool === 'road' || tool === 'line') { drawTap(sx, sy, ev); return; }
+      selectTap(sx, sy, ev);
     });
   }
+
+  // ---------- 拖动（只有显式子模式和手柄才接管，默认一律平移） ----------
 
   function dragPreview(token, update, finish) {
     drag = token;
     return {
+      active: () => drag === token,
       move(x, y, ev) {
         if (drag !== token) return;
         update(x, y, ev);
@@ -630,96 +1111,124 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       },
       cancel() {
         if (drag !== token) return;
-        const hadPreview = !!token.point || token.kind === 'curve';
+        const hadPreview = !!token.point || token.kind === 'curve' || token.kind === 'draft-handle';
         drag = null;
         if (hadPreview) publishPreview();
       }
     };
   }
 
+  function nodeMoveDrag(node, sx, sy, ev) {
+    const origin = { x: node.x, y: node.y };
+    const offset = scene.worldToScreen(node.x, node.y);
+    const pointAt = (x, y, event) => snap(x + offset.x - sx, y + offset.y - sy, snapRadius(event), node.id);
+    const token = { kind: 'node', id: node.id, origin };
+    return dragPreview(token, (x, y, event = ev) => {
+      token.point = pointAt(x, y, event);
+    }, (x, y, event = ev) => {
+      const p = pointAt(x, y, event);
+      selected = { kind: 'node', id: node.id };
+      segment = null;
+      if (p.x !== node.x || p.y !== node.y) editor.moveNode(node.id, p.x, p.y);
+      // 一次拖动改位置：提交后退出移动模式。
+      mode = null;
+    });
+  }
+
+  function curveHandleDrag(hit, sx, sy) {
+    const target = segment;
+    const { info, index } = hit;
+    const base = cubicControls(info.a, info.b, info.control);
+    const start = scene.screenToWorld(sx, sy);
+    const token = { kind: 'curve', index, changes: [] };
+    const changesAt = (x, y) => {
+      const p = scene.screenToWorld(x, y);
+      const pair = [{ x: base[0].x, y: base[0].y }, { x: base[1].x, y: base[1].y }];
+      // 手柄可能带视觉偏移：按指针位移叠加到控制点上，按下瞬间不跳变。
+      pair[index] = { x: base[index].x + p.x - start.x, y: base[index].y + p.y - start.y };
+      const control = info.control == null && isStraightControl(info.a, info.b, pair) ? null : pair;
+      return linkedCurveChanges(target, control, editor.draft, { link: curveLink, index });
+    };
+    return dragPreview(token, (x, y) => {
+      token.changes = changesAt(x, y);
+    }, (x, y) => {
+      // 以松手坐标为准提交一次，拖动过程只做预览。
+      editor.updateCurves(changesAt(x, y));
+    });
+  }
+
+  function draftHandleDrag(hit, sx, sy) {
+    const points = draft.anchors.map(anchor => anchor.point);
+    const { segIndex, index } = hit;
+    const base = cubicControls(points[segIndex], points[segIndex + 1], draft.controls[segIndex] ?? null);
+    const start = scene.screenToWorld(sx, sy);
+    const token = { kind: 'draft-handle', index, segIndex, controls: draft.controls };
+    const at = (x, y) => {
+      const p = scene.screenToWorld(x, y);
+      const moved = { x: base[index].x + p.x - start.x, y: base[index].y + p.y - start.y };
+      return withDraftHandle(points, draft.controls, segIndex, index, moved);
+    };
+    // 拖动过程只改预览（token.controls），Esc / 双指取消时草稿本身不变。
+    return dragPreview(token, (x, y) => {
+      token.controls = at(x, y);
+    }, (x, y) => {
+      if (!draft) return;
+      draft.controls = at(x, y);
+    });
+  }
+
   function onDragStart(sx, sy, ev) {
     if (!editor) return null;
-    const draft = editor.draft;
-    if (tool === 'road' && !ev.altKey) {
-      const from = roadEndpoint(draft.nodes, sx, sy, ev);
-      const byId = new Map(draft.nodes.map(n => [n.id, n]));
-      const roadClass = drawClass.value;
-      const token = { kind: 'road', from: endpointPoint(from, byId), roadClass };
-      return dragPreview(token, (x, y, event = ev) => {
-        const to = roadEndpoint(draft.nodes, x, y, event);
-        token.point = endpointPoint(to, byId);
-        token.snapped = typeof to === 'number';
-      }, (x, y, event = ev) => {
-        const to = roadEndpoint(draft.nodes, x, y, event);
-        linkFrom = null;
-        if (!sameEndpoint(from, to)) {
-          selected = { kind: 'road', id: editor.addRoad(from, to, roadClass) };
-          segment = { kind: 'road', id: selected.id };
-        }
-      });
+    if (draft && !draft.stashed) {
+      const hit = hitDraftHandle(sx, sy, ev);
+      return hit ? draftHandleDrag(hit, sx, sy) : null;
     }
-    if (tool === 'line' && !ev.altKey) {
-      // 站点/路口拖线优先，不能被曲率手柄抢占。
-      const from = metroEndpoint(draft, sx, sy, ev);
-      if (from) {
-        const line = selectedLine();
-        const stops = line?.stationIds ?? [];
-        const extending = from.stationId != null && (from.stationId === stops[0] || from.stationId === stops.at(-1));
-        const targetAt = (x, y, event) => {
-          const to = metroEndpoint(draft, x, y, event);
-          return to && to.nodeId !== from.nodeId && (!extending || !stops.includes(to.stationId)) ? to : null;
-        };
-        const token = { kind: 'line', from: from.point, color: extending ? line.color : '#34d399' };
-        return dragPreview(token, (x, y, event = ev) => {
-          const to = targetAt(x, y, event);
-          token.point = to?.point ?? scene.screenToWorld(x, y);
-          token.snapped = !!to;
-        }, (x, y, event = ev) => {
-          const to = targetAt(x, y, event);
-          if (!to) return;
-          selected = { kind: 'line', id: editor.connectMetro(from.nodeId, to.nodeId, extending ? line.id : undefined) };
-          segment = null;
-        });
-      }
-      const info = hitCurveHandle(draft, sx, sy, ev);
-      return info ? curveDrag(info, segment, sx, sy) : null;
+    if (mode === 'move' && selected?.kind === 'node') {
+      // 只有按在选中路口上才接管指针，其余位置仍然是平移。
+      const node = editor.draft.nodes.find(n => n.id === selected.id);
+      if (!node) return null;
+      const p = scene.worldToScreen(node.x, node.y);
+      if (Math.hypot(p.x - sx, p.y - sy) > nodeRadius(ev) + 6) return null;
+      return nodeMoveDrag(node, sx, sy, ev);
     }
-    if (tool !== 'select' && tool !== 'properties') return null;
-    if (tool === 'select') {
-      const node = hitNode(draft.nodes, sx, sy, nodeRadius(ev));
-      if (node) {
-        const token = { kind: 'node', id: node.id };
-        const offset = scene.worldToScreen(node.x, node.y);
-        const pointAt = (x, y, event) => snap(x + offset.x - sx, y + offset.y - sy, snapRadius(event), node.id);
-        return dragPreview(token, (x, y, event = ev) => {
-          token.point = pointAt(x, y, event);
-        }, (x, y, event = ev) => {
-          const p = pointAt(x, y, event);
-          selected = { kind: 'node', id: node.id };
-          segment = null;
-          // 移动节点时保持控制点不动，曲线跟着端点走。
-          if (p.x !== node.x || p.y !== node.y) editor.moveNode(node.id, p.x, p.y);
-        });
-      }
+    if (mode === 'curve') {
+      const hit = hitCurveHandle(sx, sy, ev);
+      return hit ? curveHandleDrag(hit, sx, sy) : null;
     }
-    if (ev.altKey) return null;
-    const info = hitCurveHandle(draft, sx, sy, ev);
-    return info ? curveDrag(info, segment, sx, sy) : null;
+    return null;
   }
+
+  // ---------- 键盘 ----------
 
   function onKeyDown(ev) {
     if (!editor) return false;
+    const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target?.tagName);
     if (ev.key === 'Escape') {
       ev.preventDefault();
-      if (linkFrom !== null || drag) perform(() => { linkFrom = null; });
-      else close(false);
+      // 先取消拖动，再取消子模式 / 暂存整笔，最后才关闭编辑器。
+      if (drag) { drag = null; render(); return true; }
+      if (mode) { perform(() => { mode = null; }); return true; }
+      if (draft && !draft.stashed) { perform(() => { draft.stashed = true; tool = 'select'; }); return true; }
+      if (draft) { perform(() => { draft = null; }); return true; }
+      if (tool !== 'select') { perform(() => { tool = 'select'; }); return true; }
+      if (selected) { perform(() => { selected = null; segment = null; }); return true; }
+      close(false);
       return true;
     }
-    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target?.tagName)) return false;
+    if (inField) return false;
+    if (ev.key === 'Enter' && ev.target?.tagName !== 'BUTTON' && draft && !draft.stashed) {
+      ev.preventDefault();
+      perform(commitDraft);
+      return true;
+    }
     if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
       const key = ev.key.toLowerCase();
       if (key === 'z' || key === 'y') {
         ev.preventDefault();
+        if (draft && !draft.stashed) {
+          if (key === 'z' && !ev.shiftKey) perform(popAnchor);
+          return true;
+        }
         history(key === 'y' || ev.shiftKey ? 'redo' : 'undo');
         return true;
       }

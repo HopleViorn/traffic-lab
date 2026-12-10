@@ -1,4 +1,6 @@
-// 画布手势：拖拽平移、滚轮 / 双指缩放、双击放大、松手惯性、点选。
+// 画布手势：默认拖拽平移、滚轮 / 双指缩放、双击放大、松手惯性、点选。
+// 只有 onDragStart 明确返回对象拖动（手柄、显式移动模式）时才接管指针，
+// 对象拖动可以带 active()：返回 false 时视为已取消，后续移动回到平移。
 // 所有交互都落到 scene 的 target 视图上，由 scene.updateView 做平滑。
 export function installGestures({ canvas, scene, onTap, onDragStart, allowDoubleTap = () => true }) {
   const pointers = new Map();
@@ -78,6 +80,8 @@ export function installGestures({ canvas, scene, onTap, onDragStart, allowDouble
     if (!drag.moved && Math.hypot(p.x - drag.sx, p.y - drag.sy) > 5) drag.moved = true;
     if (!drag.moved) return;
 
+    // 对象拖动被 Esc 等外部取消后，同一次按压剩余的移动回到平移。
+    if (objectDrag && objectDrag.active && !objectDrag.active()) objectDrag = null;
     if (objectDrag) {
       objectDrag.move(p.x, p.y, ev);
       return;
@@ -120,6 +124,9 @@ export function installGestures({ canvas, scene, onTap, onDragStart, allowDouble
 
     const now = performance.now();
     if (object) {
+      const live = !object.active || object.active();
+      // 已被外部取消（Esc 等）：既不提交也不点选，直接收尾。
+      if (!live) return;
       if (d.moved && ev.type === 'pointerup') object.end(p.x, p.y, ev);
       else object.cancel();
       if (d.moved) return;
@@ -145,6 +152,8 @@ export function installGestures({ canvas, scene, onTap, onDragStart, allowDouble
 
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
+  // 系统接管指针时不会补发 pointerup：按同一条收尾路径清理，避免残留手势。
+  canvas.addEventListener('lostpointercapture', end);
 
   canvas.addEventListener('wheel', (ev) => {
     ev.preventDefault();
