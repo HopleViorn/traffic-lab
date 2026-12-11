@@ -67,7 +67,7 @@ traffic-lab/
 └─ package-lock.json
 ```
 
-**依赖方向：** `main.js` 创建仿真，再把只读状态交给渲染和 UI；`simulation/` 不反向引用 `render/`、`ui/`。需要新参数时放 `constants.js`；需要可复现行为时给 `createSimulation({ random })` 注入固定种子。Vite 只参与开发与构建，运行时代码仍然是浏览器原生模块。
+**运行架构：** HTTP(S) 页面默认把固定步长仿真放在 Web Worker，主线程只读渲染快照，负责 Canvas、交互与 IndexedDB。暂停、改速、重置与存档通过同一命令接口；`?backend=local` 和单文件导出使用同线程后端。纯内核仍可直接在 Node 运行，固定种子与性能对照见 `bench/README.md`。
 
 ## 核心模型
 
@@ -175,17 +175,18 @@ traffic-lab/
 ```js
 window.__PERSON_LAB__.getState()        // 时间、早晚完成数、列车/站台
 window.__PERSON_LAB__.getCars()         // 车辆位置、路段、是否在过路口
-window.__PERSON_LAB__.getPerson(id)     // 某个 agent 的状态、步行路径点
-window.__PERSON_LAB__.selectPerson(id)  // 选中并打开个体面板
-window.__PERSON_LAB__.tick(30)          // 手动推进 30 秒（后台标签页 rAF 暂停时有用）
+await window.__PERSON_LAB__.getPerson(id) // 某个 agent 的状态、步行路径点
+window.__PERSON_LAB__.selectPerson(id)    // 选中并打开个体面板
+await window.__PERSON_LAB__.tick(30)      // 手动推进 30 秒（可在暂停时操作）
+window.__PERSON_LAB__.getPlaybackStatus() // 后端、目标和实测倍率
 window.__PERSON_LAB__.screenOfPerson(id)
 window.__PERSON_LAB__.getGeometry()     // 每个路口的 bx/by（铺装半宽）、各方向路宽
 window.__PERSON_LAB__.getEdges()        // 每条有向路段的长度、停止线 insets、车道起终点
 window.__PERSON_LAB__.planDrive(0, 4)   // 按当前路况查询路线和预计仿真秒数
-window.__PERSON_LAB__.getConnectors()   // 已缓存的过路口连接线（采样点 + 过弯限速）
-window.__PERSON_LAB__.checkContinuity(280, 0.1)  // 逐帧检查车辆位移/转向是否有跳变
-window.__PERSON_LAB__.zoomTo(334, 462, 6)        // 把视图放大到某个世界坐标
-window.__PERSON_LAB__.getPath(12)                // 某个 agent 的剩余行程折线（drive / walk / metro 分段）
+await window.__PERSON_LAB__.getConnectors()            // 已缓存的过路口连接线
+await window.__PERSON_LAB__.checkContinuity(280, 0.1)  // 逐步检查车辆位移/转向是否有跳变
+window.__PERSON_LAB__.zoomTo(334, 462, 6)              // 把视图放大到某个世界坐标
+await window.__PERSON_LAB__.getPath(12)                 // 某个 agent 的剩余行程折线
 window.__PERSON_LAB__.fitView()                  // 回到全图适配
 window.__PERSON_LAB__.getViewInfo()              // 当前 scale/ox/oy、fitScale、是否手动视图、是否跟随、路径模式
 ```

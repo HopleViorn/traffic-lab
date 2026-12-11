@@ -1,7 +1,6 @@
 // 把 vite build 产物压成单文件 HTML：内联全部 CSS 与 JS，无任何外部请求。
 // 用法：node tools/export-standalone.js [--out 路径]
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execSync } from 'node:child_process';
@@ -17,14 +16,13 @@ const outPath = argOut > -1 && process.argv[argOut + 1]
 const read = (p) => readFile(p, 'utf8');
 
 // 1. 收集 dist 里的静态资源
-const assets = await readdir(path.join(dist, 'assets'));
-const cssFile = assets.find((f) => f.endsWith('.css'));
-const jsFile = assets.find((f) => f.endsWith('.js'));
-if (!jsFile) throw new Error('dist/assets 里没有找到 js 产物，先跑 npm run build');
-
-const css = cssFile ? await read(path.join(dist, 'assets', cssFile)) : '';
-const js = await read(path.join(dist, 'assets', jsFile));
 let html = await read(path.join(dist, 'index.html'));
+const jsFile = html.match(/<script\b[^>]*\bsrc="([^"]+)"/)?.[1];
+const cssFile = html.match(/<link\b[^>]*rel="stylesheet"[^>]*\bhref="([^"]+)"/)?.[1];
+if (!jsFile) throw new Error('dist/index.html 里没有找到入口脚本，先跑 npm run build');
+
+const css = cssFile ? await read(path.join(dist, cssFile)) : '';
+const js = await read(path.join(dist, jsFile));
 
 // 内联的 JS 不能出现字面量 </script，否则 HTML 解析器会提前收尾
 const safeJs = js.replace(/<\/script/gi, '<\\/script');
@@ -39,6 +37,7 @@ html = html
 const headClose = html.indexOf('</head>');
 if (headClose < 0) throw new Error('index.html 缺少 </head>');
 const injection = [
+  '<meta name="traffic-lab-standalone" content="1">',
   safeCss ? `<style>${safeCss}</style>` : '',
   `<script type="module">${safeJs}</script>`
 ].filter(Boolean).join('\n');

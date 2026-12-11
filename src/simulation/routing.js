@@ -4,6 +4,36 @@ import { turnAngle, turnDirection } from './utils.js';
 const SIGNAL_RED = GREEN + 2 * ALL_RED;
 const EXPECTED_SIGNAL_WAIT = (SIGNAL_RED / (2 * (GREEN + ALL_RED))) * (SIGNAL_RED / 2);
 
+// 相同 f 按入队顺序出队，与原先的稳定排序一致，避免改变等价路线及随机消耗顺序。
+const comesBefore = (a, b) => a.f < b.f || (a.f === b.f && a.order < b.order);
+
+function pushOpen(heap, item) {
+  let i = heap.length;
+  heap.push(item);
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (!comesBefore(item, heap[parent])) break;
+    heap[i] = heap[parent];
+    i = parent;
+  }
+  heap[i] = item;
+}
+
+function popOpen(heap) {
+  const result = heap[0];
+  const last = heap.pop();
+  if (heap.length === 0) return result;
+  let i = 0;
+  for (let child = 1; child < heap.length; child = 2 * i + 1) {
+    if (child + 1 < heap.length && comesBefore(heap[child + 1], heap[child])) child++;
+    if (!comesBefore(heap[child], last)) break;
+    heap[i] = heap[child];
+    i = child;
+  }
+  heap[i] = last;
+  return result;
+}
+
 // 寻路只读路网；拥堵信息由当前仿真实例提供。
 export function createRouter(net, random = Math.random, carsOnEdge = () => []) {
   const { nodes, edges, outgoing } = net;
@@ -53,20 +83,20 @@ function edgeCost(edge, mode, incoming) {
 
 function aStar(startEdges, dest, cost, startEdgeIsCurrent, lowerBound) {
   const open = [];
+  let order = 0;
   const g = new Map();
   const came = new Map();
 
   for (const e of startEdges) {
     const c = startEdgeIsCurrent ? 0 : cost(e, null);
     g.set(e.id, c);
-    open.push({ id: e.id, f: c + lowerBound(e.to, dest) });
+    pushOpen(open, { id: e.id, f: c + lowerBound(e.to, dest), order: order++ });
   }
 
   const closed = new Set();
 
   while (open.length) {
-    open.sort((a, b) => a.f - b.f);
-    const cur = open.shift();
+    const cur = popOpen(open);
     if (closed.has(cur.id)) continue;
     closed.add(cur.id);
 
@@ -90,7 +120,7 @@ function aStar(startEdges, dest, cost, startEdgeIsCurrent, lowerBound) {
       if (tentative < (g.get(nxt.id) ?? Infinity)) {
         g.set(nxt.id, tentative);
         came.set(nxt.id, cur.id);
-        open.push({ id: nxt.id, f: tentative + lowerBound(nxt.to, dest) });
+        pushOpen(open, { id: nxt.id, f: tentative + lowerBound(nxt.to, dest), order: order++ });
       }
     }
   }

@@ -54,8 +54,7 @@ export function installControls({
 
   $('resetBtn').addEventListener('click', () => {
     if (editor.isActive()) return;
-    getSimulation().reset();
-    syncPause();
+    void getSimulation().reset();
   });
 
   const nextPerson = (sim) => {
@@ -195,8 +194,9 @@ export function installControls({
     }
   };
 
-  const applyPopulation = () => {
-    if (editor.isActive()) return;
+  let applyingPopulation = false;
+  const applyPopulation = async () => {
+    if (editor.isActive() || applyingPopulation) return;
     populationStatus.textContent = '';
     populationError.textContent = '';
     const sim = getSimulation();
@@ -209,12 +209,17 @@ export function installControls({
       populationStatus.textContent = `当前已是 ${next} 人，无需重启。`;
       return;
     }
+    applyingPopulation = applyPopulationBtn.disabled = true;
     try {
-      sim.setPopulation(next);
+      await sim.setPopulation(next);
     } catch (err) {
-      populationError.textContent = err?.message || '应用人数失败';
+      if (getSimulation() === sim) populationError.textContent = err?.message || '应用人数失败';
       return;
+    } finally {
+      applyingPopulation = false;
+      applyPopulationBtn.disabled = editor.isActive();
     }
+    if (getSimulation() !== sim) return;
     populationInput.value = String(sim.population);
     populationStatus.textContent = `已应用 ${sim.population} 人 · 仿真已重启到第 1 天`;
     syncPause();
@@ -457,7 +462,8 @@ export function installControls({
     syncPopulation();
     syncPlaybackStatus(true);
     saveBtn.disabled = loadBtn.disabled = editor.isActive() || saving;
-    applyPopulationBtn.disabled = populationInput.disabled = editor.isActive();
+    applyPopulationBtn.disabled = applyingPopulation || editor.isActive();
+    populationInput.disabled = editor.isActive();
     for (const btn of populationPresets?.querySelectorAll('.preset-btn') ?? []) btn.disabled = editor.isActive();
   }
   syncSimulation();

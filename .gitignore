@@ -21,6 +21,7 @@ preview*.jpg
 
 # bench 跑分结果（本地产物，不入库）
 bench/results/
+__pycache__/
 
 # 本地排查笔记（Kelivo 内置浏览器的后台行为，不入库）
 KELIVO-WEBVIEW-NOTES.md

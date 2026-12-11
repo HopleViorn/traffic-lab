@@ -308,6 +308,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const selection = $('editorSelection');
   const errorBox = $('editorError');
   let editor = null;
+  let applying = false;
   let tool = 'select';
   let layer = 'road';
   let layerMenuOpen = false;
@@ -942,14 +943,17 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     });
   }
 
-  $('editorCancel').addEventListener('click', () => { if (editor) close(false); });
-  apply.addEventListener('click', () => {
-    if (!editor || draft?.anchors.length) return;
+  const cancel = $('editorCancel');
+  cancel.addEventListener('click', () => { if (editor && !applying) close(false); });
+  apply.addEventListener('click', async () => {
+    if (!editor || applying || draft?.anchors.length) return;
+    applying = cancel.disabled = apply.disabled = true;
+    panel.inert = contextBar.inert = propertiesPanel.inert = true;
     try {
       const line = !lineForm.hidden && selectedLine();
       if (line && line.color.toLowerCase() !== lineColor.value) editor.updateLine(line.id, { color: lineColor.value });
       const d = editor.draft;
-      onApply(d, buildEditedNetwork(d));
+      await onApply(d, buildEditedNetwork(d));
     } catch (e) {
       error = e;
       drag = null;
@@ -957,6 +961,10 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
       scene.resize();
       revealError();
       return;
+    } finally {
+      applying = cancel.disabled = false;
+      apply.disabled = !!draft?.anchors.length;
+      panel.inert = contextBar.inert = propertiesPanel.inert = false;
     }
     close(true);
   });
@@ -1581,7 +1589,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   }
 
   function onTap(sx, sy, ev) {
-    if (!editor) return;
+    if (!editor || applying) return;
     // 同一处快速点两次：绘制中＝完成整笔；选择工具里＝进入该对象的编辑模式。
     const now = Date.now();
     const double = !!lastTap && now - lastTap.time < 380
@@ -1742,7 +1750,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   });
 
   function onDragStart(sx, sy, ev) {
-    if (!editor) return null;
+    if (!editor || applying) return null;
     if (draft && !draft.stashed) {
       const hit = hitDraftHandle(sx, sy, ev);
       if (hit) return draftHandleDrag(hit, sx, sy);
@@ -1784,6 +1792,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
 
   function onKeyDown(ev) {
     if (!editor) return false;
+    if (applying) return true;
     const inField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(ev.target?.tagName);
     if (ev.key === 'Escape') {
       ev.preventDefault();

@@ -1,4 +1,40 @@
 import { clamp, lerp } from './utils.js';
+import { LANE_CHANGE_SECONDS, M_PER_PX } from './constants.js';
+
+// 车身中心沿同一份车道和连接线几何投影，供画面与碰撞连续性检查共用。
+export function carPoint(net, car) {
+  const { edges } = net;
+  const half = car.length / 2;
+  if (car.cross) {
+    const c = car.cross;
+    const bodyD = c.d - half;
+    if (bodyD < 0) {
+      const from = edges[c.fromEdgeId];
+      return net.lanePointAt(from, from.length + bodyD, c.fromLane ?? car.lane ?? 0);
+    }
+    if (bodyD > c.conn.len) return net.lanePointAt(edges[c.toEdgeId], bodyD - c.conn.len, c.toLane ?? 0);
+    return net.connPoint(c.conn, bodyD);
+  }
+
+  const edge = edges[car.edge];
+  const s = car.s - half;
+  const change = car.laneChange;
+  if (!change || change.from === change.to) return net.lanePointAt(edge, s, car.lane ?? 0);
+
+  const from = net.lanePointAt(edge, s, change.from);
+  const to = net.lanePointAt(edge, s, change.to);
+  const x = clamp(change.progress, 0, 1);
+  const t = x * x * (3 - 2 * x);
+  const slope = 6 * x * (1 - x);
+  const ux = Math.cos(from.angle);
+  const uy = Math.sin(from.angle);
+  const lateral = (to.x - from.x) * -uy + (to.y - from.y) * ux;
+  const vLong = Math.max(0.5, car.v) / M_PER_PX;
+  const vLat = lateral * slope / LANE_CHANGE_SECONDS;
+  // 小角度限制避免车身矩形偏转时蹭入相邻车道。
+  const tilt = clamp(Math.atan(vLat / vLong), -0.08, 0.08);
+  return { x: lerp(from.x, to.x, t), y: lerp(from.y, to.y, t), angle: from.angle + tilt };
+}
 
 export const trackKey = (a, b) => a < b ? `${a}:${b}` : `${b}:${a}`;
 export const mixPoint = (a, b, t) => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) });

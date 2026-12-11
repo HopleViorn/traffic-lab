@@ -81,6 +81,28 @@ export function createSimulation({
   const personForId = id => id < 0 ? leisurePeople.get(id) : people[id - 1];
   let population = initialPopulation;
   const junctionReservations = nodes.map(() => new Map());
+  // 过路口占用按目标出口车道建局部索引：laneNeighbours 不再每帧全量扫描 cars。
+  // 桶内按 cars 数组顺序（carOrder）插入，保留同距并列时“先遍历到者优先”的旧语义。
+  const crossingCarsByTarget = new Map();
+  const carOrder = new WeakMap();
+  let nextCarOrder = 0;
+  const crossTargetKey = (edgeId, lane) => `${edgeId}:${lane}`;
+  // 出口车道可能命中的跨路口车桶：自身 + 并线 peers。与旧 find 一致，首个匹配的 shift 生效。
+  const crossSourcesByLane = edges.map(edge => edge.laneCenters.map((laneDef, lane) => {
+    const shifts = new Map([[crossTargetKey(edge.id, lane), 0]]);
+    for (const peer of laneDef.peers) {
+      const k = crossTargetKey(peer.edgeId, peer.lane);
+      if (!shifts.has(k)) shifts.set(k, peer.shift);
+    }
+    return [...shifts.entries()];
+  }));
+  // 出生选道只问“有没有跨路口车会进入这条车道”，与 laneOf 一样含 peers 和 startPeers。
+  const crossBlockingByLane = edges.map(edge => edge.laneCenters.map((laneDef, lane) => {
+    const keys = new Set([crossTargetKey(edge.id, lane)]);
+    for (const peer of laneDef.peers) keys.add(crossTargetKey(peer.edgeId, peer.lane));
+    for (const peer of laneDef.startPeers) keys.add(crossTargetKey(peer.edgeId, peer.lane));
+    return [...keys];
+  }));
   let trains = [];
   let stationQueues = metro.stations.map(() => []);
   let selectedPerson = null;
@@ -168,6 +190,8 @@ function isGreen(nodeIndex, axis) {
 
   function reset() {
     cars = [];
+    crossingCarsByTarget.clear();
+    nextCarOrder = 0;
     selectedPerson = null;
     simTime = 0;
     paused = false;
@@ -430,7 +454,7 @@ function createCar(person, route, destination, leg) {
   const required = requiredTurnLane(firstEdge, route.edges[1], nodes[firstEdge.to]);
   const candidates = required === null ? firstEdge.laneCenters.map((_, i) => i).reverse() : [required];
   const lane = candidates
-    .find(i => !cars.some(c => c.cross && laneOf(c.cross.toEdgeId, c.cross.toLane, firstEdge, i))
+    .find(i => !laneReserved(firstEdge, i)
       && !laneBlocked(firstEdge, i, CAR_LENGTH + JOIN_GAP));
   if (lane === undefined) return false;
 
@@ -462,6 +486,7 @@ function createCar(person, route, destination, leg) {
 
   carsOnEdge(firstEdge.id).push(car);
   cars.push(car);
+  carOrder.set(car, nextCarOrder++);
   person.carId = car.id;
   return true;
 }
@@ -482,10 +507,39 @@ function laneEach(edge, lane, visit, includeStartPeers = false) {
   }
 }
 
-function laneOf(otherId, otherLane, edge, lane) {
-  const { peers, startPeers } = edge.laneCenters[lane];
-  const matches = p => p.edgeId === otherId && p.lane === otherLane;
-  return (otherId === edge.id && otherLane === lane) || peers.some(matches) || startPeers.some(matches);
+function laneReserved(edge, lane) {
+  for (const key of crossBlockingByLane[edge.id][lane]) {
+    if (crossingCarsByTarget.has(key)) return true;
+  }
+  return false;
+}
+
+function registerCrossingCar(car) {
+  const key = crossTargetKey(car.cross.toEdgeId, car.cross.toLane);
+  let list = crossingCarsByTarget.get(key);
+  if (!list) {
+    list = [];
+    crossingCarsByTarget.set(key, list);
+  }
+  // carOrder 与 cars 数组顺序一致；按序插入，查询时无需再排序。
+  const order = carOrder.get(car) ?? 0;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((carOrder.get(list[mid]) ?? 0) <= order) lo = mid + 1;
+    else hi = mid;
+  }
+  list.splice(lo, 0, car);
+}
+
+function unregisterCrossingCar(car) {
+  const key = crossTargetKey(car.cross.toEdgeId, car.cross.toLane);
+  const list = crossingCarsByTarget.get(key);
+  if (!list) return;
+  const i = list.indexOf(car);
+  if (i >= 0) list.splice(i, 1);
+  if (list.length === 0) crossingCarsByTarget.delete(key);
 }
 
 function laneNeighbours(edge, lane, car) {
@@ -502,14 +556,30 @@ function laneNeighbours(edge, lane, car) {
   };
   laneEach(edge, lane, visit);
   // 出口一旦被路口车辆预留，合流车道上的后车就应提前给它留出车身空间。
-  for (const o of cars) {
-    const cross = o.cross;
-    if (!cross || o === car) continue;
-    const s = Math.max(0, cross.d - cross.conn.len);
-    if (cross.toEdgeId === edge.id && cross.toLane === lane) visit(o, s);
-    else {
-      const peer = edge.laneCenters[lane].peers.find(p => p.edgeId === cross.toEdgeId && p.lane === cross.toLane);
-      if (peer) visit(o, s + peer.shift);
+  // 只遍历目标出口车道（及其并线 peers）的跨路口车，顺序仍按 cars 数组。
+  const sources = crossSourcesByLane[edge.id][lane];
+  if (sources.length === 1) {
+    const [key, shift] = sources[0];
+    const list = crossingCarsByTarget.get(key);
+    if (list) {
+      for (const o of list) {
+        const { cross } = o;
+        visit(o, Math.max(0, cross.d - cross.conn.len) + shift);
+      }
+    }
+  } else {
+    let picked = null;
+    for (const [key, shift] of sources) {
+      const list = crossingCarsByTarget.get(key);
+      if (!list) continue;
+      for (const o of list) (picked ??= []).push({ o, shift, order: carOrder.get(o) ?? 0 });
+    }
+    if (picked) {
+      picked.sort((a, b) => a.order - b.order);
+      for (const { o, shift } of picked) {
+        const { cross } = o;
+        visit(o, Math.max(0, cross.d - cross.conn.len) + shift);
+      }
     }
   }
   return { lead, follower };
@@ -760,6 +830,7 @@ function startCross(car, edge, nextEdge) {
     sBase: edge.length
   };
   junctionReservations[edge.to].set(car.id, car);
+  registerCrossingCar(car);
   car.stuckTime = 0;
 }
 
@@ -801,6 +872,7 @@ function finishCross(car) {
   car.s = c.d - c.conn.len;
   car.edge = toEdge.id;
   car.lane = c.toLane;
+  unregisterCrossingCar(car);
   car.cross = null;
   car.nextEdgeId = null;
   car.nextLane = null;
@@ -819,6 +891,7 @@ function arriveCar(car, reason = 'arrived') {
   if (car.personId > 0) drivingStats[reason]++;
   if (reason === 'arrived') recordCarEdge(car);
   if (car.cross) {
+    unregisterCrossingCar(car);
     junctionReservations[car.cross.nodeId].delete(car.id);
     car.cross = null;
   }
@@ -1126,7 +1199,11 @@ function update(dt) {
 
     const legacyDrivingState = data.drivingStats === undefined;
     const carById = new Map();
+    // 存档里的 cars 顺序就是续跑的遍历顺序；局部索引按该顺序重建，不假定 id 有序。
+    crossingCarsByTarget.clear();
+    nextCarOrder = 0;
     for (const car of data.cars) {
+      carOrder.set(car, nextCarOrder++);
       const owner = personById(car.personId);
       requireState(uint(car.id, 1, data.nextCarId - 1) && !carById.has(car.id)
         && owner?.state === 'driving' && owner.carId === car.id && validIndex(car.edge, edges)
@@ -1190,6 +1267,7 @@ function update(dt) {
           }
         }
         junctionReservations[nodeId].set(car.id, car);
+        registerCrossingCar(car);
       }
     }
     const indexedCars = new Set();

@@ -9,7 +9,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",
-    "audit": "node tools/overlap-audit.js"
+    "audit": "node tools/overlap-audit.js",
+    "bench:node": "node bench/node-perf.mjs",
+    "bench:browser": "python3 bench/browser-perf.py"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

@@ -1540,8 +1540,8 @@ function drawStationQueues() {
     const shown = Math.min(queue.length, 10);
     for (let j = 0; j < shown; j++) {
       const p = queue[j];
-      const ride = p.metroPlan?.rides[p.metroRideIndex];
-      ctx.fillStyle = metro.lineById.get(ride?.lineId)?.color || '#38bdf8';
+      const line = queue.lines ? queue.lines[j] : p.metroPlan?.rides[p.metroRideIndex]?.lineId;
+      ctx.fillStyle = metro.lineById.get(line)?.color || '#38bdf8';
       ctx.beginPath();
       ctx.arc(x + (j - (shown - 1) / 2) * 3.5, y + 34 * k, 1.3, 0, Math.PI * 2);
       ctx.fill();
@@ -2145,8 +2145,8 @@ function stopMotion() {
 }
 
 function setFollow(person) {
-  follow = person || null;
-  if (follow) userView = true;
+  follow = person?.id ?? null;
+  if (follow !== null) userView = true;
 }
 
 function updateView(dt) {
@@ -2154,11 +2154,14 @@ function updateView(dt) {
 
   flow = (flow + dt * 46) % 4096;
 
-  if (follow) {
-    const pos = personPos(follow);
-    target.ox = W / 2 - pos.x * target.scale;
-    target.oy = H / 2 - pos.y * target.scale;
-    clampView(target);
+  if (follow !== null) {
+    const person = findAny(follow);
+    if (person) {
+      const pos = personPos(person);
+      target.ox = W / 2 - pos.x * target.scale;
+      target.oy = H / 2 - pos.y * target.scale;
+      clampView(target);
+    } else follow = null;
   }
 
   if (fling.vx || fling.vy) {
@@ -2342,7 +2345,7 @@ function resize() {
       const d = Math.hypot(x - wx, y - wy);
       if (d < bestD) {
         bestD = d;
-        best = queue[0];
+        best = queue.firstId == null ? queue[0] : findAny(queue.firstId);
       }
     }
 
@@ -2375,13 +2378,18 @@ function resize() {
     stopMotion,
     fit,
     setFollow,
-    isFollowing: (p) => !!follow && (!p || follow === p),
-    getFollow: () => follow,
+    isFollowing: (p) => follow !== null && (!p || follow === p.id),
+    getFollow: () => follow === null ? null : findAny(follow),
     screenOfPerson,
     screenToWorld,
     worldToScreen,
     pick,
-    setPathMode: (mode) => { pathMode = mode; },
+    setPathMode: (mode) => {
+      if ((pathMode === 'all') !== (mode === 'all') && sim.setAllPaths) {
+        void sim.setAllPaths(mode === 'all').catch(console.error);
+      }
+      pathMode = mode;
+    },
     getPathMode: () => pathMode,
     setTrafficVisible: (on) => { trafficVisible = !!on; },
     getTrafficVisible: () => trafficVisible,

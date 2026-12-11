@@ -1,8 +1,8 @@
-import { M_PER_PX } from './simulation/constants.js';
+import { SIM_STEP_SECONDS } from './simulation/constants.js';
 import { clockText, daylightAmount, eachLeisure, leisureValues } from './ui/format.js';
 
 // 保留原有调试接口的字段和方法名，方便 README 和脚本继续用。
-export function installDebugApi({ sim, scene, hud }) {
+export function installDebugApi({ sim, scene, hud, isEditing }) {
   const $ = (id) => document.getElementById(id);
 
   const findAny = (id) => sim.findPerson?.(id)
@@ -52,6 +52,10 @@ export function installDebugApi({ sim, scene, hud }) {
   }
 
   window.__PERSON_LAB__ = {
+    getSummary: () => ({ simTime: sim.time, cars: sim.cars.length, population: sim.population, paused: sim.paused }),
+    getPlaybackStatus: () => sim.status(),
+    setPlayback: options => !isEditing() && sim.setPlayback(options),
+    fastForward: (seconds) => !isEditing() && sim.tick(seconds, SIM_STEP_SECONDS),
     getState: () => {
       const view = scene.getView();
       const size = scene.getSize();
@@ -133,8 +137,8 @@ export function installDebugApi({ sim, scene, hud }) {
     },
     selectPerson: (id) => {
       const p = findAny(id);
-      sim.selectPerson(p);
-      return p ? p.id : null;
+      if (!isEditing()) void sim.selectPerson(p);
+      return p?.id ?? null;
     },
     getCars: () => sim.cars.map(c => {
       const p = scene.carPos(c);
@@ -164,8 +168,8 @@ export function installDebugApi({ sim, scene, hud }) {
         angle: p.angle
       };
     }),
-    getPerson: (id) => {
-      const p = findAny(id);
+    getPerson: async (id) => {
+      const p = await sim.personDetail(id);
       if (!p) return null;
       return {
         id: p.id,
@@ -191,8 +195,8 @@ export function installDebugApi({ sim, scene, hud }) {
       };
     },
     // 某个 agent 的剩余行程折线（驾车车道 / 步行人行道 / 地铁线）
-    getPath: (id) => {
-      const p = findAny(id);
+    getPath: async (id) => {
+      const p = await sim.personDetail(id);
       if (!p) return null;
       const legs = scene.buildPath(p);
       return {
@@ -204,17 +208,13 @@ export function installDebugApi({ sim, scene, hud }) {
         }))
       };
     },
-    tick: (seconds = 5, step = 0.1) => {
+    tick: async (seconds = 5, step = SIM_STEP_SECONDS) => {
+      if (isEditing()) return sim.time;
+      const time = await sim.tick(seconds, step);
       scene.resize();
-      let left = seconds;
-      while (left > 0) {
-        const dt = Math.min(step, left);
-        sim.step(dt);
-        left -= dt;
-      }
       scene.draw();
       hud.update(true);
-      return sim.time;
+      return time;
     },
     zoomTo: (x, y, scale = 1.6) => scene.zoomTo(x, y, scale),
     fitView: () => {
@@ -234,10 +234,7 @@ export function installDebugApi({ sim, scene, hud }) {
       arms: Object.fromEntries(Object.entries(n.arms || {}).map(([k, e]) => [k, e.halfWidth])),
       ...(n.oblique ? { radius: n.radius, approaches: sim.net.outgoing.get(n.id).map(e => e.id) } : {})
     })),
-    getConnectors: () => [...sim.net.connectors.values()].map(c => ({
-      from: c.fromId, to: c.toId, fromLane: c.fromLane ?? 0, toLane: c.toLane ?? 0,
-      len: c.len, vCap: c.vCap, pts: c.pts
-    })),
+    getConnectors: () => sim.connectors(),
     getEdges: () => sim.net.edges.map(e => ({
       id: e.id, roadId: e.roadId, from: e.from, to: e.to, roadClass: e.roadClass,
       speed: e.speed,
@@ -247,31 +244,12 @@ export function installDebugApi({ sim, scene, hud }) {
       ax: e.ax, ay: e.ay, ex: e.ex, ey: e.ey
     })),
     // 逐帧跟踪车辆位移，专门用来抓“路口瞬移”
-    checkContinuity: (seconds = 60, step = 0.05) => {
-      const prev = new Map();
-      let worst = { over: 0, d: 0, allowed: 0, carId: null, at: 0 };
-      let worstAngle = { dTheta: 0, carId: null, at: 0 };
-      for (let t = 0; t < seconds; t += step) {
-        sim.step(step);
-        for (const car of sim.cars) {
-          const p = scene.carPos(car);
-          const q = prev.get(car.id);
-          if (q) {
-            const d = Math.hypot(p.x - q.x, p.y - q.y);
-            const allowed = car.v * step / M_PER_PX + 0.75;
-            if (d - allowed > worst.over) worst = { over: d - allowed, d, allowed, carId: car.id, at: sim.time };
-            let dth = p.angle - q.angle;
-            while (dth > Math.PI) dth -= Math.PI * 2;
-            while (dth < -Math.PI) dth += Math.PI * 2;
-            const rate = Math.abs(dth) / step;
-            if (rate > worstAngle.dTheta) worstAngle = { dTheta: rate, carId: car.id, at: sim.time };
-          }
-          prev.set(car.id, p);
-        }
-      }
+    checkContinuity: async (seconds = 60, step = 0.05) => {
+      if (isEditing()) return null;
+      const result = await sim.checkContinuity(seconds, step);
       scene.draw();
       hud.update(true);
-      return { worst, worstAngle, seconds, simTime: sim.time };
+      return result;
     },
     screenOfPerson: (id) => scene.screenOfPerson(id)
   };

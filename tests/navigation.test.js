@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { ALL_RED, GREEN } from '../src/simulation/constants.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createNavigation } from '../src/simulation/navigation.js';
+import { createRouter } from '../src/simulation/routing.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
 import { trafficLevel, trafficLevelFor, trafficStrip, routeTrafficChunks } from '../src/render/navigation-overlay.js';
@@ -62,6 +63,17 @@ function fork() {
 }
 
 const edgeOf = (net, from, to) => net.edgeMap.get(net.key(from, to));
+
+test('驾车寻路的同优先级候选保留入队顺序', () => {
+  const net = buildEditedNetwork(twoRoutes());
+  const router = createRouter(net);
+  const starts = net.outgoing.get(0);
+  const first = starts[0].to;
+  const second = starts[1].to;
+  assert.deepEqual(router.findRoute(0, 2, () => 1).nodes, [0, first, 2]);
+  starts.reverse();
+  assert.deepEqual(router.findRoute(0, 2, () => 1).nodes, [0, second, 2]);
+});
 
 // 分叉测试只关心选路，不需要三臂路口的信号等待；实例创建前关闭运行时信号。
 function unsignalizedNet(definition) {

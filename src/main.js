@@ -1,7 +1,7 @@
-import { createPlaybackClock } from './simulation/utils.js';
+import { normalizePopulation } from './simulation/constants.js';
 import { createDefaultNetworkDefinition, createNetwork } from './simulation/network.js';
 import { buildEditedNetwork } from './simulation/network-editor.js';
-import { createSimulation } from './simulation/simulation.js';
+import { createSimulationSession } from './simulation/session.js';
 import { clockText } from './ui/format.js';
 import { createScene } from './render/scene.js';
 import { createInspector } from './ui/inspector.js';
@@ -16,34 +16,41 @@ const SAVE_DB = 'traffic-lab:signal-city';
 const SAVE_STORE = 'saves';
 const LEGACY_SAVE_KEYS = ['traffic-lab:save:city', 'traffic-lab:save:real-scale', 'traffic-lab:save'];
 const SAVE_VERSION = 5;
-const playback = createPlaybackClock();
-// 默认启动即续读上次存档；网址带 ?fresh 时从默认场景开始（例：/?fresh）。
-const SKIP_AUTO_LOAD = new URLSearchParams(window.location.search).has('fresh');
+const query = new URLSearchParams(window.location.search);
+const backend = query.get('backend') === 'local' || location.protocol === 'file:' || document.querySelector('meta[name="traffic-lab-standalone"]')
+  ? 'local' : 'worker';
+const initialPopulation = normalizePopulation(query.get('population')) ?? undefined;
+const seedInput = query.get('seed');
+const seed = seedInput !== null && /^\d+$/.test(seedInput) && Number(seedInput) <= 0xffffffff ? Number(seedInput) : undefined;
+const playback = { status: () => sim.status() };
 
 const canvas = document.getElementById('canvas');
 const errorBox = document.getElementById('error');
 
-window.addEventListener('error', (e) => {
+function showError(error) {
   errorBox.style.display = 'block';
-  errorBox.textContent = 'JS 错误: ' + (e.message || e.error);
-});
+  errorBox.textContent = 'JS 错误: ' + (error?.message || error);
+}
+window.addEventListener('error', e => showError(e.error || e.message));
+window.addEventListener('unhandledrejection', e => showError(e.reason));
 
 let definition = createDefaultNetworkDefinition();
-let sim = createSimulation({ network: createNetwork(definition) });
+let sim;
+
+function createSession(nextDefinition, net, options = {}) {
+  return createSimulationSession({ definition: nextDefinition, net, backend, onError: showError, ...options });
+}
 
 // 先读档再建渲染与 UI：命中就用存档的路网 + 进度做实例，上下游模块直接拿到续档后的状态；
 // 没存档或存档不可用时保持默认场景，失败原因留给存档面板显示。
 let bootStatus = '';
 let bootError = '';
-let restored = false;
-if (!SKIP_AUTO_LOAD) {
+if (!query.has('fresh')) {
   try {
     const data = await readSave();
     if (data) {
-      const next = createSimulationFromSave(data);
+      sim = await createSimulationFromSave(data);
       definition = data.definition;
-      sim = next;
-      restored = true;
       bootStatus = `已自动读档 · 第 ${sim.dayIndex} 天 ${clockText(sim.time, sim.dayStart)}`;
     }
   } catch (err) {
@@ -51,6 +58,7 @@ if (!SKIP_AUTO_LOAD) {
     console.warn('[traffic-lab] ' + bootError);
   }
 }
+if (!sim) sim = await createSession(definition, createNetwork(definition), { population: initialPopulation, seed });
 
 const scene = createScene(canvas, sim);
 // 悬浮面板先装好：导航与控制台都要读它的开合状态
@@ -87,21 +95,18 @@ function bindSimulation() {
   };
   sim.onDayChange = () => hud.update(true);
   sim.onReset = () => {
-    playback.reset();
     navigation.resetSelection();
     scene.resize();
     hud.update(true);
     syncInspectorSheet();
+    controls.syncSimulation();
   };
   // 换实例（应用路网 / 读档）后按新实例的选中状态同步一次
   syncInspectorSheet();
 }
 
 function replaceSimulation(nextDefinition, next) {
-  playback.reset();
-  sim.onSelectionChange = null;
-  sim.onDayChange = null;
-  sim.onReset = null;
+  sim.dispose();
   definition = nextDefinition;
   sim = next;
   scene.setSimulation(next);
@@ -152,14 +157,15 @@ async function readSave() {
   return data;
 }
 
-function createSimulationFromSave(data) {
-  return createSimulation({ network: buildEditedNetwork(data.definition), snapshot: data.snapshot });
+function createSimulationFromSave(data, allPaths = false) {
+  return createSession(data.definition, buildEditedNetwork(data.definition), { snapshot: data.snapshot, allPaths });
 }
 
 async function saveGame() {
   if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
-  const snapshot = sim.createSnapshot();
-  const data = { version: SAVE_VERSION, definition, snapshot };
+  const savedDefinition = definition;
+  const snapshot = await sim.createSnapshot();
+  const data = { version: SAVE_VERSION, definition: savedDefinition, snapshot };
   try {
     await saveTransaction('readwrite', store => store.put(data, 'current'));
   } catch {
@@ -179,11 +185,16 @@ async function loadGame() {
   if (data === null) throw new Error('暂无存档，请先存档。');
   if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
 
+  const current = sim;
   let next;
   try {
-    next = createSimulationFromSave(data);
+    next = await createSimulationFromSave(data, scene.getPathMode() === 'all');
   } catch {
     throw new Error('读档失败：路网或仿真状态无效。');
+  }
+  if (editor.isActive() || sim !== current) {
+    next.dispose();
+    throw new Error('当前场景已变更，请重新读档。');
   }
   replaceSimulation(data.definition, next);
   lastFrame = performance.now();
@@ -207,13 +218,10 @@ const editor = installEditorControls({
     scene.stopMotion();
     controls.syncSimulation();
   },
-  onApply(draft, network) {
+  async onApply(draft, network) {
     // 先完整初始化新实例；构建或初始化失败时不触碰活跃实例。
-    // 应用路网保留当前人数：人数是实例配置，不随路网变化。
-    const next = createSimulation({ network, population: sim.population });
-    next.reset();
-    next.speed = sim.speed;
-    next.paused = true;
+    const next = await createSession(draft, network, { population: sim.population, speed: sim.speed,
+      paused: true, allPaths: scene.getPathMode() === 'all' });
     replaceSimulation(draft, next);
   },
   onClose(applied) {
@@ -234,30 +242,21 @@ const controls = installControls({
   getSimulation: () => sim, scene, editor, navigation, sheets, saveGame, loadGame, playback,
   bootStatus, bootError
 });
-// 调试 API 安装一次，按调用时的实例取状态；编辑中禁止手动推进和选人。
-const debugSim = new Proxy({}, {
-  get(_target, key) {
-    if (key === 'step' || key === 'selectPerson') {
-      return (...args) => { if (!editor.isActive()) return sim[key](...args); };
-    }
-    return sim[key];
-  }
-});
-installDebugApi({ sim: debugSim, scene, hud: { update: (...args) => hud.update(...args) } });
+const debugSim = new Proxy({}, { get: (_target, key) => sim[key] });
+installDebugApi({ sim: debugSim, scene, isEditing: editor.isActive, hud: { update: (...args) => hud.update(...args) } });
 
 document.getElementById('personDetail').open = window.innerWidth >= 820;
 
 bindSimulation();
-// 续档时不能 reset：存档里的时刻、在途车辆、暂停与速度设置都要原样保留。
-if (restored) hud.update(true);
-else sim.reset();
+hud.update(true);
 scene.resize();
 
 let lastFrame = performance.now();
 
 // 切后台 / 切回前台都清空回放积压并重设帧基准，不补跑离线时间。
 document.addEventListener('visibilitychange', () => {
-  playback.reset();
+  const current = sim;
+  void current.resetClock().catch(error => { if (sim === current) showError(error); });
   lastFrame = performance.now();
 });
 
@@ -268,10 +267,7 @@ function frame(now) {
   const elapsed = Math.max(0, (now - lastFrame) / 1000);
   lastFrame = now;
 
-  // 暂停或后台时清掉积压：恢复后从当前时刻继续，不会把暂停期间“欠”的仿真时间一次补跑。
-  // 前台低帧率仍限制单帧墙钟输入，回放时钟再按 8ms 算力预算限制单帧步数。
-  if (sim.paused || document.hidden) playback.reset();
-  else playback.advance(Math.min(0.1, elapsed), sim.speed, sim.step, elapsed);
+  if (!sim.paused && !document.hidden) sim.advance(elapsed);
   scene.updateView(Math.min(0.05, elapsed));
   navigation.update();
   scene.draw();
