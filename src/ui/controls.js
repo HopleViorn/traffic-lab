@@ -1,7 +1,10 @@
 import { installGestures } from './gestures.js';
 import { POPULATION_MIN, POPULATION_MAX, normalizePopulation } from '../simulation/constants.js';
 
-export function installControls({ getSimulation, scene, editor, navigation, sheets, saveGame, loadGame }) {
+export function installControls({
+  getSimulation, scene, editor, navigation, sheets, saveGame, loadGame,
+  bootStatus = '', bootError = ''
+}) {
   const canvas = document.getElementById('canvas');
   const $ = (id) => document.getElementById(id);
 
@@ -180,6 +183,9 @@ export function installControls({ getSimulation, scene, editor, navigation, shee
   const loadBtn = $('loadGameBtn');
   const saveStatus = $('saveStatus');
   const saveError = $('saveError');
+  // 启动时自动读档的结果（成功的续档时刻 / 失败原因）；点存档或读档后由下面的函数覆盖。
+  if (bootStatus) saveStatus.textContent = bootStatus;
+  if (bootError) saveError.textContent = bootError;
 
   const runSaveAction = (action, label, prefix = '') => {
     if (editor.isActive()) return;

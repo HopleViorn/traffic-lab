@@ -13,6 +13,8 @@ import { installDebugApi } from './debug.js';
 
 const SAVE_KEY = 'traffic-lab:save';
 const SAVE_VERSION = 2;
+// 默认启动即续读上次存档；网址带 ?fresh 时从默认场景开始（例：/?fresh）。
+const SKIP_AUTO_LOAD = new URLSearchParams(window.location.search).has('fresh');
 
 const canvas = document.getElementById('canvas');
 const errorBox = document.getElementById('error');
@@ -24,6 +26,28 @@ window.addEventListener('error', (e) => {
 
 let definition = createDefaultNetworkDefinition();
 let sim = createSimulation({ network: createNetwork(definition) });
+
+// 先读档再建渲染与 UI：命中就用存档的路网 + 进度做实例，上下游模块直接拿到续档后的状态；
+// 没存档或存档不可用时保持默认场景，失败原因留给存档面板显示。
+let bootStatus = '';
+let bootError = '';
+let restored = false;
+if (!SKIP_AUTO_LOAD) {
+  try {
+    const data = readSave();
+    if (data) {
+      const next = createSimulationFromSave(data);
+      definition = data.definition;
+      sim = next;
+      restored = true;
+      bootStatus = `已自动读档 · 第 ${sim.dayIndex} 天 ${clockText(sim.time, sim.dayStart)}`;
+    }
+  } catch (err) {
+    bootError = `自动读档失败：${err?.message || '存档不可用'}；已从第 1 天开始。`;
+    console.warn('[traffic-lab] ' + bootError);
+  }
+}
+
 const scene = createScene(canvas, sim);
 // 悬浮面板先装好：导航与控制台都要读它的开合状态
 const sheets = installSheets({ scene, isEditing: () => editor.isActive() });
@@ -79,6 +103,31 @@ function replaceSimulation(nextDefinition, next) {
   bindSimulation();
 }
 
+// 取出存档并做基本校验；没有存档返回 null，其余情况抛出简短原因（由调用方加前缀）。
+function readSave() {
+  let raw;
+  try {
+    raw = window.localStorage.getItem(SAVE_KEY);
+  } catch {
+    throw new Error('浏览器存储不可用');
+  }
+  if (raw === null) return null;
+
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new Error('存档已损坏');
+  }
+  if (data?.version !== SAVE_VERSION) throw new Error('存档版本不兼容');
+  if (!data.snapshot || !data.definition) throw new Error('缺少存档数据');
+  return data;
+}
+
+function createSimulationFromSave(data) {
+  return createSimulation({ network: buildEditedNetwork(data.definition), snapshot: data.snapshot });
+}
+
 function saveGame() {
   if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
   const data = JSON.stringify({ version: SAVE_VERSION, definition, snapshot: sim.createSnapshot() });
@@ -92,27 +141,17 @@ function saveGame() {
 
 function loadGame() {
   if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
-  let raw;
-  try {
-    raw = window.localStorage.getItem(SAVE_KEY);
-  } catch {
-    throw new Error('读档失败：浏览器存储不可用。');
-  }
-  if (raw === null) throw new Error('暂无存档，请先存档。');
-
   let data;
   try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new Error('读档失败：存档已损坏。');
+    data = readSave();
+  } catch (err) {
+    throw new Error(`读档失败：${err?.message || '存档不可用'}。`);
   }
-  if (data?.version !== SAVE_VERSION) throw new Error('读档失败：存档版本不兼容。');
+  if (data === null) throw new Error('暂无存档，请先存档。');
 
   let next;
   try {
-    if (!data.snapshot || !data.definition) throw new Error('缺少存档数据。');
-    const network = buildEditedNetwork(data.definition);
-    next = createSimulation({ network, snapshot: data.snapshot });
+    next = createSimulationFromSave(data);
   } catch {
     throw new Error('读档失败：路网或仿真状态无效。');
   }
@@ -161,7 +200,9 @@ const editor = installEditorControls({
     controls.syncSimulation();
   }
 });
-const controls = installControls({ getSimulation: () => sim, scene, editor, navigation, sheets, saveGame, loadGame });
+const controls = installControls({
+  getSimulation: () => sim, scene, editor, navigation, sheets, saveGame, loadGame, bootStatus, bootError
+});
 // 调试 API 安装一次，按调用时的实例取状态；编辑中禁止手动推进和选人。
 const debugSim = new Proxy({}, {
   get(_target, key) {
@@ -176,7 +217,9 @@ installDebugApi({ sim: debugSim, scene, hud: { update: (...args) => hud.update(.
 document.getElementById('personDetail').open = window.innerWidth >= 820;
 
 bindSimulation();
-sim.reset();
+// 续档时不能 reset：存档里的时刻、在途车辆、暂停与速度设置都要原样保留。
+if (restored) hud.update(true);
+else sim.reset();
 scene.resize();
 
 let lastFrame = performance.now();
