@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "人本通勤交通仿真：默认 400、上限 5000 个 agent 在两岸多中心路网与地铁之间通勤。",
+  "description": "人本通勤交通仿真：默认 400、实验上限 20000 个 agent 在两岸多中心路网与地铁之间通勤。",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

@@ -1,9 +1,16 @@
-// 车身重叠审计：跑一整天，逐帧检查任意两辆车的车身（按画面上 9×5px 的矩形）是否真的相交。
-// 用法：node tools/overlap-audit.js [seed] [seconds]
+// 车身重叠审计：在真实 24 小时作息下，默认自动抽查早、晚两个高峰，
+// 逐帧检查任意两辆车的车身（4.5m×1.8m，像素尺寸由 M_PER_PX 派生）是否真的相交。
+// 用法：node tools/overlap-audit.js [seed] [每个高峰审计秒数]
 import { createSimulation } from '../src/simulation/simulation.js';
 import { carPoint } from '../src/render/agents.js';
 import { mulberry32 } from '../src/simulation/utils.js';
-import { CAR_BODY_PX, CAR_BODY_W_PX, DAY_LENGTH, M_PER_PX } from '../src/simulation/constants.js';
+import { CAR_BODY_PX, CAR_BODY_W_PX, M_PER_PX } from '../src/simulation/constants.js';
+
+// 仿真 0 点对应每天 06:00：07:30 = 5400s，16:30 = 37800s。
+const PEAKS = [
+  { label: '早高峰 07:30 起', start: 90 * 60 },
+  { label: '晚高峰 16:30 起', start: 10.5 * 3600 }
+];
 
 // 车身矩形：中心点 + 朝向（车头方向）
 export function carRect(net, car) {
@@ -42,6 +49,11 @@ export function rectPenetration(A, B) {
   return depth;
 }
 
+const ELEVATED = new Set(['expressway', 'ramp']);
+// 与碰撞测试同一判法：过路口时以出口路段为准。
+const roadClassOf = (sim, car) => sim.net.edges[car.cross ? car.cross.toEdgeId : car.edge].roadClass;
+const isElevated = (sim, car) => ELEVATED.has(roadClassOf(sim, car));
+
 export function auditOverlap(sim, steps, dt = 0.1, onFrame) {
   const hits = new Map();
   for (let i = 0; i < steps; i++) {
@@ -56,8 +68,13 @@ export function auditOverlap(sim, steps, dt = 0.1, onFrame) {
         if (Math.hypot(ra.x - rb.x, ra.y - rb.y) > ra.hl + rb.hl + 2) continue;
         const depth = rectPenetration(ra, rb);
         if (depth <= 0) continue;
-        const key = `${A.cross ? 'X' : 'E'}${A.edge} / ${B.cross ? 'X' : 'E'}${B.edge}`;
-        const rec = hits.get(key) || { frames: 0, sample: null, worst: 0 };
+        // 只有高架/匝道与地面在画面上会投影到一起，不是同层车身碰撞；
+        // 两辆同在高架（快速路/匝道）上的车仍按真实同层重叠统计。
+        // 过路口时沿用 collision.test.js 的出口路段判法。
+        const projected = isElevated(sim, A) !== isElevated(sim, B);
+        const layer = projected ? 'P' : 'G';
+        const key = `${layer}${A.cross ? 'X' : 'E'}${A.edge} / ${B.cross ? 'X' : 'E'}${B.edge}`;
+        const rec = hits.get(key) || { layer, frames: 0, sample: null, worst: 0 };
         rec.frames++;
         if (depth > rec.worst) {
           rec.worst = depth;
@@ -66,6 +83,7 @@ export function auditOverlap(sim, steps, dt = 0.1, onFrame) {
         if (!rec.sample) {
           rec.sample = {
             t: +sim.time.toFixed(1),
+            layers: [roadClassOf(sim, A), roadClassOf(sim, B)],
             a: { id: A.id, edge: A.edge, cross: !!A.cross, s: +A.s.toFixed(2), v: +A.v.toFixed(2) },
             b: { id: B.id, edge: B.edge, cross: !!B.cross, s: +B.s.toFixed(2), v: +B.v.toFixed(2) },
             d: +Math.hypot(ra.x - rb.x, ra.y - rb.y).toFixed(2)
@@ -79,17 +97,59 @@ export function auditOverlap(sim, steps, dt = 0.1, onFrame) {
   return hits;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const seed = Number(process.argv[2] || 7);
-  const seconds = Number(process.argv[3] || DAY_LENGTH);
+// 两个高峰做逐帧碰撞检查；中间只推进仿真，保持白天出行和地铁连续。
+export function auditPeaks({ seed = 7, secondsPerPeak = 60 * 60 } = {}) {
+  if (!Number.isFinite(secondsPerPeak) || secondsPerPeak <= 0 || secondsPerPeak > PEAKS[1].start - PEAKS[0].start) {
+    throw new Error('每个高峰的审计时间须大于零，且不能让两个高峰窗口重叠。');
+  }
   const sim = createSimulation({ random: mulberry32(seed) });
   sim.reset();
-  const hits = auditOverlap(sim, Math.round(seconds / 0.1));
+  const frames = Math.max(1, Math.round(secondsPerPeak / 0.1));
+  const windows = [];
+  const all = new Map();
+
+  for (const peak of PEAKS) {
+    while (sim.time < peak.start - 1 - 1e-6) sim.step(0.1);
+    const hits = auditOverlap(sim, frames);
+    let ground = 0;
+    let projection = 0;
+    for (const [key, rec] of hits) {
+      if (rec.layer === 'G') ground += rec.frames;
+      else projection += rec.frames;
+      const merged = all.get(key) ?? { layer: rec.layer, frames: 0, worst: 0, worstAt: null, sample: null };
+      merged.frames += rec.frames;
+      if (rec.worst > merged.worst) {
+        merged.worst = rec.worst;
+        merged.worstAt = rec.worstAt;
+        merged.sample = rec.sample;
+      }
+      all.set(key, merged);
+    }
+    windows.push({ peak, hits, ground, projection, end: sim.time, counts: sim.counts });
+  }
+  return { sim, windows, hits: all };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const seed = Number(process.argv[2] || 7);
+  const secondsPerPeak = Number(process.argv[3] || 60 * 60);
+  const { sim, windows, hits } = auditPeaks({ seed, secondsPerPeak });
   const rows = [...hits.entries()].sort((a, b) => b[1].frames - a[1].frames);
-  console.log(`车身 ${CAR_BODY_PX}×${CAR_BODY_W_PX}px，审计 ${seconds}s，seed=${seed}`);
-  console.log('重叠类别数', rows.length, '总帧次', rows.reduce((s, r) => s + r[1].frames, 0));
-  for (const [k, v] of rows.slice(0, 12)) {
-    console.log(' ', k, 'frames=', v.frames, '最深重叠=', v.worst.toFixed(2) + 'px', '@', v.worstAt, JSON.stringify(v.sample));
+  const groundRows = rows.filter(([, rec]) => rec.layer === 'G');
+  const projectionRows = rows.filter(([, rec]) => rec.layer === 'P');
+  const framesOf = (list) => list.reduce((sum, [, rec]) => sum + rec.frames, 0);
+  console.log(`车身 ${CAR_BODY_PX.toFixed(2)}×${CAR_BODY_W_PX.toFixed(2)}px（4.5m×1.8m），真实高峰抽查，每峰 ${secondsPerPeak}s，seed=${seed}`);
+  for (const { peak, ground, projection, end, counts } of windows) {
+    console.log(` ${peak.label}：${Math.round(secondsPerPeak)}s，到 ${Math.round(end)}s，`
+      + `同层重叠帧次 ${ground}，跨层投影帧次 ${projection}，`
+      + `早完成 ${counts.morningDone} / 晚完成 ${counts.eveningDone}`);
+  }
+  console.log('同层真实重叠：类别', groundRows.length, '总帧次', framesOf(groundRows));
+  console.log('跨层投影（高架/匝道与地面，不计碰撞）：类别', projectionRows.length, '总帧次', framesOf(projectionRows));
+  for (const [k, v] of [...groundRows, ...projectionRows].slice(0, 12)) {
+    const tag = v.layer === 'G' ? '同层' : '投影';
+    console.log(' ', tag, k, 'frames=', v.frames, '最深=', v.worst.toFixed(2) + 'px', '@', v.worstAt, JSON.stringify(v.sample));
   }
   console.log('统计', JSON.stringify(sim.counts), 'day', sim.dayIndex, 'cars', sim.cars.length);
+  if (groundRows.length > 0) process.exitCode = 1;
 }

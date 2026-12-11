@@ -1,6 +1,6 @@
 import {
   MARGIN, M_PER_PX, MAX_SPEED, ROAD_DEFAULT_SPEEDS,
-  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, CAR_BODY_PX, CAR_BODY_W_PX, GREEN, isGroundRoadClass
+  ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, PLAZA_R, CAR_BODY_PX, CAR_BODY_W_PX, SIGNAL_CYCLE, isGroundRoadClass
 } from './constants.js';
 import { createMetroNetwork } from './metro.js';
 import { createWalkNetwork } from './walk.js';
@@ -10,12 +10,14 @@ import { clamp, lerp } from './utils.js';
 const gridKey = (gx, gy) => `${gx},${gy}`;
 const JUNCTION_MARGIN_PX = 0.25;
 
-// 弯道路段的舒适过弯速度 v = sqrt(2·R)，低于限速时才限速；直线路段没有该字段。
+// 弯道路段的舒适过弯速度 v = sqrt(a·R)（a≈2m/s²），低于限速时才限速；直线路段没有该字段。
+// 半径超过 300m 的弯道按道路限速通过，不再额外限速。
+const CURVE_CAP_MIN_RADIUS_M = 300;
 function curveSpeedCap(a, b, control, speed) {
   if (!control) return undefined;
-  const radiusPx = minimumCurveRadius(a, b, control);
-  if (!Number.isFinite(radiusPx) || radiusPx >= 500) return undefined;
-  const cap = clamp(Math.sqrt(2 * radiusPx * M_PER_PX), 4.2, speed);
+  const radiusM = minimumCurveRadius(a, b, control) * M_PER_PX;
+  if (!Number.isFinite(radiusM) || radiusM >= CURVE_CAP_MIN_RADIUS_M) return undefined;
+  const cap = clamp(Math.sqrt(2 * radiusM), 4.2, speed);
   return cap < speed - 1e-9 ? cap : undefined;
 }
 
@@ -52,98 +54,314 @@ function sweptBoxesOverlap(a, b) {
     && Math.abs(dy * b.ux - dx * b.uy) <= b.width + a.halfLength * sin + a.width * cos;
 }
 
+export const DESTINATION_KINDS = Object.freeze(['market', 'school', 'park', 'leisure']);
+
+// 世界坐标 1px = 1.5625m。城市按真实尺度从头布局，而不是把旧小城整体放大：
+// 东西约 5.0km、南北约 4.0km，最远两个道路节点约 6.3km。
+// 河流东西向穿过城市，北岸是老城商业与居住，南岸是中央商务区和南部就业，
+// 三座地面桥连接两岸：主通勤桥单车道，西桥单车道，东桥双车道作为替代路线。
 export function createDefaultNetworkDefinition() {
   const nodes = [];
   const roads = [];
   const ground = new Map();
   const elevated = new Map();
   const byClass = ROAD_DEFAULT_SPEEDS;
-  const nodeAt = ([x, y], express = false) => {
+  const nodeAt = (point, express = false) => {
+    const [x, y] = point;
     const layer = express ? elevated : ground;
     const key = gridKey(x, y);
     if (!layer.has(key)) {
       layer.set(key, nodes.length);
-      nodes.push({ id: nodes.length, x, y, express, signalized: false, signalOffset: (x / 55 + y / 67) % GREEN });
+      nodes.push({ id: nodes.length, x, y, express, signalized: false, signalOffset: (x / 55 + y / 67) % SIGNAL_CYCLE });
     }
     return layer.get(key);
   };
-  const add = (from, to, roadClass, name) => {
-    roads.push({ id: roads.length, from, to, roadClass, name, speed: byClass[roadClass],
-      walkable: isGroundRoadClass(roadClass), lanes: ROAD_SPEC[roadClass].lanes });
+  const add = (from, to, roadClass, name, options = {}) => {
+    const control = options.control ?? null;
+    roads.push({
+      id: roads.length, from, to, roadClass, name, speed: byClass[roadClass],
+      walkable: isGroundRoadClass(roadClass),
+      lanes: options.lanes ?? ROAD_SPEC[roadClass].lanes,
+      ...(control ? { control } : {})
+    });
   };
-  const corridor = (roadClass, points, name) => {
+  const corridor = (roadClass, points, name, options = {}) => {
     const ids = points.map(point => nodeAt(point, roadClass === 'expressway'));
-    for (let i = 1; i < ids.length; i++) add(ids[i - 1], ids[i], roadClass, name);
+    for (let i = 1; i < ids.length; i++) {
+      add(ids[i - 1], ids[i], roadClass, name, { lanes: options.lanes, control: options.controls?.[i - 1] });
+    }
+  };
+  const link = (a, b, roadClass, name, options = {}) => {
+    add(nodeAt(a, roadClass === 'expressway'), nodeAt(b, roadClass === 'expressway'), roadClass, name, options);
   };
 
-  // 三条跨河干线串联岸内纵向骨架，不在每条线上都设置通穿的横向街道。
-  corridor('arterial', [[215, 265], [370, 265], [455, 265], [850, 265], [1000, 265], [1130, 265], [1255, 265]], '北岸大道');
-  corridor('arterial', [[125, 470], [215, 470], [355, 470], [455, 470], [850, 470], [1000, 470], [1130, 470], [1280, 470]], '东西大道');
-  corridor('arterial', [[215, 690], [355, 690], [455, 690], [850, 690], [1000, 690], [1130, 690], [1255, 690]], '南港大道');
-  corridor('arterial', [[215, 150], [215, 265], [215, 365], [215, 470], [215, 590], [215, 690], [215, 830]], '西城大道');
-  corridor('arterial', [[1130, 150], [1130, 265], [1130, 380], [1130, 470], [1130, 590], [1130, 690], [1130, 830]], '东城大道');
-  corridor('arterial', [[455, 265], [455, 365], [455, 470], [455, 545], [455, 625], [455, 690], [455, 830]], '西滨河路');
-  corridor('arterial', [[850, 470], [850, 590], [850, 690]], '东滨河路');
+  // 用 Catmull-Rom 切线生成每段三次曲线的两个手柄：曲线穿过每个节点，端点切向连续。
+  const controlPoint = (p, q) => ({ x: (q[0] - p[0]) / 6, y: (q[1] - p[1]) / 6 });
+  const smoothControls = points => points.slice(1).map((b, i) => {
+    const a = points[i];
+    const prev = points[i - 1] ?? a;
+    const next = points[i + 2] ?? b;
+    const t0 = controlPoint(prev, b);
+    const t1 = controlPoint(a, next);
+    return [{ x: a[0] + t0.x, y: a[1] + t0.y }, { x: b[0] - t1.x, y: b[1] - t1.y }];
+  });
 
-  // 次干路收集街区流量，支路在片区内结束，不复制整城的棋盘网格。
-  for (const points of [
-    [[215, 365], [335, 365], [370, 265]], [[215, 590], [295, 590], [355, 690]],
-    [[215, 830], [350, 830], [455, 830]], [[1000, 265], [1000, 380], [1130, 380]],
-    [[850, 590], [1000, 590], [1130, 590]], [[1130, 830], [1240, 830]],
-    [[355, 470], [355, 545], [455, 545], [540, 545]], [[1000, 470], [1000, 380]],
-    [[335, 365], [455, 365]]
-  ]) corridor('collector', points);
-  for (const points of [
-    [[125, 470], [125, 365]], [[215, 150], [330, 150], [425, 150]],
-    [[295, 590], [295, 500]], [[350, 830], [350, 745]], [[1130, 150], [1250, 150]],
-    [[1130, 380], [1240, 380]], [[1280, 470], [1280, 575]], [[1000, 690], [950, 805], [850, 805]],
-    [[1240, 830], [1240, 750]], [[540, 545], [540, 625], [455, 625]]
-  ]) corridor('local', points);
+  // ---------- 北岸：西住宅、老城商业、东北住宅 ----------
+  // 北环地面主干路（y=300），贯穿西住宅、老城北缘与东北住宅。
+  const northBelt = [[280, 300], [560, 300], [840, 300], [1200, 300], [1500, 300],
+    [1800, 300], [2120, 300], [2400, 300], [2760, 300], [3160, 300]];
+  corridor('arterial', northBelt, '北环大道');
 
-  const degree = Array(nodes.length).fill(0);
-  const onArterial = new Set();
-  for (const { from, to, roadClass } of roads) {
-    for (const id of [from, to]) {
-      degree[id]++;
-      if (roadClass === 'arterial') onArterial.add(id);
-    }
+  // 西北住宅：两排街坊，纵向支路在 y=880 处收进老城。
+  for (const x of [280, 560, 840]) link([x, 300], [x, 880], 'local', '西苑街');
+  link([280, 880], [560, 880], 'collector', '西苑南路');
+  link([560, 880], [840, 880], 'collector', '西苑南路');
+
+  // 老城商业：3×2 街坊，市场街贯穿东西；中央大街直对主通勤桥。
+  for (const x of [1000, 1240, 1480]) link([x, 880], [x, 1120], 'local', '老城巷');
+  link([1000, 880], [1240, 880], 'collector', '老城北街');
+  link([1240, 880], [1480, 880], 'collector', '老城北街');
+  link([1000, 1120], [1240, 1120], 'collector', '老城市场街');
+  link([1240, 1120], [1480, 1120], 'collector', '老城市场街');
+  link([840, 880], [1000, 880], 'collector', '西苑东路');
+
+  // 东北住宅：3×2 街坊，东缘一条南北向支路接到滨河路。
+  for (const x of [2120, 2400, 2760]) link([x, 300], [x, 700], 'local', '东苑街');
+  link([2120, 700], [2400, 700], 'collector', '东苑南路');
+  link([2400, 700], [2760, 700], 'collector', '东苑南路');
+  link([3160, 300], [3160, 700], 'local', '东堤街');
+
+  // 弯曲滨河路：节点沿海岸线布置，再用连续切线拟合河道弯曲。
+  const northBank = [[240, 1315], [620, 1360], [1000, 1310], [1240, 1285], [1600, 1235],
+    [2120, 1301], [2400, 1365], [2760, 1320], [3160, 1268]];
+  corridor('arterial', northBank, '北岸滨河路', { controls: smoothControls(northBank) });
+
+  // 放射路：住宅与老城通过弯曲支路接滨河路/北环。
+  link([240, 1315], [280, 880], 'collector', '西堤路', {
+    control: [{ x: 250, y: 1150 }, { x: 262, y: 1010 }]
+  });
+  link([560, 880], [620, 1360], 'collector', '西苑放射路', {
+    control: [{ x: 610, y: 1050 }, { x: 648, y: 1210 }]
+  });
+  link([1000, 1120], [1000, 1310], 'collector', '老城西巷', {
+    control: [{ x: 978, y: 1170 }, { x: 972, y: 1250 }]
+  });
+  link([1240, 1120], [1240, 1285], 'arterial', '中央大街', { lanes: 2 });
+  link([1480, 1120], [1600, 1235], 'collector', '老城东巷', {
+    control: [{ x: 1520, y: 1150 }, { x: 1568, y: 1200 }]
+  });
+  link([1240, 880], [1200, 300], 'arterial', '老城北放射路', {
+    control: [{ x: 1170, y: 700 }, { x: 1172, y: 470 }]
+  });
+  link([1480, 880], [1500, 300], 'collector', '老城东北放射路', {
+    control: [{ x: 1532, y: 700 }, { x: 1528, y: 470 }]
+  });
+  for (const [from, to] of [
+    [[2120, 700], [2120, 1301]], [[2400, 700], [2400, 1365]], [[2760, 700], [2760, 1320]]
+  ]) {
+    link(from, to, 'arterial', '东苑放射路', {
+      control: [{ x: from[0] + 22, y: 950 }, { x: to[0] + 26, y: 1150 }]
+    });
   }
-  for (const n of nodes) n.signalized = degree[n.id] >= 3 && onArterial.has(n.id);
+  link([3160, 700], [3160, 1268], 'collector', '东堤放射路', {
+    control: [{ x: 3182, y: 900 }, { x: 3178, y: 1100 }]
+  });
 
-  // 外环只经匝道连接地面；两次跨河，四角用独立斜段过渡。
-  const ring = [[65, 200], [180, 85], [365, 85], [1000, 85], [1225, 85], [1340, 200],
-    [1340, 420], [1340, 820], [1225, 935], [990, 935], [365, 935], [180, 935], [65, 820], [65, 405]];
+  // ---------- 南岸：中央商务区、西南与东南住宅 ----------
+  const southCols = [320, 620, 920, 1240, 1600, 1960, 2320, 2640, 2960];
+  corridor('arterial', southCols.map(x => [x, 1720]), '南岸大道');
+  corridor('arterial', southCols.map(x => [x, 2200]), '南港大道');
+  for (const x of [320, 620, 920]) link([x, 1720], [x, 2200], 'local', '南苑街');
+  for (const x of [2320, 2640, 2960]) link([x, 1720], [x, 2200], 'local', '科苑街');
+  for (const x of [1240, 1600, 1960]) {
+    link([x, 1720], [x, 1960], 'collector', '商务街');
+    link([x, 1960], [x, 2200], 'collector', '商务街');
+  }
+  link([1240, 1960], [1600, 1960], 'collector', '商务北街');
+  link([1600, 1960], [1960, 1960], 'collector', '商务北街');
+
+  const southBank = [[240, 1565], [620, 1610], [1000, 1560], [1240, 1535], [1600, 1485],
+    [2120, 1551], [2400, 1615], [2760, 1570], [3160, 1518]];
+  corridor('arterial', southBank, '南岸滨河路', { controls: smoothControls(southBank) });
+
+  for (const [from, to, control] of [
+    [[240, 1565], [320, 1720], [{ x: 250, y: 1610 }, { x: 282, y: 1670 }]],
+    [[1000, 1560], [920, 1720], [{ x: 992, y: 1615 }, { x: 968, y: 1670 }]],
+    [[2120, 1551], [1960, 1720], [{ x: 2082, y: 1600 }, { x: 2016, y: 1668 }]],
+    [[2760, 1570], [2640, 1720], [{ x: 2722, y: 1618 }, { x: 2672, y: 1672 }]],
+    [[3160, 1518], [2960, 1720], [{ x: 3108, y: 1580 }, { x: 3032, y: 1660 }]]
+  ]) link(from, to, 'collector', '南岸放射路', { control });
+
+  // 桥头直连：主桥两端保持直线，避免进桥前出现急弯。
+  link([620, 1610], [620, 1720], 'collector', '西桥引道');
+  link([1240, 1535], [1240, 1720], 'arterial', '主桥引道', { lanes: 2 });
+  link([1600, 1485], [1600, 1720], 'arterial', '滨河大道', { lanes: 2 });
+  link([2400, 1615], [2320, 1720], 'collector', '东桥引道');
+
+  // ---------- 三座跨河桥 ----------
+  // 主通勤桥每个方向只有一条车道，桥头设信号；两岸住宅的车流在此汇聚，形成真实排队。
+  link([620, 1360], [620, 1610], 'collector', '西桥', { lanes: 1 });
+  link([1240, 1285], [1240, 1535], 'collector', '主通勤桥', { lanes: 1 });
+  link([2400, 1365], [2400, 1615], 'arterial', '东桥', { lanes: 2 });
+  for (const point of [[620, 1360], [620, 1610], [1240, 1285], [1240, 1535], [2400, 1365], [2400, 1615]]) {
+    nodes[nodeAt(point)].signalized = true;
+  }
+
+  // 桥头在上面已显式设为信号。其余三臂及以上地面路口在 finalizeGeometry 里统一
+  // 自动设灯（取消停牌）；桥头灯是显式设置的子集，不会被覆盖。
+
+  // ---------- 简化外环：四角斜段，经四条匝道接地面 ----------
+  const ring = [[60, 220], [220, 60], [3220, 60], [3380, 220],
+    [3380, 2460], [3220, 2620], [220, 2620], [60, 2460]];
   corridor('expressway', [...ring, ring[0]], '外环快速路');
   for (const [high, surface] of [
-    [[365, 85], [455, 265]], [[1000, 85], [1000, 265]], [[1340, 420], [1280, 470]],
-    [[990, 935], [1130, 830]], [[365, 935], [355, 690]], [[65, 405], [125, 470]]
-  ]) add(nodeAt(high, true), nodeAt(surface), 'ramp');
+    [[220, 60], [280, 300]], [[3220, 60], [3160, 300]],
+    [[220, 2620], [320, 2200]], [[3220, 2620], [2960, 2200]]
+  ]) add(nodeAt(high, true), nodeAt(surface), 'ramp', '外环匝道');
 
-  const stations = [
-    [[125, 470], '西苑'], [[355, 470], '老城'], [[850, 470], '滨江中心'], [[1130, 470], '东城'], [[1280, 470], '东湖'],
-    [[1130, 150], '北站'], [[1000, 380], '大学城'], [[850, 590], '科创园'], [[1130, 830], '南站']
-  ].map(([point, name], id) => ({ id, nodeId: nodeAt(point), name }));
+  // ---------- 地铁：两条线路都直接跨越两岸居住—就业 ----------
+  const stations = [];
+  const stationByNode = new Map();
+  const station = (point, name) => {
+    const nodeId = nodeAt(point);
+    if (!stationByNode.has(nodeId)) {
+      const id = stations.length;
+      stations.push({ id, nodeId, name });
+      stationByNode.set(nodeId, id);
+    }
+    return stationByNode.get(nodeId);
+  };
+  const m1 = [
+    [[560, 300], '西北苑'], [[840, 880], '老城北'], [[1240, 1120], '老城中心'],
+    [[1240, 1720], '中央商务区'], [[1600, 1720], '商务中心'], [[1960, 1720], '商务东'],
+    [[1960, 2200], '南岸东'], [[1240, 2200], '南岸中'], [[620, 2200], '南岸西']
+  ].map(([point, name]) => station(point, name));
+  const m2 = [
+    [[280, 300], '西湖北'], [[840, 880], '老城北'], [[1240, 1120], '老城中心'],
+    [[1600, 1235], '滨江公园'], [[2120, 700], '东苑'], [[2400, 700], '东岸公园'],
+    [[2760, 1320], '东堤'], [[2640, 1720], '科创园'], [[2960, 2200], '东南苑']
+  ].map(([point, name]) => station(point, name));
+  // 站距约 0.4–1.2km，多数车站落在居住/就业锚点；M1 6 列、M2 6 列车，间隔约 3.8/3.9 分钟。
   const lines = [
-    { id: 0, name: 'M1 东西线', color: '#38bdf8', stationIds: [0, 1, 2, 3, 4], trainCount: 8 },
-    { id: 1, name: 'M2 南北线', color: '#c084fc', stationIds: [5, 6, 2, 7, 8], trainCount: 6 }
+    { id: 0, name: 'M1 跨河通勤线', color: '#38bdf8', stationIds: m1, trainCount: 6 },
+    { id: 1, name: 'M2 东西联络线', color: '#c084fc', stationIds: m2, trainCount: 6 }
   ];
-  const districts = groups => groups.map(group => group.map(point => nodeAt(point)));
-  const homeColumns = districts([
-    [[125, 365], [215, 365], [335, 365], [455, 365], [330, 150]],
-    [[295, 500], [215, 830], [350, 830], [350, 745], [455, 830]],
-    [[1250, 150], [1255, 265], [1240, 380], [1280, 470]],
-    [[1280, 575], [1255, 690], [1240, 750], [1240, 830]]
+
+  const columns = groups => groups.map(group => group.map(point => nodeAt(point)));
+  const homeColumns = columns([
+    [[280, 300], [560, 300], [840, 300], [280, 880], [560, 880], [840, 880]],
+    [[2120, 300], [2400, 300], [2760, 300], [2120, 700], [2400, 700], [2760, 700]],
+    [[320, 1720], [620, 1720], [920, 1720], [320, 2200], [620, 2200], [920, 2200]],
+    [[2320, 2200], [2640, 2200], [2960, 2200]]
   ]);
-  const workColumns = districts([
-    [[355, 470], [355, 545], [455, 545], [455, 625]],
-    [[1130, 150], [1000, 265], [1000, 380], [1130, 380]],
-    [[850, 470], [1000, 470], [1130, 470], [1000, 590]],
-    [[850, 590], [1000, 690], [950, 805], [1130, 830]]
+  const workColumns = columns([
+    [[1000, 880], [1240, 880], [1480, 880], [1000, 1120], [1240, 1120], [1480, 1120]],
+    [[1240, 1720], [1600, 1720], [1960, 1720], [1240, 2200], [1600, 2200], [1960, 2200]],
+    [[2320, 1720], [2640, 1720], [2960, 1720], [2960, 2200]]
   ]);
-  const river = [[685, 0], [673, 175], [701, 402], [682, 560], [714, 760], [696, 1013]];
+
+  // 6–10 个显式目的地，分布在老城、滨河、中央商务区、住宅区与东南科创园。
+  const destinations = [
+    ['老城集市', [1240, 1120], 'market'],
+    ['老城剧院', [1000, 880], 'leisure'],
+    ['滨江公园', [1600, 1235], 'park'],
+    ['西苑学校', [560, 300], 'school'],
+    ['中央公园', [1600, 1720], 'park'],
+    ['河畔集市', [620, 1610], 'market'],
+    ['科创中心', [2640, 1720], 'leisure'],
+    ['南岸小学', [620, 2200], 'school'],
+    ['东岸运动公园', [2400, 700], 'leisure']
+  ].map(([name, point, kind]) => ({ nodeId: nodeAt(point), name, kind }));
+
+  // ---------- 街区支路加密 ----------
+  // 上面几条主次干路留下 400–900m 的大街坊，这里用 120–300m 的短支路把它们细分。
+  // 只新增直街，并在既有直路中间按坐标原子拆分出新路口：先拆路再把节点接上，
+  // 任何时刻都不会出现“道路跨过无共用路口的节点”或悬空端点。
+  // 既有路口按坐标复用，节点编号只追加，原有 A 路口、车站与桥位全部保持不变。
+  const splitStreetAt = (x, y) => {
+    const at = { x, y };
+    for (let i = 0; i < roads.length; i++) {
+      const road = roads[i];
+      if (road.roadClass === 'expressway' || road.roadClass === 'ramp' || road.control) continue;
+      const A = nodes[road.from];
+      const B = nodes[road.to];
+      const dx = B.x - A.x;
+      const dy = B.y - A.y;
+      const len = Math.hypot(dx, dy);
+      if (!len) continue;
+      // 点在直线上且严格落在两端之间，才是需要新建路口的既有路段。
+      if (Math.abs(((x - A.x) * dy - (y - A.y) * dx) / len) > 1e-6) continue;
+      const t = ((x - A.x) * dx + (y - A.y) * dy) / (len * len);
+      if (t <= 1e-6 || t >= 1 - 1e-6) continue;
+      const mid = nodeAt([x, y]);
+      roads.splice(i, 1);
+      roads.push({ ...road, to: mid });
+      roads.push({ ...road, id: roads.length, from: mid });
+      return mid;
+    }
+    throw new Error(`街区支路无法接入 ${x},${y}：没有可拆分的直线地面道路`);
+  };
+
+  // 西北住宅（西苑）：把 440m 宽的街坊切到约 220m，再横穿一条中街。
+  for (const [x, y] of [[280, 590], [560, 590], [840, 590],
+    [420, 300], [700, 300], [420, 880], [700, 880]]) splitStreetAt(x, y);
+  for (const [a, b] of [
+    [[280, 590], [420, 590]], [[420, 590], [560, 590]],
+    [[560, 590], [700, 590]], [[700, 590], [840, 590]]
+  ]) link(a, b, 'local', '西苑中街');
+  link([420, 300], [420, 590], 'local', '西苑一巷');
+  link([420, 590], [420, 880], 'local', '西苑一巷');
+  link([700, 300], [700, 590], 'local', '西苑二巷');
+  link([700, 590], [700, 880], 'local', '西苑二巷');
+
+  // 老城商业：在两条纵向老城巷之间加石板街与书院街，形成 290m 见方的街坊。
+  for (const [x, y] of [[1120, 880], [1360, 880], [1120, 1120], [1360, 1120]]) splitStreetAt(x, y);
+  link([1120, 880], [1120, 1120], 'local', '老城石板街');
+  link([1360, 880], [1360, 1120], 'local', '老城书院街');
+
+  // 东北住宅（东苑）：一条北街加一条巷子，街区约 220m × 310m。
+  for (const [x, y] of [[2260, 300], [2260, 700], [2120, 500], [2400, 500], [2760, 500]]) splitStreetAt(x, y);
+  link([2120, 500], [2260, 500], 'local', '东苑北街');
+  link([2260, 500], [2400, 500], 'local', '东苑北街');
+  link([2400, 500], [2760, 500], 'local', '东苑北街');
+  link([2260, 300], [2260, 500], 'local', '东苑一巷');
+  link([2260, 500], [2260, 700], 'local', '东苑一巷');
+
+  // 南岸大型住宅（南苑）：一条西巷和一条中街，把 470m × 750m 的街坊切成 230m 宽。
+  for (const [x, y] of [[470, 1720], [470, 2200]]) splitStreetAt(x, y);
+  link([470, 1720], [470, 2200], 'local', '南苑西巷');
+  for (const [x, y] of [[320, 1960], [620, 1960], [920, 1960], [470, 1960]]) splitStreetAt(x, y);
+  link([320, 1960], [470, 1960], 'local', '南苑中街');
+  link([470, 1960], [620, 1960], 'local', '南苑中街');
+  link([620, 1960], [920, 1960], 'local', '南苑中街');
+
+  // 南岸商务区：三条纵向短街把 500m 街坊收窄到 250m，中街把 750m 长的街坊一分为二。
+  for (const [x, y] of [[1080, 1720], [1080, 2200],
+    [1420, 1720], [1420, 2200], [1420, 1960],
+    [2120, 1720], [2120, 2200]]) splitStreetAt(x, y);
+  link([1080, 1720], [1080, 2200], 'collector', '商务西街');
+  link([1420, 1720], [1420, 1960], 'collector', '商务中街');
+  link([1420, 1960], [1420, 2200], 'collector', '商务中街');
+  link([2120, 1720], [2120, 2200], 'collector', '商务东街');
+  for (const [x, y] of [[1080, 1960], [2120, 1960], [2320, 1960]]) splitStreetAt(x, y);
+  link([920, 1960], [1080, 1960], 'collector', '商务北街');
+  link([1080, 1960], [1240, 1960], 'collector', '商务北街');
+  link([1960, 1960], [2120, 1960], 'collector', '商务北街');
+  link([2120, 1960], [2320, 1960], 'collector', '商务北街');
+
+  // 东南科创片区：科苑街之间再补两条支路，街坊从 500m 收到 250m。
+  for (const [x, y] of [[2480, 1720], [2480, 2200], [2800, 1720], [2800, 2200]]) splitStreetAt(x, y);
+  link([2480, 1720], [2480, 2200], 'local', '科苑西街');
+  link([2800, 1720], [2800, 2200], 'local', '科苑东街');
+
+  // 河道东西向贯穿全城，南北摆动形成弯曲水岸；桥位在 x=620/1240/2400 附近。
+  const river = [[0, 1480], [300, 1430], [650, 1490], [1000, 1435], [1350, 1375],
+    [1700, 1350], [2050, 1410], [2360, 1490], [2750, 1445], [3100, 1385], [3440, 1410]];
   // 方式选择计入寻位及停车后步行；车辆行驶时间仍由实际路况决定。
-  const parkingSeconds = 50;
-  return { nodes, roads, homeColumns, workColumns, stations, lines, river, parkingSeconds };
+  // 480s 代表到达后寻位、停车并步行到目的地的总耗时（不进入实际驾驶计时），
+  // 让跨河通勤在地铁与驾车之间有可比的两种选择，而不是让免费停车把地铁压成摆设。
+  const parkingSeconds = 480;
+  return { nodes, roads, homeColumns, workColumns, destinations, stations, lines, river, parkingSeconds };
 }
 
 // 文档 ID 保持稳定；密集的运行时编号只在本次仿真中有效。
@@ -163,6 +381,10 @@ export function createNetwork(definition = createDefaultNetworkDefinition()) {
   const connectorFollowingLimits = new WeakMap();
   const homeColumns = definition.homeColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
   const workColumns = definition.workColumns.map(ids => ids.map(id => runtimeBySource.get(id)));
+  // 目的地是显式定义的真实目的地；存档/自定义路网可以没有 destinations。
+  const destinations = (definition.destinations ?? [])
+    .map(d => ({ ...d, nodeId: runtimeBySource.get(d.nodeId) }))
+    .filter(d => d.nodeId != null);
   const bounds = nodes.reduce((bounds, n) => ({
     minX: Math.min(bounds.minX, n.x - MARGIN), minY: Math.min(bounds.minY, n.y - MARGIN),
     maxX: Math.max(bounds.maxX, n.x + MARGIN), maxY: Math.max(bounds.maxY, n.y + MARGIN)
@@ -200,6 +422,11 @@ function addRoad(a, b, road) {
   const { id: roadId, roadClass, name, speed, walkable } = road;
   const spec = ROAD_SPEC[roadClass];
   const lanes = clamp(Math.round(road.lanes ?? spec.lanes) || 1, 1, spec.lanes);
+  // 车行道宽随这条路的实际车道数变化（存档可能少于等级默认值），
+  // 不能沿用 ROAD_SPEC.width 把 1 车道主干路仍画成 13m 宽、每条 6.5m。
+  const laneWidth = spec.laneWidth;
+  const width = 2 * lanes * laneWidth;
+  const corridor = width + 2 * spec.sidewalk;
   const reverse = reverseCurve(curve);
   // 急弯按曲率限速：画得再急也能应用，车辆会自然减速通过。
   const curveVCap = curveSpeedCap({ x: a.x, y: a.y }, { x: b.x, y: b.y }, control, speed);
@@ -210,8 +437,9 @@ function addRoad(a, b, road) {
     lenPx,
     speed, roadClass, name, lanes, walkable,
     curveVCap,
-    halfWidth: spec.width / 2,
-    laneOff: spec.laneOff,
+    width, corridor, laneWidth,
+    halfWidth: width / 2,
+    laneOff: laneWidth / 2,
     spec,
     control
   };
@@ -255,21 +483,14 @@ function addRoad(a, b, road) {
 
 /**
  * 每个方向的车道中心相对道路中线的偏移（像素，右侧通行，正值朝右）。
- * 内侧（lane 0）沿用原来的 spec.laneOff，保证单车道和既有路径不变；
- * 外侧按整条路幅均分：路面半宽 half，单向 lanes 条，最外侧中心 = half - 车道宽/2。
- * arterial：4.1 → 9.75，expressway：4.8 → 12.75，与 5px 车宽留出净距且不压出路缘。
+ * 车道宽是等级常量（3–3.5m），与这条路的实际车道数无关；
+ * 第 i 条车道中心 = laneWidth×(i+0.5)，单车道时就是半个车道宽。
+ * 少车道道路的车行道宽在 addRoad 里按 2×lanes×laneWidth 收窄，不会把车道撑宽。
  */
 function laneOffsetsFor(spec, lanes) {
   const count = Math.max(1, Math.round(lanes) || 1);
-  if (count === 1) return [spec.laneOff];
-  const half = spec.width / 2;
-  const laneWidth = spec.width / (2 * count);
-  const outer = half - laneWidth / 2;
-  const inner = Math.min(spec.laneOff, outer);
   const offsets = [];
-  for (let i = 0; i < count; i++) {
-    offsets.push(inner + (outer - inner) * (i / (count - 1)));
-  }
+  for (let i = 0; i < count; i++) offsets.push(spec.laneWidth * (i + 0.5));
   return offsets;
 }
 
@@ -288,10 +509,10 @@ function boxExitDistance(node, ux, uy) {
   return Math.min(node.bx / ax, node.by / ay);
 }
 
-// 停止线到路口中心的距离：铺装边缘 + 斑马线 + 间隙
+// 停止线到路口中心的距离：铺装边缘 + 斑马线 + 间隙（全部以米换算成世界像素）。
 function stopDistance(node, ux, uy) {
-  if (node.express) return PLAZA_R + 1.5;
-  const m = node.signalized ? CROSSWALK_W + STOP_GAP : 2.0;
+  if (node.express) return PLAZA_R + 1.0 / M_PER_PX;
+  const m = node.signalized ? CROSSWALK_W + STOP_GAP : STOP_GAP;
   const reach = node.oblique ? node.radius : boxExitDistance(node, ux, uy);
   return reach + CURB_PAD + m;
 }
@@ -304,9 +525,9 @@ function finalizeGeometry() {
   for (const n of nodes) {
     const approaches = outgoing.get(n.id);
     n.degree = approaches.length;
-    const defaultSignal = n.degree >= 3 && approaches.some(e => e.roadClass === 'arterial');
-    n.signalized = !n.express && (n.signalized ?? defaultSignal);
-    n.stopSign = !n.express && !n.signalized && n.degree >= 3;
+    // 城市路口取消停牌：非高架的三臂及以上路口一律自动设灯；只有一/两臂的路口
+    // 保留显式可选的信号（例如端点设灯），高架节点始终无信号。
+    n.signalized = !n.express && (n.signalized || n.degree >= 3);
     n.arms = {};
     n.bx = n.by = 0;
     n.radius = n.express ? PLAZA_R : 0;
@@ -727,7 +948,7 @@ function connectorsConflict(a, b) {
 
   return {
     nodes, edges, edgeMap, outgoing, incomingEdges, connectors, roadCurves, metro, walk,
-    stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, bounds,
+    stationNodes, stationPositions, lineLength, lineY, homeColumns, workColumns, destinations, bounds,
     river: definition.river ?? [], parkingSeconds: definition.parkingSeconds ?? 0,
     nodeId, key, pointOf, stationPoint, nearestStation,
     lanePointAt, roadPointAt, getConnector, connPoint, connectorsConflict, connectorClearance, connectorFollowingLimit

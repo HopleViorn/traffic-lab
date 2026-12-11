@@ -1,85 +1,65 @@
-import { DAY_LENGTH, M_PER_PX, POPULATION, WALK_SPEED } from './constants.js';
+import { DAY_LENGTH, METRO_DWELL, M_PER_PX, POPULATION } from './constants.js';
+import { metroProgress } from './metro.js';
 import { lerp } from './utils.js';
 
-const OUTING_WINDOWS = [[85, 205, 0.22], [205, 355, 0.62], [390, 610, 1]];
-const OUTING_MAX_METERS = 1400;
-const OUTING_MIN_WALK_FACTOR = 0.75;
-const OUTING_MAX_WALK_FACTOR = 1.05;
+const HOUR = 3600;
+// 各目的地开放窗口相对每日 06:00，停留用分钟。
+const VISITS = {
+  market: { label: '市场', window: [3, 13], dwell: [15, 45] },
+  school: { label: '学校', window: [6, 11], dwell: [10, 35] },
+  park: { label: '公园', window: [3, 13], dwell: [25, 90] },
+  leisure: { label: '休闲', window: [4, 14], dwell: [20, 75] }
+};
 
 export const outingLimit = population => Math.ceil(population * 0.45);
 
-export function buildLeisureOuting(net, plan, dayStart) {
-  if (!plan) return null;
-  const { origin, destination, departAt, dwell, pace } = plan;
-  if (!Number.isInteger(origin) || !Number.isInteger(destination) || origin === destination
-    || !net.nodes[origin] || !net.nodes[destination] || !Number.isFinite(departAt)
-    || departAt < dayStart || !Number.isFinite(dwell) || dwell < 12 || dwell > 75
-    || !Number.isFinite(pace) || pace < OUTING_MIN_WALK_FACTOR || pace > OUTING_MAX_WALK_FACTOR) return null;
-  const path = net.walk.pathBetweenNodes(origin, destination);
-  if (!path || path.points.length < 2 || path.meters <= 0 || path.meters > OUTING_MAX_METERS) return null;
-  const cumulative = [0];
-  for (let i = 1; i < path.points.length; i++) {
-    const a = path.points[i - 1];
-    const b = path.points[i];
-    cumulative.push(cumulative[i - 1] + Math.hypot(b.x - a.x, b.y - a.y) * M_PER_PX);
-  }
-  const meters = cumulative.at(-1);
-  const speed = WALK_SPEED * pace;
-  const duration = meters / speed;
-  const reachAt = departAt + duration;
-  const returnAt = reachAt + dwell;
-  const endAt = returnAt + duration;
-  if (endAt > dayStart + DAY_LENGTH) return null;
-  return { plan: { origin, destination, departAt, dwell, pace }, points: path.points, cumulative,
-    meters, speed, reachAt, returnAt, endAt };
+export function validOuting(net, outing, dayStart) {
+  return Boolean(outing && Number.isInteger(outing.origin) && Number.isInteger(outing.destination)
+    && outing.origin !== outing.destination && net.nodes[outing.origin] && net.nodes[outing.destination]
+    && Object.hasOwn(VISITS, outing.kind) && typeof outing.name === 'string' && outing.name.trim().length > 0
+    && Number.isFinite(outing.departAt) && outing.departAt >= dayStart && outing.departAt < dayStart + DAY_LENGTH
+    && Number.isFinite(outing.dwell) && outing.dwell >= 5 * 60 && outing.dwell <= 90 * 60);
 }
 
-export function createLeisureOutings(net, random, dayStart, population) {
-  const { homeColumns, workColumns, metro, walk } = net;
-  const available = ids => [...new Set(ids)].filter(id => walk.nodePorts.get(id)?.length);
-  const anchors = available([...homeColumns.flat(), ...workColumns.flat(), ...metro.stations.map(s => s.nodeId)]);
-  const all = available(walk.nodePorts.keys());
-  if (all.length < 2) return [];
+export function createLeisureOutings(net, random, dayStart, population, canVisit) {
+  const { nodes, homeColumns, workColumns, walk } = net;
+  const anchors = [...new Set([...homeColumns.flat(), ...workColumns.flat()])];
+  const kinds = Object.keys(VISITS);
+  const labeled = net.destinations?.length ? net.destinations : [...walk.nodePorts.keys()].map((nodeId, i) => {
+    const kind = kinds[i % kinds.length];
+    return { nodeId, kind, name: `${VISITS[kind].label} · ${nodes[nodeId].sourceId ?? nodeId}` };
+  });
+  const options = new Map();
   const pick = pool => pool[Math.floor(random() * pool.length)];
   const outings = [];
   const count = outingLimit(population);
-  for (let i = 0; i < count; i++) {
-    const [start, end] = OUTING_WINDOWS.find(([, , threshold]) => (i + 0.5) / count < threshold);
-    const departAt = dayStart + lerp(start, end, (random() + random()) / 2);
-    const dwell = 12 + random() * 63;
-    const pace = lerp(OUTING_MIN_WALK_FACTOR, OUTING_MAX_WALK_FACTOR, random());
-    const origin = pick(anchors.length && random() < 0.8 ? anchors : all);
-    // 多数人就近办事；少量较远行程保留跨街区流动。
-    const tries = random() < 0.75 ? 5 : 1;
-    let best = null;
-    for (let j = 0; j < tries || (!best && j < 12); j++) {
-      const destination = pick(anchors.length && random() < 0.65 ? anchors : all);
-      const candidate = buildLeisureOuting(net, { origin, destination, departAt, dwell, pace }, dayStart);
-      if (candidate && (!best || candidate.meters < best.meters)) best = candidate;
+  for (let i = 0; i < count && anchors.length; i++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const origin = pick(anchors);
+      if (!options.has(origin)) {
+        const a = nodes[origin];
+        options.set(origin, labeled.filter(({ nodeId }) => nodeId !== origin)
+          .map(place => ({ ...place, meters: Math.hypot(nodes[place.nodeId].x - a.x, nodes[place.nodeId].y - a.y) * M_PER_PX }))
+          .sort((l, r) => l.meters - r.meters));
+      }
+      const list = options.get(origin);
+      if (!list.length) continue;
+      const nearby = list.filter(p => p.meters <= 900);
+      const place = pick(nearby.length && random() < 0.6 ? nearby : list);
+      if (!canVisit(origin, place.nodeId) || !canVisit(place.nodeId, origin)) continue;
+      const use = VISITS[place.kind];
+      const [start, end] = use.window;
+      const departAt = dayStart + HOUR * lerp(start, end, (random() + random()) / 2);
+      const dwell = 60 * lerp(...use.dwell, random());
+      outings.push({ origin, destination: place.nodeId, name: place.name, kind: place.kind, departAt, dwell });
+      break;
     }
-    if (best) outings.push(best);
   }
-  return outings.sort((a, b) => a.plan.departAt - b.plan.departAt);
+  return outings.sort((a, b) => a.departAt - b.departAt);
 }
 
-export function activeLeisureWalkers(outings, time) {
-  const walkers = [];
-  for (const [i, outing] of outings.entries()) {
-    const { plan, points, cumulative, speed, meters, reachAt, returnAt, endAt } = outing;
-    if (plan.departAt > time) break;
-    if (time >= endAt || (time >= reachAt && time < returnAt)) continue;
-    const returning = time >= returnAt;
-    const d = returning ? meters - (time - returnAt) * speed : (time - plan.departAt) * speed;
-    let j = 1;
-    while (j < cumulative.length - 1 && cumulative[j] < d) j++;
-    const length = cumulative[j] - cumulative[j - 1];
-    const t = length ? (d - cumulative[j - 1]) / length : 0;
-    const a = points[j - 1];
-    const b = points[j];
-    walkers.push({ id: i + 1, origin: plan.origin, destination: plan.destination, returning,
-      x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) });
-  }
-  return walkers;
+export function createLeisurePerson(net, outing, dayStart, dayIndex, id) {
+  return makePerson(net, id, outing.origin, outing.destination, dayStart, outing.departAt - dayStart, 0, dayIndex, outing);
 }
 
 function randNode(columns, random) {
@@ -105,78 +85,57 @@ export function createPeople(net, random = Math.random, dayStart = 0, population
         if (distance(home, nearby) < distance(home, work)) work = nearby;
       }
     }
-    const morningOffset = 6 + peakOffset(i / population, 172) + random() * 6;
-    const eveningOffset = 420 + peakOffset(random(), 128) + random() * 8;
-    const morningDepart = dayStart + morningOffset;
-    const eveningBase = dayStart + eveningOffset;
-    people.push({
-      id: i + 1,
-      home,
-      work,
-      mode: null,
-      phase: 'morning',
-      leg: 'morning',
-      origin: home,
-      destination: work,
-      morningDepart,
-      eveningBase,
-      morningOffset,
-      eveningOffset,
-      legDay: 1,
-      returnAt: eveningBase,
-      state: 'home',
-      x: nodes[home].x,
-      y: nodes[home].y,
-      walk: null,
-      carId: null,
-      originStation: null,
-      destStation: null,
-      trainId: null,
-      metroPlan: null,
-      metroRideIndex: 0,
-      metroReadyAt: 0,
-      departTime: null,
-      arrivedTime: null,
-      morningArrived: null,
-      eveningArrived: null,
-      waitStart: null,
-      waited: 0,
-      nextDepartureTry: 0
-    });
+    const morningOffset = 1.5 * HOUR + peakOffset(i / population, 1.5 * HOUR) + random() * 120;
+    const eveningOffset = 10.5 * HOUR + peakOffset(random(), 2.5 * HOUR) + random() * 180;
+    people.push(makePerson(net, i + 1, home, work, dayStart, morningOffset, eveningOffset, 1));
   }
   return people;
 }
 
-function nextStationAhead(stationPositions, pos, dir) {
-  if (dir > 0) {
-    for (let i = 0; i < stationPositions.length; i++) {
-      if (stationPositions[i] > pos + 0.1) return i;
-    }
-    return stationPositions.length - 1;
-  }
-  for (let i = stationPositions.length - 1; i >= 0; i--) {
-    if (stationPositions[i] < pos - 0.1) return i;
-  }
-  return 0;
+function makePerson(net, id, home, work, dayStart, morningOffset, eveningOffset, legDay, outing) {
+  const { x, y } = net.nodes[home];
+  return {
+    id, home, work, x, y, ...(outing && { outing }),
+    mode: null, phase: 'morning', leg: 'morning', origin: home, destination: work,
+    morningDepart: dayStart + morningOffset, eveningBase: dayStart + eveningOffset,
+    morningOffset, eveningOffset, legDay, returnAt: dayStart + eveningOffset, state: 'home',
+    walk: null, carId: null, originStation: null, destStation: null, trainId: null,
+    metroPlan: null, metroRideIndex: 0, metroReadyAt: 0,
+    departTime: null, arrivedTime: null, morningArrived: null, eveningArrived: null,
+    waitStart: null, waited: 0, nextDepartureTry: 0
+  };
 }
 
 export function createTrains(net) {
   const trains = [];
   for (const line of net.metro.lines) {
     for (let i = 0; i < line.trainCount; i++) {
-      const pos = line.length * i / line.trainCount;
-      // 环线只有单向循环；均布位置仍按整圈长度取点。
-      const dir = line.loop ? 1 : (i < Math.ceil(line.trainCount / 2) ? 1 : -1);
-      trains.push({
-        id: trains.length + 1,
-        lineId: line.id,
-        pos,
-        dir,
-        state: 'moving',
-        dwell: 0,
-        load: [],
-        nextStation: nextStationAhead(line.stationPositions, pos, dir)
-      });
+      // 按运行时间（不是按轨道距离）均分完整周期，发车间隔才不会扎堆。
+      let elapsed = line.headway * i;
+      for (const { from, to, seconds } of line.service) {
+        const span = seconds + METRO_DWELL;
+        if (elapsed >= span) {
+          elapsed -= span;
+          continue;
+        }
+        const start = line.stationPositions[from];
+        const end = line.stationPositions[to];
+        const dir = Math.sign(to - from);
+        const moving = elapsed < seconds;
+        const wrapped = line.loop && to === line.uniqueStops;
+        trains.push({
+          id: trains.length + 1,
+          lineId: line.id,
+          pos: moving ? start + dir * metroProgress(Math.abs(end - start), elapsed) : wrapped ? 0 : end,
+          dir,
+          state: moving ? 'moving' : 'dwelling',
+          dwell: moving ? 0 : span - elapsed,
+          segmentElapsed: moving ? elapsed : 0,
+          load: [],
+          nextStation: !moving && wrapped ? 0 : to
+        });
+        break;
+      }
     }
   }
   return trains;

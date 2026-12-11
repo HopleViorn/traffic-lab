@@ -1,8 +1,10 @@
 import { installGestures } from './gestures.js';
-import { POPULATION_MIN, POPULATION_MAX, normalizePopulation } from '../simulation/constants.js';
+import {
+  POPULATION, POPULATION_MIN, POPULATION_MAX, POPULATION_PRESETS, normalizePopulation
+} from '../simulation/constants.js';
 
 export function installControls({
-  getSimulation, scene, editor, navigation, sheets, saveGame, loadGame,
+  getSimulation, scene, editor, navigation, sheets, saveGame, loadGame, playback = null,
   bootStatus = '', bootError = ''
 }) {
   const canvas = document.getElementById('canvas');
@@ -89,7 +91,9 @@ export function installControls({
     if (!root) return () => {};
     const sync = (value) => {
       for (const b of root.querySelectorAll('.seg-btn')) {
-        b.classList.toggle('active', b.dataset[attr] === String(value));
+        const on = b.dataset[attr] === String(value);
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
       }
     };
     root.addEventListener('click', (ev) => {
@@ -105,7 +109,48 @@ export function installControls({
     const sim = getSimulation();
     sim.speed = Number(v);
     syncSpeed(sim.speed);
+    syncPlaybackStatus();
   });
+
+  // 高倍率下每帧只跑时间预算内的固定步；这里如实显示最近一段墙钟的实际倍率。
+  // 暂停 / 后台不推进时不显示旧的实测值，避免把“暂停”误读成“0×”。
+  const speedStatus = $('speedStatus');
+  const formatRate = (v) => {
+    if (!Number.isFinite(v)) return '—';
+    return v >= 10 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
+  };
+  let lastSpeedStatus = '';
+  let lastSpeedStatusAt = 0;
+  function syncPlaybackStatus(force = false) {
+    if (!speedStatus) return;
+    const stamp = performance.now();
+    if (!force && stamp - lastSpeedStatusAt < 200) return;
+    lastSpeedStatusAt = stamp;
+    const sim = getSimulation();
+    const target = sim.speed;
+    const status = playback?.status?.();
+    const actual = status?.actualSpeed;
+    let text;
+    let limited = false;
+    if (sim.paused) {
+      text = `已暂停 · 目标 ${target}×`;
+    } else if (document.hidden) {
+      text = `后台不推进 · 目标 ${target}×`;
+    } else if (!Number.isFinite(actual)) {
+      text = `目标 ${target}× · 测量中`;
+    } else if (status?.limited || actual < target * 0.9) {
+      limited = true;
+      text = `目标 ${target}× · 实际约 ${formatRate(actual)}×（本机算力不足）`;
+    } else {
+      text = `实际 ${formatRate(actual)}×（目标 ${target}×）`;
+    }
+    speedStatus.classList.toggle('is-limited', limited);
+    speedStatus.classList.toggle('is-paused', sim.paused || document.hidden);
+    if (text !== lastSpeedStatus) {
+      speedStatus.textContent = text;
+      lastSpeedStatus = text;
+    }
+  }
 
   // ---------- Agent 数量 ----------
   // 人数是仿真实例配置：输入框只改草稿，点“应用”才重启仿真并生效。
@@ -113,11 +158,41 @@ export function installControls({
   const applyPopulationBtn = $('applyPopulationBtn');
   const populationStatus = $('populationStatus');
   const populationError = $('populationError');
+  const populationLabel = $('populationLabel');
+  const populationPresets = $('populationPresets');
+
+  // 上限、默认值与预设都来自 constants.js，界面不另写一份数字。
+  populationInput.min = String(POPULATION_MIN);
+  populationInput.max = String(POPULATION_MAX);
+  populationInput.step = '1';
+  if (populationLabel) populationLabel.textContent = `Agent 数量（${POPULATION_MIN}–${POPULATION_MAX}）`;
+  if (populationPresets) {
+    for (const count of POPULATION_PRESETS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn preset-btn';
+      btn.dataset.population = String(count);
+      btn.textContent = String(count);
+      btn.title = count === POPULATION ? `填入默认人数 ${count}` : `填入 ${count} 人`;
+      btn.setAttribute('aria-label', `填入 ${count} 人`);
+      btn.addEventListener('click', () => {
+        if (editor.isActive()) return;
+        populationInput.value = String(count);
+        populationStatus.textContent = `已填入 ${count} 人，点“应用”生效（会重启仿真）。`;
+        populationError.textContent = '';
+        populationInput.focus({ preventScroll: true });
+      });
+      populationPresets.append(btn);
+    }
+  }
 
   const syncPopulation = () => {
     const { population } = getSimulation();
     // 用户正在输入时不覆盖草稿
     if (document.activeElement !== populationInput) populationInput.value = String(population);
+    for (const btn of populationPresets?.querySelectorAll('.preset-btn') ?? []) {
+      btn.classList.toggle('is-current', Number(btn.dataset.population) === population);
+    }
   };
 
   const applyPopulation = () => {
@@ -187,22 +262,29 @@ export function installControls({
   if (bootStatus) saveStatus.textContent = bootStatus;
   if (bootError) saveError.textContent = bootError;
 
-  const runSaveAction = (action, label, prefix = '') => {
-    if (editor.isActive()) return;
-    saveStatus.textContent = '';
+  let saving = false;
+  const runSaveAction = async (action, label, prefix = '') => {
+    if (editor.isActive() || saving) return;
+    saving = true;
+    saveBtn.disabled = loadBtn.disabled = true;
+    saveStatus.textContent = `${prefix}${label}中…`;
     saveError.textContent = '';
     try {
-      saveStatus.textContent = prefix + action();
+      saveStatus.textContent = prefix + await action();
     } catch (err) {
+      saveStatus.textContent = '';
       saveError.textContent = prefix + (err?.message || `${label}失败`);
+    } finally {
+      saving = false;
+      saveBtn.disabled = loadBtn.disabled = editor.isActive();
+      syncSimulation();
     }
-    syncSimulation();
   };
   const autoSave = () => runSaveAction(saveGame, '自动存档', '路网已应用；');
 
   saveBtn.addEventListener('click', () => runSaveAction(saveGame, '存档'));
-  loadBtn.addEventListener('click', () => runSaveAction(() => {
-    const message = loadGame();
+  loadBtn.addEventListener('click', () => runSaveAction(async () => {
+    const message = await loadGame();
     populationStatus.textContent = '';
     populationError.textContent = '';
     return message;
@@ -373,13 +455,19 @@ export function installControls({
     syncTraffic();
     syncFollow();
     syncPopulation();
-    saveBtn.disabled = loadBtn.disabled = editor.isActive();
+    syncPlaybackStatus(true);
+    saveBtn.disabled = loadBtn.disabled = editor.isActive() || saving;
     applyPopulationBtn.disabled = populationInput.disabled = editor.isActive();
+    for (const btn of populationPresets?.querySelectorAll('.preset-btn') ?? []) btn.disabled = editor.isActive();
   }
   syncSimulation();
 
-  // 每帧轻量同步：手势取消跟随时按钮要立刻灭掉
-  return { sync: syncFollow, syncSimulation, autoSave };
+  // 每帧轻量同步：手势取消跟随时按钮要立刻灭掉；回放状态按 5Hz 刷新，避免每帧写 DOM。
+  const sync = () => {
+    syncFollow();
+    syncPlaybackStatus();
+  };
+  return { sync, syncSimulation, autoSave };
 }
 
 // 悬浮面板与二级菜单：底部 dock 是一级分类，面板内的标签页是二级菜单。

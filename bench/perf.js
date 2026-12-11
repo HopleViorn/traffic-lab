@@ -3,18 +3,16 @@
 import { createDefaultNetworkDefinition, createNetwork } from '../src/simulation/network.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { createScene } from '../src/render/scene.js';
-import { mulberry32 } from '../src/simulation/utils.js';
+import { DAY_LENGTH, POPULATION, SIM_STEP_SECONDS, normalizePopulation } from '../src/simulation/constants.js';
+import { createPlaybackClock, mulberry32 } from '../src/simulation/utils.js';
 
 const canvas = document.getElementById('view');
 const query = new URLSearchParams(location.search);
 const cfg = {
-  n: Number(query.get('n')) || 1000,
+  n: normalizePopulation(query.get('n')) ?? POPULATION,
   metro: query.get('metro') !== '0',
   seed: Number(query.get('seed')) || 20251209
 };
-const TIME_SCALE = 2.2;
-const DT1X = 1 / 60 * TIME_SCALE;
-
 let sim = null;
 let scene = null;
 let ctx = null;
@@ -81,7 +79,7 @@ function median(list) {
 }
 
 // 固定 dt 推进到 until；记录每一步耗时、车辆数，并在指定整点分钟采样 draw。
-function runDay({ dt = DT1X, until = 1020, bucket = 30, drawTimes = [], drawSamples = 12, drawSync = true } = {}) {
+function runDay({ dt = SIM_STEP_SECONDS, until = DAY_LENGTH, bucket = 300, drawTimes = [], drawSamples = 12, drawSync = true } = {}) {
   const cap = Math.ceil(until / dt) + 200;
   const times = new Float32Array(cap);
   const clock = new Float32Array(cap);
@@ -180,39 +178,54 @@ function drawBench({ samples = 20, sync = true } = {}) {
   };
 }
 
-// 与 main.js 完全一致的主循环：rAF + 0.05s 上限 + 0.1s 子步。
-function frameBench({ seconds = 6, speed = 1 } = {}) {
+// 与 main.js 使用同样的墙钟上限、固定仿真步长和每帧算力预算。
+// at：相对 06:00 的仿真秒；例如 2.25 小时后为 08:15，先推进到该时刻再测帧循环。
+async function frameBench({ seconds = 6, speed = 1, at = null } = {}) {
+  if (at !== null && sim.time < at) fastForward(at);
   return new Promise(resolve => {
     const frames = [];
+    const playback = createPlaybackClock();
     const start = now();
     const simStart = sim.time;
     let lastTs = start;
     let lastWall = start;
     function frame(ts) {
       const wall = now();
-      // 与 main.js 一致：dt 用 rAF 时间戳并截到 0.05s；但统计帧率要用真实墙钟，
-      // 否则主线程过载时 rAF 时间戳滞后，会把 9fps 算成 20fps。
-      const raw = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));
+      const elapsed = Math.max(0, (ts - lastTs) / 1000);
+      const raw = Math.min(0.1, elapsed);
       const intervalWall = wall - lastWall;
       lastTs = ts;
       lastWall = wall;
-      const simDt = raw * TIME_SCALE * speed;
-      const steps = Math.max(1, Math.ceil(simDt / 0.1));
+      let steps = 0;
       const a = now();
-      for (let i = 0; i < steps; i++) sim.step(simDt / steps);
+      let playbackStatus = null;
+      if (!document.hidden) {
+        playback.advance(raw, speed, dt => { sim.step(dt); steps++; }, elapsed);
+        playbackStatus = playback.status();
+      }
       const b = now();
-      scene.updateView(raw);
+      scene.updateView(Math.min(0.05, elapsed));
       scene.draw();
       const c = now();
-      frames.push({ interval: intervalWall, rawDt: raw * 1000, sim: b - a, draw: c - b, work: c - a, steps });
+      frames.push({
+        interval: intervalWall, rawDt: raw * 1000, sim: b - a, draw: c - b, work: c - a, steps,
+        limited: !!playbackStatus?.limited, backlog: playbackStatus?.backlogSeconds ?? 0
+      });
       if (now() - start < seconds * 1000) requestAnimationFrame(frame);
-      else resolve(summarizeFrames(frames, sim.time - simStart, now() - start));
+      else resolve(summarizeFrames(frames, sim.time - simStart, now() - start, speed));
     }
     requestAnimationFrame(frame);
   });
 }
 
-function summarizeFrames(frames, simAdvanced, wallMs) {
+// 08:15 已有早高峰在途车辆，再测 240× / 480× 的实际推进倍率。
+function peakFrameBench({ peakAt = 2.25 * 3600, speed = 480, seconds = 6 } = {}) {
+  return frameBench({ at: peakAt, speed, seconds }).then(result => ({
+    ...result, peakAt, at: sim.time, cars: sim.cars.length, people: sim.people.length
+  }));
+}
+
+function summarizeFrames(frames, simAdvanced, wallMs, targetSpeed = 1) {
   const q = (arr, p) => {
     const a = [...arr].sort((x, y) => x - y);
     return a[Math.min(a.length - 1, Math.floor(a.length * p))];
@@ -235,7 +248,13 @@ function summarizeFrames(frames, simAdvanced, wallMs) {
     drawP50: q(frames.map(f => f.draw), 0.5),
     drawP95: q(frames.map(f => f.draw), 0.95),
     stepsMean: mean(frames.map(f => f.steps)),
-    simAdvanced, simRate: simAdvanced / (total / 1000)
+    stepsP95: q(frames.map(f => f.steps), 0.95),
+    stepsMax: Math.max(...frames.map(f => f.steps)),
+    throttledPct: 100 * frames.filter(f => f.limited).length / frames.length,
+    backlogP95: q(frames.map(f => f.backlog), 0.95),
+    simAdvanced, simRate: simAdvanced / (total / 1000),
+    targetSpeed,
+    achievedPct: targetSpeed > 0 ? 100 * (simAdvanced / (total / 1000)) / targetSpeed : 0
   };
 }
 
@@ -265,7 +284,7 @@ function canvasOps() {
 }
 
 // 不依赖 rAF 的纯 CPU 帧预算：固定执行 steps 个仿真子步 + 1 次 draw。
-function budgetBench({ samples = 40, steps = 1, dt = DT1X, draw = true } = {}) {
+function budgetBench({ samples = 40, steps = 1, dt = SIM_STEP_SECONDS, draw = true } = {}) {
   const sims = [], draws = [], works = [];
   // 预热
   for (let i = 0; i < 5; i++) {
@@ -334,7 +353,7 @@ function cpuCalib(iterations = 3000000) {
 }
 
 window.bench = {
-  init, stats, runDay, drawBench, frameBench, budgetBench, canvasOps, fastForward,
+  init, stats, runDay, drawBench, frameBench, peakFrameBench, budgetBench, canvasOps, fastForward,
   snapshot, restore, cpuCalib,
   get sim() { return sim; },
   get scene() { return scene; }

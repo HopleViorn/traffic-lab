@@ -61,7 +61,7 @@
         <span class="brand-mark" aria-hidden="true"></span>
         <div class="brand-text">
           <b>TRAFFIC LAB</b>
-          <small>人本通勤 · 动态选择驾车或地铁</small>
+          <small>人本通勤 · 步行、驾车与地铁</small>
         </div>
       </div>
       <div class="stats" role="group" aria-label="仿真概览">
@@ -129,21 +129,26 @@
             <label id="speedLabel">仿真速度</label>
             <div class="segmented" id="speedSeg" role="group" aria-labelledby="speedLabel">
               <button class="seg-btn active" type="button" data-speed="1">1×</button>
-              <button class="seg-btn" type="button" data-speed="2">2×</button>
-              <button class="seg-btn" type="button" data-speed="3">3×</button>
               <button class="seg-btn" type="button" data-speed="5">5×</button>
+              <button class="seg-btn" type="button" data-speed="30">30×</button>
+              <button class="seg-btn" type="button" data-speed="120">120×</button>
+              <button class="seg-btn" type="button" data-speed="240">240×</button>
+              <button class="seg-btn" type="button" data-speed="480">480×</button>
             </div>
+            <p id="speedStatus" class="save-note speed-status" aria-live="off">目标 1× · 测量中</p>
+            <p class="save-note">1× 等于实时；高倍率会按每帧算力预算少跑几步，仿真步长始终是 0.1 秒。暂停或切后台不推进、恢复后不补跑；倍率随存档保留。</p>
           </div>
 
           <div class="field population-field">
-            <label for="populationInput">Agent 数量（1–5000）</label>
+            <label id="populationLabel" for="populationInput">Agent 数量</label>
             <div class="row population-row">
-              <input id="populationInput" type="number" inputmode="numeric" min="1" max="5000" step="1" value="400" />
+              <input id="populationInput" type="number" inputmode="numeric" step="1" />
               <button id="applyPopulationBtn" class="btn" type="button">应用</button>
             </div>
+            <div id="populationPresets" class="population-presets" role="group" aria-label="常用人数"></div>
             <p id="populationStatus" class="save-note" role="status" aria-live="polite"></p>
             <p id="populationError" class="save-note save-error" role="alert"></p>
-            <p class="save-note">应用后仿真会重启，回到第 1 天 06:00；路网保持不变。</p>
+            <p class="save-note">应用后仿真会重启，回到第 1 天 06:00；路网保持不变。高人数只用于实验，实际速度受本机算力限制。</p>
           </div>
 
           <div class="field save-field">
@@ -370,6 +375,7 @@
             <label class="editor-check"><input id="nodeHome" type="checkbox" /> 居住锚点</label>
             <label class="editor-check"><input id="nodeWork" type="checkbox" /> 工作锚点</label>
           </div>
+          <p id="nodeSignalNote" class="editor-selection editor-full" aria-live="polite" hidden></p>
           <button class="btn editor-save editor-full" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg><span>保存</span></button>
         </form>
         <form id="roadProperties" class="editor-form" hidden>

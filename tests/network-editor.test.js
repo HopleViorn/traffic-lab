@@ -7,7 +7,8 @@ import { bezierPoint, createCurve, cubicControls, curvePointAt, minimumCurveRadi
 import { metroTrackGeometry } from '../src/render/editor-overlay.js';
 import { linkedCurveChanges, smoothPathControls, withDraftHandle } from '../src/ui/editor-controls.js';
 import {
-  ARTERIAL_SPEED, COLLECTOR_SPEED, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_DEFAULT_SPEEDS
+  ARTERIAL_SPEED, COLLECTOR_SPEED, EXPRESS_SPEED, LOCAL_SPEED, MAX_SPEED, M_PER_PX, RAMP_SPEED, ROAD_DEFAULT_SPEEDS,
+  ROAD_SPEC
 } from '../src/simulation/constants.js';
 import { createSimulation } from '../src/simulation/simulation.js';
 import { mulberry32 } from '../src/simulation/utils.js';
@@ -101,7 +102,10 @@ test('支持斜向道路，应用时拒绝过短、重叠和无共用路口的�
   assert.ok(Math.hypot(last.x - edge.ex, last.y - edge.ey) < 1e-7);
 
   const overlapping = makeEditor();
-  const [a, b, c] = [0, 1, 2].map(i => overlapping.draft.nodes[i]);
+  // 用同一排连续路口做重叠检查：新街区已在北环 280/420/560 处分段，
+  // 三座路口共线且首尾相连，直接连 a→c 会与 a→b、b→c 重叠。
+  const [a, b, c] = [280, 420, 560].map(x => overlapping.draft.nodes.find(n => n.x === x && n.y === 300));
+  assert.ok(a && b && c, '北环应保留西苑入口处的连续路口');
   assert.equal(a.y, b.y);
   assert.equal(b.y, c.y);
   overlapping.addRoad(a.id, c.id);
@@ -169,8 +173,10 @@ test('地铁站有街角接驳时可跨越不相连的道路网，无出口时�
 
 test('删除节点并应用后按稳定编号重建，多个仿真实例不共享车辆和信号', () => {
   const editor = makeEditor();
-  const removed = editor.draft.nodes.find(n => n.x === 425 && n.y === 150);
-  const retained = editor.draft.nodes.find(n => n.x === 330 && n.y === 150);
+  // 默认场景北环大道上的两个路口（y = 300）：删除中间节点后北环断开，
+  // 但两岸仍可经滨河路与桥梁绕行，用来验证按稳定编号重建。
+  const removed = editor.draft.nodes.find(n => n.x === 1200 && n.y === 300);
+  const retained = editor.draft.nodes.find(n => n.x === 840 && n.y === 300);
   editor.removeNode(removed.id);
   const node = editor.addNode(retained.x, -30);
   const road = editor.addRoad(retained.id, node);
@@ -186,6 +192,12 @@ test('删除节点并应用后按稳定编号重建，多个仿真实例不共�
   const b = createSimulation({ network, random: mulberry32(10) });
   a.reset();
   b.reset();
+  // 场景是 24h 时钟，默认早峰不在测试前 40 秒内。只压缩实例 a 的出发时间，
+  // 用来验证两个实例不共享车辆/信号；b 保持未启动作为对照，产品逻辑不变。
+  a.people.forEach((p, i) => {
+    p.morningDepart = a.dayStart + 0.5 + (i % 20);
+    p.nextDepartureTry = 0;
+  });
   for (let i = 0; i < 400; i++) a.step(0.1);
   assert.ok(a.cars.length > 0);
   assert.equal(b.time, 0);
@@ -855,4 +867,161 @@ test('ρ形可用坐标回折到中间锚点并复用同一个路口', () => {
   assert.equal(roads.length, 4);
   assert.equal(roads.at(-1).to, roads[0].to);
   assert.equal(roads.at(-1).from, roads[2].to);
+});
+
+test('少车道道路按实际车道数收窄车行道与全路幅，不把车道撑宽', () => {
+  const definition = {
+    nodes: [{ id: 0, x: 0, y: 0 }, { id: 1, x: 300, y: 0 }],
+    roads: [{
+      id: 0, from: 0, to: 1, roadClass: 'arterial', speed: ARTERIAL_SPEED,
+      lanes: 1, walkable: true
+    }],
+    stations: [], lines: [],
+    homeColumns: [[0]], workColumns: [[1]]
+  };
+  const net = buildEditedNetwork(definition);
+  const edge = net.edges.find(e => e.roadId === 0 && e.from === 0);
+  const spec = ROAD_SPEC.arterial;
+  assert.equal(edge.lanes, 1);
+  // 1 条/方向的主干路只有 2×3.25m，不能仍按默认 4 车道画 13m。
+  assert.ok(Math.abs(edge.width - 2 * spec.laneWidth) < 1e-9);
+  assert.ok(Math.abs(edge.corridor - (edge.width + 2 * spec.sidewalk)) < 1e-9);
+  assert.ok(edge.width < spec.width, '少车道道路的车行道必须比等级默认宽度窄');
+  assert.equal(edge.laneCenters.length, 1);
+  assert.ok(Math.abs(edge.laneCenters[0].offset - spec.laneWidth / 2) < 1e-9);
+  assert.ok(Math.abs(edge.halfWidth - edge.width / 2) < 1e-9);
+});
+
+test('目的地随编辑保留、删除节点时清理，自定义路网可没有 destinations', () => {
+  const editor = makeEditor();
+  const destinations = editor.draft.destinations;
+  assert.ok(destinations.length >= 6 && destinations.length <= 10);
+  const target = destinations[0];
+  const node = nodeById(editor, target.nodeId);
+
+  editor.moveNode(node.id, node.x + 10, node.y + 10);
+  assert.deepEqual(editor.draft.destinations, destinations, '移动路口不应改变目的地定义');
+  assert.equal(editor.draft.destinations[0].nodeId, target.nodeId);
+
+  editor.removeNode(target.nodeId);
+  assert.equal(editor.draft.destinations.some(d => d.nodeId === target.nodeId), false);
+  assert.equal(editor.draft.destinations.length, destinations.length - 1);
+
+  const net = buildEditedNetwork(createDefaultNetworkDefinition());
+  assert.equal(net.destinations.length, 9);
+  for (const destination of net.destinations) {
+    assert.ok(Number.isInteger(destination.nodeId) && net.nodes[destination.nodeId]);
+    assert.ok(['market', 'school', 'park', 'leisure'].includes(destination.kind));
+  }
+
+  // 自定义路网（无 destinations）保持兼容。
+  const custom = curveFixture();
+  assert.equal(buildEditedNetwork(custom).destinations.length, 0);
+  assert.equal(createNetworkEditor({ ...custom, destinations: 'bad' }).draft.destinations, undefined);
+
+  const invalidKind = createDefaultNetworkDefinition();
+  invalidKind.destinations[0].kind = 'shop';
+  assert.throws(() => buildEditedNetwork(invalidKind), /目的地/);
+
+  const duplicate = createDefaultNetworkDefinition();
+  duplicate.destinations.push({ ...duplicate.destinations[0] });
+  assert.throws(() => buildEditedNetwork(duplicate), /目的地/);
+
+  const missingNode = createDefaultNetworkDefinition();
+  missingNode.destinations[0].nodeId = 999999;
+  assert.throws(() => buildEditedNetwork(missingNode), /目的地/);
+});
+
+// 密铺前的默认小城恰好 70 个路口；新街巷只追加编号，0–69 必须保持不变。
+const BASE_NODE_COUNT = 70;
+
+test('三臂以上地面路口自动设灯，编辑器勾选状态随之归一', () => {
+  const editor = makeEditor();
+  const groundDegree = id => editor.draft.roads.filter(road =>
+    road.roadClass !== 'expressway' && road.roadClass !== 'ramp'
+    && (road.from === id || road.to === id)).length;
+
+  for (const node of editor.draft.nodes) {
+    if (node.express) {
+      assert.equal(node.signalized, false, '高架节点不设信号');
+      continue;
+    }
+    assert.equal(node.signalized, groundDegree(node.id) >= 3,
+      `地面路口 ${node.id} 应按臂数自动决定信号`);
+  }
+
+  // 界面明示关闭三臂路口的灯也会被归一回开灯，且不产生无效历史。
+  const tee = editor.draft.nodes.find(n => !n.express && groundDegree(n.id) === 3);
+  assert.ok(tee, '默认路网应保留三臂丁字口');
+  const before = structuredClone(editor.draft.nodes.find(n => n.id === tee.id));
+  editor.updateNode(tee.id, { signalized: false });
+  assert.equal(editor.draft.nodes.find(n => n.id === tee.id).signalized, true, '三臂路口不能关闭信号');
+  assert.deepEqual(editor.draft.nodes.find(n => n.id === tee.id), before, '归一后不留下无效改动');
+  assert.equal(editor.canUndo, false);
+
+  // 一/两臂地面路口仍可显式设灯；高架节点仍然无灯。
+  const arm2 = editor.draft.nodes.find(n => !n.express && groundDegree(n.id) === 2);
+  assert.ok(arm2, '默认路网应保留两臂路口');
+  editor.updateNode(arm2.id, { signalized: true });
+  assert.equal(editor.draft.nodes.find(n => n.id === arm2.id).signalized, true);
+  assert.doesNotThrow(() => buildEditedNetwork(editor.draft));
+});
+
+test('加密街巷连通无断头路、尺度合理，既有外廓与车站保持不变', () => {
+  const definition = createDefaultNetworkDefinition();
+  assert.doesNotThrow(() => buildEditedNetwork(structuredClone(definition)), '加密路网必须通过几何与需求校验');
+
+  const ground = road => road.roadClass !== 'expressway' && road.roadClass !== 'ramp';
+  const added = definition.nodes.filter(node => node.id >= BASE_NODE_COUNT);
+  assert.ok(added.length >= 24, `至少新增 24 个街巷路口，实际 ${added.length}`);
+  assert.ok(definition.roads.length >= 150, `地面路网应加密到 150 条以上，实际 ${definition.roads.length}`);
+
+  const degree = new Map(definition.nodes.map(node => [node.id, 0]));
+  const adjacency = new Map(definition.nodes.map(node => [node.id, []]));
+  for (const road of definition.roads.filter(ground)) {
+    degree.set(road.from, degree.get(road.from) + 1);
+    degree.set(road.to, degree.get(road.to) + 1);
+    adjacency.get(road.from).push(road.to);
+    adjacency.get(road.to).push(road.from);
+  }
+
+  // 新街巷不能是断头路：每个新路口至少接两条地面道路。
+  for (const node of added) {
+    assert.equal(node.express, false, `新街巷路口 ${node.id} 不能落在高架层`);
+    assert.ok(degree.get(node.id) >= 2, `新街巷路口 ${node.id} 只有 ${degree.get(node.id)} 条道路，不能形成断头路`);
+  }
+
+  // 全城地面路口保持一张连通图，新街巷都能走到老城中心。
+  const base = definition.nodes[0].id;
+  const seen = new Set([base]);
+  for (const id of seen) for (const next of adjacency.get(id)) seen.add(next);
+  assert.ok(definition.nodes.filter(node => !node.express).every(node => seen.has(node.id)),
+    '所有地面路口应保持连通');
+
+  // 街坊尺度：新增路段 120–800m，既不是装饰性碎路，也不是未细分的大街坊。
+  const byId = new Map(definition.nodes.map(node => [node.id, node]));
+  const addedRoads = definition.roads.filter(road => ground(road) && (road.from >= BASE_NODE_COUNT || road.to >= BASE_NODE_COUNT));
+  assert.ok(addedRoads.length >= 40, `至少新增 40 条街巷路段，实际 ${addedRoads.length}`);
+  for (const road of addedRoads) {
+    const a = byId.get(road.from);
+    const b = byId.get(road.to);
+    const meters = Math.hypot(b.x - a.x, b.y - a.y) * M_PER_PX;
+    assert.ok(meters >= 120 && meters <= 800, `${road.name} 路段 ${meters.toFixed(0)}m 超出 120–800m`);
+  }
+
+  // 外廓与既有锚点不被密铺改变：仍有 6–7km 跨度、16 站、9 个目的地和三座桥位。
+  let span = 0;
+  for (let i = 0; i < definition.nodes.length; i++) {
+    for (let j = i + 1; j < definition.nodes.length; j++) {
+      span = Math.max(span, Math.hypot(definition.nodes[i].x - definition.nodes[j].x,
+        definition.nodes[i].y - definition.nodes[j].y) * M_PER_PX);
+    }
+  }
+  assert.ok(span >= 6000 && span <= 7000, `城市最大节点距应保持 6–7km，实际 ${(span / 1000).toFixed(3)}km`);
+  assert.equal(definition.stations.length, 16);
+  assert.equal(definition.destinations.length, 9);
+  for (const point of [[1240, 1285], [1240, 1535], [620, 1360], [2400, 1365], [1600, 1235], [1240, 1120]]) {
+    const node = definition.nodes.find(n => n.x === point[0] && n.y === point[1]);
+    assert.ok(node && node.id < BASE_NODE_COUNT, `桥头与车站路口 ${point.join(',')} 必须保持原编号`);
+  }
 });

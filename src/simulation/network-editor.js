@@ -1,5 +1,5 @@
 import {
-  CAR_LENGTH, ENTRY_CLEARANCE, MAX_SPEED, M_PER_PX, ROAD_DEFAULT_SPEEDS, ROAD_SPEC,
+  CAR_LENGTH, ENTRY_CLEARANCE, MAX_SPEED, M_PER_PX, MIN_CURVE_RADIUS_PX, ROAD_DEFAULT_SPEEDS, ROAD_SPEC,
   isGroundRoadClass
 } from './constants.js';
 import {
@@ -7,7 +7,7 @@ import {
   reverseControl, splitCurveControl, trackKey
 } from './geometry.js';
 import { createMetroPlanner, STATION_OFFSET } from './metro.js';
-import { createNetwork } from './network.js';
+import { createNetwork, DESTINATION_KINDS } from './network.js';
 import { createRouter } from './routing.js';
 
 export const MIN_EDIT_SPEED = 10 / 3.6;
@@ -83,8 +83,8 @@ function sameEndpoint(a, b) {
 }
 
 // 编辑期只拒绝几何退化：自交、尖点和离谱的远程手柄。
-// 弯道有多急不在这里拦，运行期按曲率限速（见 network.js 的 curveVCap）。
-const MIN_CURVE_RADIUS_PX = 2.5;
+// 弯道有多急不在这里拦，运行期按曲率限速（见 network.js 的 curveVCap）；
+// 但半径必须大于车辆可操纵半径（常量里的 6m 换算成世界像素）。
 const MAX_HANDLE_SPAN_RATIO = 40;
 
 function validateControl(a, b, control, target) {
@@ -155,8 +155,27 @@ function retainLineControls(line) {
   if (!Object.keys(line.controls).length) delete line.controls;
 }
 
+// 城市路口信号归一：非高架的三臂及以上路口自动设灯（取消停牌），
+// 一/两臂地面路口保留显式可选信号，高架节点始终无信号。
+// 草稿每次提交后立即归一，编辑器里的勾选状态与运行时 finalizeGeometry 保持一致；
+// 因此即使界面明示关闭三臂路口的信号，也会被归一回开灯。
+function normalizeSignals(doc) {
+  const degree = new Map(doc.nodes.map(n => [n.id, 0]));
+  for (const road of doc.roads) {
+    if (!isGround(road)) continue;
+    if (degree.has(road.from)) degree.set(road.from, degree.get(road.from) + 1);
+    if (degree.has(road.to)) degree.set(road.to, degree.get(road.to) + 1);
+  }
+  for (const n of doc.nodes) {
+    n.signalized = !n.express && (n.signalized || degree.get(n.id) >= 3);
+  }
+}
+
 export function createNetworkEditor(definition) {
   let draft = structuredClone(definition);
+  // 自定义路网可以没有 destinations；字段存在但不是数组时按缺省处理，避免编辑器渲染/存档崩溃。
+  if (draft.destinations !== undefined && !Array.isArray(draft.destinations)) delete draft.destinations;
+  normalizeSignals(draft);
   const past = [];
   const future = [];
   const nextId = (field, items) => items.reduce((id, item) => Math.max(id, item.id + 1), draft[field] ?? 0);
@@ -167,8 +186,12 @@ export function createNetworkEditor(definition) {
 
   function commit(update) {
     const next = structuredClone(draft);
+    const before = JSON.stringify(draft);
     const result = update(next);
     if (result === false) return;
+    normalizeSignals(next);
+    // 归一后没有任何净变化（例如尝试关闭三臂路口的灯）不写入历史。
+    if (JSON.stringify(next) === before) return;
     past.push(draft);
     future.length = 0;
     draft = next;
@@ -476,6 +499,7 @@ export function createNetworkEditor(definition) {
       const n = getNode(doc, id);
       updateRole(doc, n, 'homeColumns', false);
       updateRole(doc, n, 'workColumns', false);
+      if (doc.destinations) doc.destinations = doc.destinations.filter(d => d.nodeId !== id);
       doc.nodes = doc.nodes.filter(n => n.id !== id);
       doc.roads = doc.roads.filter(r => r.from !== id && r.to !== id);
       removeStations(doc, new Set(doc.stations.filter(s => s.nodeId === id).map(s => s.id)));
@@ -845,7 +869,21 @@ export function buildEditedNetwork(definition) {
     if (isGround(r) && (nodes.get(r.from).express || nodes.get(r.to).express)) fail('地面道路不能连接高架路口。', target);
   }
 
-  const { stations, lines, homeColumns, workColumns } = definition;
+  const { stations, lines, homeColumns, workColumns, destinations } = definition;
+  // destinations 是可选字段：老存档/自定义路网没有它时保持兼容，存在时必须是有效列表。
+  if (destinations !== undefined) {
+    if (!Array.isArray(destinations)) fail('目的地定义无效。');
+    const destinationNodes = new Set();
+    for (const destination of destinations) {
+      const target = { nodeId: destination?.nodeId };
+      if (!destination || !validName(destination.name) || !DESTINATION_KINDS.includes(destination.kind)
+        || !nodes.has(destination.nodeId)) {
+        fail('目的地必须关联有效的路口、名称和类型。', target);
+      }
+      if (destinationNodes.has(destination.nodeId)) fail('同一路口不能重复定义为目的地。', target);
+      destinationNodes.add(destination.nodeId);
+    }
+  }
   for (const columns of [homeColumns, workColumns]) {
     if (!columns.length || columns.some(column => !column.length)) fail('场景缺少居住或工作路口。');
     for (const id of columns.flat()) {

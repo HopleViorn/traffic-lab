@@ -1,5 +1,5 @@
-import { M_PER_PX, WALK_SPEED, METRO_SPEED } from '../simulation/constants.js';
-import { METRO_TRANSFER_TIME } from '../simulation/metro.js';
+import { M_PER_PX, WALK_SPEED } from '../simulation/constants.js';
+import { metroRideSeconds, METRO_TRANSFER_TIME } from '../simulation/metro.js';
 import { exitLaneFor } from '../simulation/utils.js';
 import { carPoint } from './agents.js';
 
@@ -156,13 +156,13 @@ export function createPathLayer(sim) {
     return { kind: 'drive', pts, meters, seconds };
   }
 
-  function walkLeg(pts) {
+  function walkLeg(pts, displayPts = pts) {
     let px = 0;
     for (let i = 1; i < pts.length; i++) {
       px += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     }
     const meters = px * M_PER_PX;
-    return { kind: 'walk', pts, meters, seconds: meters / WALK_SPEED };
+    return { kind: 'walk', pts: displayPts, meters, seconds: meters / WALK_SPEED };
   }
 
   function stationPoint(id) {
@@ -189,11 +189,12 @@ export function createPathLayer(sim) {
     // to 取 from 之后的首次出现；同站兜底整圈，避免画成零长度。
     const advance = ((toIndex - fromIndex + u) % u) || u;
     const endIndex = fromIndex + advance;
-    const startPos = train ? ((train.pos % line.length) + line.length) % line.length : positions[fromIndex];
-    const endPos = positions[endIndex];
+    const start = positions[fromIndex];
+    const startPos = train && train.pos < start ? train.pos + line.length : train?.pos ?? start;
+    const endPos = positions[toIndex] + (endIndex >= u ? line.length : 0);
     const pts = [];
     const pushAt = pos => {
-      const { x, y } = metro.pointAt(lineId, pos);
+      const { x, y } = metro.pointAt(lineId, pos % line.length);
       push(pts, { x, y });
     };
     if (train) pushAt(startPos);
@@ -201,17 +202,17 @@ export function createPathLayer(sim) {
 
     let previous = startPos;
     for (let occ = fromIndex + 1; occ <= endIndex; occ++) {
-      const stop = positions[occ];
+      const stop = positions[occ % u] + (occ >= u ? line.length : 0);
       if (stop <= startPos + 1e-9) continue;   // 列车已越过的站不再回头补画
-      const segment = line.segments[occ - 1];
+      const segment = line.segments[(occ - 1) % u];
       const count = segment?.control ? Math.max(1, Math.ceil((stop - previous) / (6 * M_PER_PX))) : 1;
       for (let j = 1; j < count; j++) pushAt(previous + (stop - previous) * (j / count));
-      push(pts, stationPoint(line.stationIds[occ]));
+      push(pts, stationPoint(line.stationIds[occ % u]));
       previous = stop;
     }
 
     const meters = Math.max(0, endPos - startPos);
-    const seconds = meters / METRO_SPEED + transferSeconds;
+    const seconds = metroRideSeconds(line, from, to, train) + transferSeconds;
     return { kind: 'metro', lineId, from, to, transferAt, color: line.color, pts, meters, seconds };
   }
 
@@ -257,7 +258,7 @@ export function createPathLayer(sim) {
     }
     push(pts, stationPoint(to));
     const meters = Math.max(0, dir * (end - start));
-    const seconds = meters / METRO_SPEED + transferSeconds;
+    const seconds = metroRideSeconds(line, from, to, train) + transferSeconds;
     return { kind: 'metro', lineId, from, to, transferAt, color: line.color, pts, meters, seconds };
   }
 
@@ -288,8 +289,9 @@ export function createPathLayer(sim) {
       if (p.walk) {
         const pts = [];
         pushWalkRemaining(pts, p.walk, p.x, p.y);
-        if (p.walk.dist === 0) connectStation(pts, finalStation, plan.egressExit, false);
-        legs.push(walkLeg(pts));
+        const display = [...pts];
+        if (p.walk.dist === 0) connectStation(display, finalStation, plan.egressExit, false);
+        legs.push(walkLeg(pts, display));
       }
       return legs;
     }
@@ -298,8 +300,9 @@ export function createPathLayer(sim) {
     if (p.state === 'walking_to_station' && p.walk) {
       const pts = [];
       pushWalkRemaining(pts, p.walk, p.x, p.y);
-      connectStation(pts, rides[nextRide]?.from, plan.accessExit, true);
-      legs.push(walkLeg(pts));
+      const display = [...pts];
+      connectStation(display, rides[nextRide]?.from, plan.accessExit, true);
+      legs.push(walkLeg(pts, display));
     }
 
     const train = p.state === 'on_train' && sim.trains.find(t => t.id === p.trainId);
@@ -308,13 +311,15 @@ export function createPathLayer(sim) {
       const transferAt = i > 0 && (i > nextRide || p.state === 'waiting') ? ride.from : null;
       const transferSeconds = transferAt == null ? 0 : (i === nextRide
         ? Math.max(0, p.metroReadyAt - sim.time) : METRO_TRANSFER_TIME);
-      legs.push(metroLeg(ride, i === nextRide ? train : null, transferAt, transferSeconds));
+      const riding = i === nextRide ? train : null;
+      const wait = riding ? 0 : (metro.lineById.get(ride.lineId)?.headway ?? 0) / 2;
+      legs.push(metroLeg(ride, riding, transferAt, transferSeconds + wait));
     }
 
     if (plan.egressPath?.length) {
-      const pts = [...plan.egressPath];
-      connectStation(pts, finalStation, plan.egressExit, false);
-      legs.push(walkLeg(pts));
+      const display = [...plan.egressPath];
+      connectStation(display, finalStation, plan.egressExit, false);
+      legs.push(walkLeg(plan.egressPath, display));
     }
 
     return legs;

@@ -1,16 +1,27 @@
 import {
   POPULATION, POPULATION_MIN, POPULATION_MAX, normalizePopulation,
   DAY_LENGTH, CAR_LENGTH, MAX_CAR_LEG_TIME,
-  GREEN, ALL_RED, STOP_SIGN_WAIT, IDM_A, IDM_B, IDM_T, IDM_S0,
-  METRO_CAPACITY, METRO_SPEED, METRO_DWELL, WALK_SPEED,
+  GREEN, ALL_RED, SIGNAL_CYCLE, IDM_A, IDM_B, IDM_T, IDM_S0,
+  MAX_PLAYBACK_SPEED, METRO_CAPACITY, METRO_DWELL, WALK_SPEED,
   M_PER_PX, MAX_SPEED, LANE_CHANGE_SECONDS
 } from './constants.js';
 import { clamp, lerp, mulberry32, turnDirection, requiredTurnLane, exitLaneFor } from './utils.js';
 import { createNetwork } from './network.js';
 import { createRouter } from './routing.js';
 import { createNavigation } from './navigation.js';
-import { activeLeisureWalkers, buildLeisureOuting, createLeisureOutings, createPeople, createTrains, outingLimit } from './scenario.js';
-import { createMetroPlanner, METRO_TRANSFER_TIME } from './metro.js';
+import { createLeisureOutings, createLeisurePerson, createPeople, createTrains, outingLimit, validOuting } from './scenario.js';
+import { createMetroPlanner, metroProgress, metroRunningSeconds, METRO_TRANSFER_TIME } from './metro.js';
+
+function signalAt(offset) {
+  let timer = ((offset % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+  let phase = 0;
+  for (const duration of [GREEN, ALL_RED, GREEN, ALL_RED]) {
+    if (timer < duration) break;
+    timer -= duration;
+    phase++;
+  }
+  return { phase, timer };
+}
 
 // 车身之间绝对不能低于的净距（米）。IDM 稳态会停在 IDM_S0，这里只是硬兜底，
 // 保证任何情况下（合流、路口、跨帧）两辆车的车身都不会插进对方。
@@ -35,7 +46,7 @@ function newDrivingStats() {
 }
 
 // 仿真核心：不读 DOM、不碰 canvas，可单独在 Node 里跑。
-// population 是实例级配置（1–5000 的整数，默认 400），与路网解耦：
+// population 是由常量限制的实例级整数，与路网解耦：
 // 路网只提供居住/就业锚点，人数不写回 definition，也不从路网推导。
 // 传入 snapshot 时以存档里记录的人数为准（没有该字段的旧存档按 400 兼容）。
 export function createSimulation({
@@ -55,12 +66,19 @@ export function createSimulation({
   const router = createRouter(net, random, carsOnEdge);
   const navigation = createNavigation(net);
   const metroPlanner = createMetroPlanner(net);
-  const signals = nodes.map(n => ({ phase: 0, timer: n.signalOffset ?? 0 }));
+  const signals = nodes.map(n => signalAt(n.signalOffset ?? 0));
 
   let people = [];
-  let leisureOutings = [];
-  let leisureWalkers;
+  let leisurePeople = new Map();
+  let leisurePending = [];
+  let nextOuting = 0;
+  let nextOutingId = -1;
+  const leisureActive = new Set();
+  const visitRoutes = new Map();
+  const newLeisureStats = () => ({ completed: 0, failed: 0, walkLegs: 0, carLegs: 0, metroLegs: 0 });
+  let leisureTotals = newLeisureStats();
   let cars = [];
+  const personForId = id => id < 0 ? leisurePeople.get(id) : people[id - 1];
   let population = initialPopulation;
   const junctionReservations = nodes.map(() => new Map());
   let trains = [];
@@ -86,16 +104,36 @@ export function createSimulation({
   let onDayChange = null;
   let onReset = null;
 
-  function makeLeisureOutings(start, day, count, seed) {
-    // 独立随机流，不改变相同种子下的通勤 OD 和驾驶决策。
-    const leisureRandom = mulberry32((seed ?? 0) ^ Math.imul(day, 0x9e3779b9));
-    return createLeisureOutings(net, leisureRandom, start, count);
+  function setupLeisureDay() {
+    const leisureRandom = mulberry32((random.getState?.() ?? 0) ^ Math.imul(dayIndex, 0x9e3779b9));
+    for (const [id, p] of leisurePeople) {
+      if (leisureActive.has(p)) continue;
+      if (selectedPerson === p) selectPerson(null);
+      leisurePeople.delete(id);
+    }
+    const canVisit = (from, to) => {
+      const routeKey = key(from, to);
+      if (!visitRoutes.has(routeKey)) {
+        const route = net.walk.pathBetweenNodes(from, to) || router.findRoute(from, to, 'free') || metroPlanner.plan(from, to);
+        visitRoutes.set(routeKey, Boolean(route));
+      }
+      return visitRoutes.get(routeKey);
+    };
+    leisurePending = createLeisureOutings(net, leisureRandom, dayStart, population, canVisit).map(outing => {
+      const person = createLeisurePerson(net, outing, dayStart, dayIndex, nextOutingId--);
+      leisurePeople.set(person.id, person);
+      return person;
+    });
+    nextOuting = 0;
+    leisureTotals = newLeisureStats();
   }
 
   function initPeople() {
     people = createPeople(net, random, dayStart, population);
-    leisureOutings = makeLeisureOutings(dayStart, dayIndex, population, random.getState?.());
-    leisureWalkers = undefined;
+    leisurePeople.clear();
+    leisureActive.clear();
+    nextOutingId = -1;
+    setupLeisureDay();
   }
 
   function initTrains() {
@@ -105,8 +143,7 @@ export function createSimulation({
 
   function resetSignals() {
     for (const n of nodes) {
-      signals[n.id].phase = 0;
-      signals[n.id].timer = n.signalOffset ?? 0;
+      signals[n.id] = signalAt(n.signalOffset ?? 0);
     }
   }
 
@@ -115,11 +152,12 @@ function updateSignals(dt) {
   for (const n of nodes) {
     if (!n.signalized) continue;
     const signal = signals[n.id];
-    signal.timer += dt;
-    const dur = signal.phase % 2 === 0 ? GREEN : ALL_RED;
-    if (signal.timer >= dur) {
-      signal.timer = 0;
+    signal.timer += dt % SIGNAL_CYCLE;
+    let duration = signal.phase % 2 === 0 ? GREEN : ALL_RED;
+    while (signal.timer + 1e-9 >= duration) {
+      signal.timer = Math.max(0, signal.timer - duration);
       signal.phase = (signal.phase + 1) % 4;
+      duration = signal.phase % 2 === 0 ? GREEN : ALL_RED;
     }
   }
 }
@@ -186,8 +224,7 @@ function isGreen(nodeIndex, axis) {
         p.returnAt = simTime;
       }
     }
-    leisureOutings = makeLeisureOutings(dayStart, dayIndex, population, random.getState?.());
-    leisureWalkers = undefined;
+    setupLeisureDay();
     if (onDayChange) onDayChange();
   }
 
@@ -250,16 +287,17 @@ function depart(person, leg) {
   const parkingSeconds = net.parkingSeconds ?? 0;
   const liveRoute = !samePlace && parkingSeconds > 0 ? navigation.plan(origin, destination) : null;
   const carOption = samePlace ? null : liveRoute ?? router.findRoute(origin, destination, 'congestion');
-  const rail = samePlace ? null : metroPlanner.plan(origin, destination, { requireRide: true });
-  const drive = carOption && (!rail || carOption.seconds + parkingSeconds <= rail.seconds);
-  const plan = drive || samePlace ? null : rail ?? metroPlanner.plan(origin, destination);
+  const nonDriving = samePlace ? null : metroPlanner.plan(origin, destination);
+  const drive = carOption && (!nonDriving || carOption.seconds + parkingSeconds <= nonDriving.seconds);
+  const plan = drive ? null : nonDriving;
 
   if (drive && !createCar(person, liveRoute ?? navigation.plan(origin, destination) ?? carOption, destination, leg)) {
     person.nextDepartureTry = simTime + 0.4 + random() * 0.6;
     return;
   }
   if (!samePlace && !drive && !plan) {
-    person.nextDepartureTry = Infinity;
+    if (person.outing) failOuting(person);
+    else person.nextDepartureTry = Infinity;
     return;
   }
 
@@ -279,8 +317,10 @@ function depart(person, leg) {
   person.nextDepartureTry = 0;
   person.departTime = simTime;
   person.legDay = dayIndex;
-  if (leg === 'morning') morningDeparted++;
-  else eveningDeparted++;
+  if (!person.outing) {
+    if (leg === 'morning') morningDeparted++;
+    else eveningDeparted++;
+  }
 
   if (samePlace) {
     finishLeg(person);
@@ -302,7 +342,30 @@ function queueForTrain(person, transfer = false) {
   stationQueues[metro.stationById.get(ride.from).index].push(person);
 }
 
+function failOuting(person) {
+  person.state = person.phase = 'failed';
+  leisureActive.delete(person);
+  leisureTotals.failed++;
+}
+
 function finishLeg(person) {
+  if (person.outing) {
+    person.arrivedTime = simTime;
+    const { x, y } = nodes[person.destination];
+    Object.assign(person, { x, y });
+    leisureTotals[`${person.mode}Legs`]++;
+    if (person.leg === 'morning') {
+      person.phase = person.state = 'at_work';
+      person.morningArrived = simTime;
+      person.returnAt = simTime + person.outing.dwell;
+    } else {
+      person.phase = person.state = 'done';
+      person.eveningArrived = simTime;
+      leisureActive.delete(person);
+      leisureTotals.completed++;
+    }
+    return;
+  }
   const sameDay = person.legDay === dayIndex;
   const mode = person.mode;
   person.arrivedTime = simTime;
@@ -337,31 +400,28 @@ function finishLeg(person) {
   else walkLegs++;
 }
 
-function updatePeople(dt) {
-  for (const p of people) {
-    if (p.state === 'home' && simTime >= p.morningDepart && simTime >= p.nextDepartureTry) {
-      depart(p, 'morning');
-    }
-
-    if (p.state === 'at_work' && simTime >= p.returnAt && simTime >= p.nextDepartureTry) {
-      depart(p, 'evening');
-    }
-
-    if (p.state === 'walking_to_station' || p.state === 'walking_to_dest') {
-      const done = updateWalk(p, dt);
-      if (done) {
-        if (p.state === 'walking_to_station') {
-          queueForTrain(p);
-        } else {
-          finishLeg(p);
-        }
-      }
-    }
-
-    if (p.state === 'waiting') {
-      p.waited += dt;
+function updatePerson(p, dt) {
+  if (p.state === 'home' && simTime >= p.morningDepart && simTime >= p.nextDepartureTry) {
+    depart(p, 'morning');
+  }
+  if (p.state === 'at_work' && simTime >= p.returnAt && simTime >= p.nextDepartureTry) {
+    depart(p, 'evening');
+  }
+  if (p.state === 'walking_to_station' || p.state === 'walking_to_dest') {
+    if (updateWalk(p, dt)) {
+      if (p.state === 'walking_to_station') queueForTrain(p);
+      else finishLeg(p);
     }
   }
+  if (p.state === 'waiting') p.waited += dt;
+}
+
+function updatePeople(dt) {
+  for (const p of people) updatePerson(p, dt);
+  while (nextOuting < leisurePending.length && leisurePending[nextOuting].morningDepart <= simTime) {
+    leisureActive.add(leisurePending[nextOuting++]);
+  }
+  for (const p of leisureActive) updatePerson(p, dt);
 }
 
 function createCar(person, route, destination, leg) {
@@ -397,9 +457,7 @@ function createCar(person, route, destination, leg) {
     color: '#fbbf24',
     cross: null,
     nextEdgeId: null,
-    nextConn: null,
-    yieldNode: null,
-    yieldTimer: 0
+    nextConn: null
   };
 
   carsOnEdge(firstEdge.id).push(car);
@@ -525,7 +583,7 @@ function considerLaneChange(edge, car, required) {
 function updateCar(car, dt) {
   if (car.cross) { updateCross(car, dt); return; }
 
-  if (car.stuckTime > 120) { arriveCar(car, 'stuckOnRoad'); return; }
+  if (car.stuckTime > 180) { arriveCar(car, 'stuckOnRoad'); return; }
   if (simTime - car.spawnTime > MAX_CAR_LEG_TIME) { arriveCar(car, 'timedOut'); return; }
 
   const edge = edges[car.edge];
@@ -564,7 +622,7 @@ function updateCar(car, dt) {
       car.lane = change.to;
       car.laneChange = null;
       car.nextLaneChangeAt = simTime + LANE_CHANGE_COOLDOWN;
-      drivingStats.laneChanges++;
+      if (car.personId > 0) drivingStats.laneChanges++;
     }
   }
 
@@ -573,26 +631,11 @@ function updateCar(car, dt) {
   car.nextLane = nextEdge ? exitLaneFor(edge, nextEdge, car.lane, node) : null;
   car.nextConn = nextEdge ? net.getConnector(edge.id, nextEdge.id, required ?? car.lane, car.nextLane) : null;
 
-  // 停车标志路口：提前把停止线当成必停点，停稳后再计时。
-  let stopSignHold = false;
-  if (!isFinalEdge && node.stopSign) {
-    if (car.yieldNode !== edge.to && edge.length - car.s < 45) {
-      car.yieldNode = edge.to;
-      car.yieldTimer = STOP_SIGN_WAIT;
-    }
-    if (car.yieldNode === edge.to && car.yieldTimer > 0) {
-      // 停稳在等候线附近再计时，兼顾多车道的路口留距和 IDM 静止净距。
-      if (car.v < 0.6 && toStop < STOP_LINE_BUFFER + IDM_S0 + 2) {
-        car.yieldTimer = Math.max(0, car.yieldTimer - dt);
-      }
-      stopSignHold = true;
-    }
-  }
-
+  // 停车标志已全部由信号灯取代，进口只按信号相位放行。
   const conn = car.nextConn;
   const rightTurn = node.signalized && nextEdge && turnDirection(edge, nextEdge) === 'right';
   const green = isGreen(edge.to, edge.endAxis ?? edge.axis);
-  const mayEnter = !!nextEdge && !stopSignHold && legalLane && !car.laneChange
+  const mayEnter = !!nextEdge && legalLane && !car.laneChange
     && (green || rightTurn);
   const exit = mayEnter ? openExit(nextEdge, car.nextLane, car) : null;
   const canGo = isFinalEdge || (mayEnter && exit !== null
@@ -762,8 +805,6 @@ function finishCross(car) {
   car.nextEdgeId = null;
   car.nextLane = null;
   car.nextConn = null;
-  car.yieldNode = null;
-  car.yieldTimer = 0;
   car.v = Math.min(car.v, toEdge.speed);
   carsOnEdge(toEdge.id).push(car);
   if (car.route.length > 1) car.route.shift();
@@ -775,7 +816,7 @@ function finishCross(car) {
 }
 
 function arriveCar(car, reason = 'arrived') {
-  drivingStats[reason]++;
+  if (car.personId > 0) drivingStats[reason]++;
   if (reason === 'arrived') recordCarEdge(car);
   if (car.cross) {
     junctionReservations[car.cross.nodeId].delete(car.id);
@@ -787,10 +828,11 @@ function arriveCar(car, reason = 'arrived') {
   const j = cars.indexOf(car);
   if (j >= 0) cars.splice(j, 1);
 
-  const person = people[car.personId - 1];
+  const person = personForId(car.personId);
   if (person) {
     person.carId = null;
-    finishLeg(person);
+    if (person.outing && reason !== 'arrived') failOuting(person);
+    else finishLeg(person);
   }
 }
 
@@ -805,34 +847,42 @@ function departureDirection(train, line) {
 function updateTrains(dt) {
   for (const t of trains) {
     const line = metro.lineById.get(t.lineId);
-    if (t.state === 'dwelling') {
-      boardTrain(t, line);
-      t.dwell -= dt;
-      if (t.dwell <= 0) {
-        t.dir = departureDirection(t, line);
-        // 环线兼容停在重复末位（索引 uniqueStops）的旧状态：驶离时归位到 0，避免 nextStation 越界。
-        if (line.loop && t.nextStation >= line.uniqueStops) {
-          t.nextStation = 0;
-          t.pos = 0;
+    let remaining = dt;
+    while (remaining > 0) {
+      if (t.state === 'dwelling') {
+        boardTrain(t, line);
+        if (remaining + 1e-9 < t.dwell) {
+          t.dwell -= remaining;
+          break;
         }
+        remaining = Math.max(0, remaining - t.dwell);
+        t.dir = departureDirection(t, line);
         t.nextStation += t.dir;
         t.state = 'moving';
+        t.dwell = 0;
+        continue;
       }
-      continue;
-    }
 
-    const target = line.stationPositions[t.nextStation];
-    t.pos += t.dir * METRO_SPEED * dt;
-    if ((t.dir > 0 && t.pos >= target) || (t.dir < 0 && t.pos <= target)) {
+      const start = line.stationPositions[t.nextStation - t.dir];
+      const target = line.stationPositions[t.nextStation];
+      const meters = Math.abs(target - start);
+      const duration = metroRunningSeconds(meters);
+      const untilArrival = duration - t.segmentElapsed;
+      if (remaining + 1e-9 < untilArrival) {
+        t.segmentElapsed += remaining;
+        t.pos = start + t.dir * metroProgress(meters, t.segmentElapsed);
+        break;
+      }
+      remaining = Math.max(0, remaining - untilArrival);
       t.pos = target;
-      // 环线末位是首站的重复副本：到站即归位到索引 0（两处坐标同址），
-      // 既复用现有到达判定，又避免同一站在一圈里停两次、pos 越过 length。
+      // 环线的闭合段到首站后归零，同一站只停一次。
       if (line.loop && t.nextStation === line.uniqueStops) {
         t.nextStation = 0;
         t.pos = 0;
       }
       t.state = 'dwelling';
       t.dwell = METRO_DWELL;
+      t.segmentElapsed = 0;
       alightTrain(t, line.stationIds[t.nextStation]);
       boardTrain(t, line);
     }
@@ -842,7 +892,7 @@ function updateTrains(dt) {
 function alightTrain(train, stationId) {
   const remain = [];
   for (const pid of train.load) {
-    const p = people[pid - 1];
+    const p = personForId(pid);
     if (p.destStation !== stationId) {
       remain.push(pid);
       continue;
@@ -925,7 +975,6 @@ function estimateDriveRemaining(car) {
 // ---------- 主循环 ----------
 function update(dt) {
   simTime += dt;
-  leisureWalkers = undefined;
 
   let dayGuard = 0;
   // 到 06:00 立即翻日；还没走完的旧日行程继续在路上跑，不做 120 秒等待或清场。
@@ -949,6 +998,9 @@ function update(dt) {
   function createSnapshot() {
     if (!random.getState || !random.setState) throw new Error('当前随机源不支持存档。');
     if (people.length !== population) throw new Error('仿真尚未初始化。');
+    const serializePerson = ({ metroPlan, nextDepartureTry, ...p }) => ({
+      ...p, nextDepartureTry: nextDepartureTry === Infinity ? null : nextDepartureTry
+    });
     return structuredClone({
       simTime, dayStart, dayIndex, paused, speedMultiplier, nextCarId, population,
       counts: { morningDeparted, eveningDeparted, morningDone, eveningDone, carLegs, metroLegs, walkLegs },
@@ -956,10 +1008,11 @@ function update(dt) {
       navigation: navigation.createSnapshot(),
       randomState: random.getState(), selectedPersonId: selectedPerson?.id ?? null,
       signals, trains,
-      leisureOutings: leisureOutings.map(({ plan }) => plan),
-      people: people.map(({ metroPlan, nextDepartureTry, ...p }) => ({
-        ...p, nextDepartureTry: nextDepartureTry === Infinity ? null : nextDepartureTry
-      })),
+      outings: {
+        people: [...leisurePeople.values()].map(serializePerson), pending: leisurePending.slice(nextOuting).map(p => p.id),
+        active: [...leisureActive].map(p => p.id), nextId: nextOutingId, totals: leisureTotals
+      },
+      people: people.map(serializePerson),
       cars: cars.map(({ cross, nextConn, ...car }) => {
         if (!cross) return { ...car, cross: null };
         const { conn, ...progress } = cross;
@@ -986,21 +1039,11 @@ function update(dt) {
     requireState(data && savedPopulation !== null && finite(data.simTime, data.dayStart)
       && data.simTime >= data.dayStart && data.dayStart >= 0
       && uint(data.dayIndex, 1) && uint(data.nextCarId, 1) && typeof data.paused === 'boolean'
-      && Number.isFinite(data.speedMultiplier) && data.speedMultiplier > 0 && data.speedMultiplier <= 5   // 面板提供 1/2/3/5×
+      && Number.isFinite(data.speedMultiplier) && data.speedMultiplier > 0 && data.speedMultiplier <= MAX_PLAYBACK_SPEED
       && counts.every(k => uint(data.counts?.[k], 0, 3 * savedPopulation))
       && uint(data.randomState, 0, 0xffffffff) && typeof random.setState === 'function'
-      && (data.selectedPersonId === null || validPersonId(data.selectedPersonId))
       && Array.isArray(data.signals) && data.signals.length === nodes.length
       && Array.from(data.signals).every(s => uint(s?.phase, 0, 3) && finite(s.timer)));
-
-    if (data.leisureOutings === undefined) {
-      leisureOutings = makeLeisureOutings(data.dayStart, data.dayIndex, savedPopulation, data.randomState);
-    } else {
-      requireState(Array.isArray(data.leisureOutings) && data.leisureOutings.length <= outingLimit(savedPopulation));
-      leisureOutings = Array.from(data.leisureOutings, plan => buildLeisureOuting(net, plan, data.dayStart));
-      requireState(leisureOutings.every((outing, i, list) => outing
-        && (!i || outing.plan.departAt >= list[i - 1].plan.departAt)));
-    }
 
     if (data.drivingStats !== undefined) {
       requireState(Object.keys(drivingStats).every(k => uint(data.drivingStats?.[k])));
@@ -1011,12 +1054,13 @@ function update(dt) {
 
     requireState(Array.isArray(data.people) && data.people.length === savedPopulation);
     const personStates = ['home', 'at_work', 'done', 'driving', 'walking_to_station', 'walking_to_dest', 'waiting', 'on_train'];
-    for (const [i, p] of data.people.entries()) {
+    const restorePerson = (p, isOuting = false) => {
       // 旧存档没有每日班次偏移和在途行程所属日：从绝对时刻/当前日反推。
       p.morningOffset ??= Math.max(0, Math.min(DAY_LENGTH, p.morningDepart - data.dayStart));
       p.eveningOffset ??= Math.max(0, Math.min(DAY_LENGTH, p.eveningBase - data.dayStart));
       p.legDay ??= data.dayIndex;
-      requireState(p?.id === i + 1 && personStates.includes(p.state) && [null, 'car', 'metro', 'walk'].includes(p.mode)
+      requireState((personStates.includes(p.state) || (isOuting && p.state === 'failed'))
+        && [null, 'car', 'metro', 'walk'].includes(p.mode)
         && [p.home, p.work, p.origin, p.destination].every(id => validIndex(id, nodes))
         && finite(p.x, p.y, p.morningDepart, p.eveningBase, p.returnAt, p.metroReadyAt, p.waited)
         && finite(p.morningOffset, p.eveningOffset) && p.morningOffset >= 0 && p.morningOffset <= DAY_LENGTH
@@ -1039,8 +1083,46 @@ function update(dt) {
       }
       if (p.state === 'driving') requireState(p.mode === 'car');
       p.nextDepartureTry ??= Infinity;
+    };
+    for (const [i, p] of data.people.entries()) {
+      requireState(p?.id === i + 1 && p.outing === undefined);
+      restorePerson(p);
     }
-    const personById = id => validPersonId(id) ? data.people[id - 1] : null;
+
+    const outings = data.outings;
+    if (outings !== undefined) {
+      const limit = outingLimit(savedPopulation);
+      requireState(outings && Array.isArray(outings.people) && Array.isArray(outings.pending)
+        && Array.isArray(outings.active) && Number.isSafeInteger(outings.nextId) && outings.nextId < 0
+        && outings.pending.length <= limit && Object.keys(leisureTotals).every(k => uint(outings.totals?.[k])));
+      nextOutingId = outings.nextId;
+      for (const p of outings.people) {
+        requireState(Number.isSafeInteger(p?.id) && p.id < 0 && p.id > nextOutingId && !leisurePeople.has(p.id)
+          && validOuting(net, p.outing, Math.floor(p.outing?.departAt / DAY_LENGTH) * DAY_LENGTH)
+          && p.outing.departAt < data.dayStart + DAY_LENGTH && p.home === p.outing.origin && p.work === p.outing.destination
+          && p.morningDepart === p.outing.departAt && ['morning', 'evening'].includes(p.leg));
+        restorePerson(p, true);
+        leisurePeople.set(p.id, p);
+      }
+      const scheduled = new Set();
+      leisurePending = outings.pending.map(id => {
+        const p = leisurePeople.get(id);
+        requireState(p?.state === 'home' && !scheduled.has(id) && p.morningDepart >= data.dayStart);
+        scheduled.add(id);
+        return p;
+      });
+      requireState(leisurePending.every((p, i, list) => !i || p.morningDepart >= list[i - 1].morningDepart));
+      for (const id of outings.active) {
+        const p = leisurePeople.get(id);
+        requireState(p && !['failed', 'done'].includes(p.state) && !scheduled.has(id));
+        scheduled.add(id);
+        leisureActive.add(p);
+      }
+      requireState([...leisurePeople.values()].every(p => scheduled.has(p.id) || ['failed', 'done'].includes(p.state)));
+      leisureTotals = outings.totals;
+    }
+    const personById = id => validPersonId(id) ? data.people[id - 1] : leisurePeople.get(id) ?? null;
+    requireState(data.selectedPersonId === null || Boolean(personById(data.selectedPersonId)));
 
     const legacyDrivingState = data.drivingStats === undefined;
     const carById = new Map();
@@ -1050,7 +1132,7 @@ function update(dt) {
         && owner?.state === 'driving' && owner.carId === car.id && validIndex(car.edge, edges)
         && validIndex(car.destination, nodes) && Array.isArray(car.route) && car.route.every(id => validIndex(id, nodes))
         && (car.nextEdgeId === null || validIndex(car.nextEdgeId, edges))
-        && finite(car.s, car.v, car.spawnTime, car.planTime, car.stuckTime, car.yieldTimer) && car.length === CAR_LENGTH);
+        && finite(car.s, car.v, car.spawnTime, car.planTime, car.stuckTime) && car.length === CAR_LENGTH);
       if (legacyDrivingState) {
         // 旧存档的唯一车道与现在的内侧车道中心线一致。
         car.lane = 0;
@@ -1129,8 +1211,19 @@ function update(dt) {
       const line = metro.lineById.get(train.lineId);
       requireState(train.id === expectedTrains[i].id && train.lineId === expectedTrains[i].lineId
         && ['moving', 'dwelling'].includes(train.state) && [-1, 1].includes(train.dir)
-        && finite(train.pos, train.dwell) && validIndex(train.nextStation, line.stationIds)
+        && finite(train.pos, train.dwell, train.segmentElapsed) && train.pos >= 0 && train.pos <= line.length
+        && train.dwell >= 0 && train.dwell <= METRO_DWELL && train.segmentElapsed >= 0
+        && validIndex(train.nextStation, line.stationIds)
         && Array.isArray(train.load) && train.load.length <= METRO_CAPACITY);
+      if (train.state === 'moving') {
+        requireState(validIndex(train.nextStation - train.dir, line.stationIds));
+        const start = line.stationPositions[train.nextStation - train.dir];
+        const end = line.stationPositions[train.nextStation];
+        requireState(train.segmentElapsed <= metroRunningSeconds(Math.abs(end - start)) && train.dwell === 0);
+      } else {
+        requireState(train.segmentElapsed === 0 && train.pos === line.stationPositions[train.nextStation]
+          && (!line.loop || train.nextStation < line.uniqueStops));
+      }
       for (const id of train.load) {
         const p = personById(id);
         requireState(p?.state === 'on_train' && p.trainId === train.id && !passengers.has(id)
@@ -1146,7 +1239,7 @@ function update(dt) {
       waiting.add(id);
       return p;
     }));
-    for (const p of data.people) {
+    for (const p of [...data.people, ...leisurePeople.values()]) {
       requireState((p.state === 'driving' ? carById.get(p.carId)?.personId === p.id : p.carId === null)
         && (p.state === 'on_train' ? passengers.has(p.id) : p.trainId === null)
         && (p.state !== 'waiting' || waiting.has(p.id)));
@@ -1168,6 +1261,7 @@ function update(dt) {
     for (const [i, signal] of data.signals.entries()) Object.assign(signals[i], signal);
     selectedPerson = personById(data.selectedPersonId);
     random.setState(data.randomState);
+    if (outings === undefined) setupLeisureDay();
   }
 
   if (snapshot !== null) restoreSnapshot(structuredClone(snapshot));
@@ -1196,9 +1290,21 @@ function update(dt) {
     step: update,
     signalPhase: (id) => signals[id].phase,
     selectPerson,
-    findPerson: (id) => people.find(p => p.id === id) || null,
+    findPerson: (id) => personForId(id) ?? null,
     get people() { return people; },
-    get leisureWalkers() { return leisureWalkers ??= activeLeisureWalkers(leisureOutings, simTime); },
+    get leisurePeople() { return [...leisurePeople.values()]; },
+    get activeLeisurePeople() { return leisureActive.values(); },
+    get leisureWalkers() {
+      return [...leisureActive].filter(p => p.state === 'walking_to_station' || p.state === 'walking_to_dest');
+    },
+    get leisureStats() {
+      let active = 0, visiting = 0;
+      for (const p of leisureActive) {
+        if (p.state === 'at_work') visiting++;
+        else if (p.state !== 'home') active++;
+      }
+      return { active, visiting, ...leisureTotals };
+    },
     get cars() { return cars; },
     get trains() { return trains; },
     get stationQueues() { return stationQueues; },
@@ -1210,7 +1316,9 @@ function update(dt) {
     get paused() { return paused; },
     set paused(v) { paused = !!v; },
     get speed() { return speedMultiplier; },
-    set speed(v) { speedMultiplier = v; },
+    set speed(v) {
+      if (Number.isFinite(v) && v > 0 && v <= MAX_PLAYBACK_SPEED) speedMultiplier = v;
+    },
     get selectedPerson() { return selectedPerson; },
     get drivingStats() { return { ...drivingStats }; },
     get counts() {

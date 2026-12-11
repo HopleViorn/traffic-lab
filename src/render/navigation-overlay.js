@@ -29,20 +29,32 @@ export function trafficLevelFor(edge, traffic) {
 
 /**
  * 路况条沿本方向车行道的右侧边缘走，而不是压在道路中线上。
- * laneCenters[0] 是最内侧车道中心，halfWidth 是路缘；把中心线按右法线
- * (-uy, ux) 外移到“路缘内退半个条宽”的位置，条带就贴着路缘且不越出路面。
+ * 物理车行道变窄后，条带宽度不能再固定为屏幕 3px：
+ * 外侧车道中心到路缘只剩半个车道宽，条带必须收进这条带里，
+ * 因此宽度取 min(请求宽度, 0.8×带宽)，中心放在路缘内退半个条宽处。
  */
-export function trafficStrip(edge, width) {
-  const lane = edge.laneCenters?.[0];
+function stripMetrics(edge, width) {
+  const lanes = edge.laneCenters;
+  const lane = lanes?.[0];
   if (!lane) return null;
-  const half = edge.halfWidth ?? Math.abs(lane.offset ?? 0) + width / 2;
-  const inset = Math.max(0, half - width / 2);
+  const outer = lanes.at(-1) ?? lane;
+  const band = Math.max(0, (edge.halfWidth ?? Math.abs(outer.offset ?? 0)) - (outer.offset ?? 0));
+  const stripWidth = Math.min(width, Math.max(0.15, band * 0.8));
+  const inset = Math.max(0, (edge.halfWidth ?? 0) - stripWidth / 2);
+  return { inset, width: stripWidth, lane };
+}
+
+export function trafficStrip(edge, width) {
+  const metrics = stripMetrics(edge, width);
+  if (!metrics) return null;
+  const { inset, width: actualWidth, lane } = metrics;
   const shift = inset - (lane.offset ?? 0);
   return {
     x0: lane.ax - edge.uy * shift,
     y0: lane.ay + edge.ux * shift,
     x1: lane.ex - edge.uy * shift,
-    y1: lane.ey + edge.ux * shift
+    y1: lane.ey + edge.ux * shift,
+    width: actualWidth
   };
 }
 
@@ -52,35 +64,26 @@ export function drawRoadTraffic(ctx, net, traffic, scale, elevated) {
   ctx.lineCap = 'round';
   ctx.globalAlpha = 0.84;
   const width = Math.min(6, Math.max(1.5, 3 / scale));
-  const groups = [[], [], []];
   for (const edge of net.edges) {
     if ((edge.roadClass === 'expressway' || edge.roadClass === 'ramp') !== elevated) continue;
     const level = trafficLevelFor(edge, traffic);
     if (level == null) continue;
-    groups[level].push(edge);
-  }
-  ctx.lineWidth = width;
-  for (const [level, group] of groups.entries()) {
-    if (!group.length) continue;
+    const metrics = stripMetrics(edge, width);
+    if (!metrics) continue;
     ctx.strokeStyle = TRAFFIC_COLORS[level];
+    ctx.lineWidth = metrics.width;
     ctx.beginPath();
-    for (const edge of group) {
-      const lane = edge.laneCenters?.[0];
-      if (!lane) continue;
-      const half = edge.halfWidth ?? Math.abs(lane.offset ?? 0) + width / 2;
-      const inset = Math.max(0, half - width / 2);
-      if (edgeHasCurve(net, edge) && typeof net.roadPointAt === 'function') {
-        const [from, to] = edgeCurveRange(edge);
-        const points = curveSamples(net, edge, inset, from, to);
-        if (points.length < 2) continue;
-        ctx.moveTo(points[0].x, points[0].y);
-        for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
-      } else {
-        const strip = trafficStrip(edge, width);
-        if (!strip) continue;
-        ctx.moveTo(strip.x0, strip.y0);
-        ctx.lineTo(strip.x1, strip.y1);
-      }
+    if (edgeHasCurve(net, edge) && typeof net.roadPointAt === 'function') {
+      const [from, to] = edgeCurveRange(edge);
+      const points = curveSamples(net, edge, metrics.inset, from, to);
+      if (points.length < 2) continue;
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    } else {
+      const strip = trafficStrip(edge, width);
+      if (!strip) continue;
+      ctx.moveTo(strip.x0, strip.y0);
+      ctx.lineTo(strip.x1, strip.y1);
     }
     ctx.stroke();
   }

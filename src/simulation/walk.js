@@ -11,6 +11,13 @@ const WALK_INSET = 1.6;
 const CURVE_STEP_PX = 6;
 
 const finitePoint = p => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null);
+// 地面道路的实际车行道半宽：按这条路自己的车道数收窄，与 network.js 的 addRoad 一致。
+// 编辑器只按等级建路，但存档可能带少于默认值的 lanes，步行几何必须同步。
+function roadHalfWidth(road) {
+  const spec = ROAD_SPEC[road.roadClass] ?? ROAD_SPEC.local;
+  const lanes = Math.max(1, Math.min(spec.lanes, Math.round(road.lanes ?? spec.lanes) || 1));
+  return lanes * spec.laneWidth;
+}
 const controlOf = road => {
   const control = road?.control;
   if (Array.isArray(control)) {
@@ -179,7 +186,12 @@ export function junctionLayout(center, rawArms, { signalized = false, armRects =
     arm.base = arm.reach + CURB_PAD + CROSSWALK_W / 2;
     arm.off = arm.halfWidth + CURB_PAD + WALK_INSET;
     arm.dir = { x: arm.ux, y: arm.uy };
-    arm.stubLimit = Number.isFinite(arm.length) && arm.length > 0 ? arm.length * 0.5 : Infinity;
+    // 街角/过街点不能因为极窄分叉被推到很远：离路口中心最多约 60m，
+    // 超过这个距离就按“夹角里没有可站立街角”隔断，横穿边留在停止线附近。
+    arm.stubLimit = Math.min(
+      Number.isFinite(arm.length) && arm.length > 0 ? arm.length * 0.5 : Infinity,
+      60 / M_PER_PX
+    );
   }
 
   // 斜向路口是圆形铺装：近端所有人行道统一按最宽半宽外扩，避免街角落进圆盘里。
@@ -353,7 +365,7 @@ export function groundArmsFromRoads(nodes, roads, nodeId) {
     arms.push({
       roadId: road.id,
       walkable: !!road.walkable,
-      halfWidth: (ROAD_SPEC[road.roadClass]?.width ?? ROAD_SPEC.local.width) / 2,
+      halfWidth: roadHalfWidth(road),
       ux: at.ux,
       uy: at.uy,
       length,
@@ -378,7 +390,7 @@ export function buildArmRects(nodes, roads) {
     if (length < EPS) continue;
     const ux = dx / length;
     const uy = dy / length;
-    const halfWidth = (ROAD_SPEC[road.roadClass]?.width ?? ROAD_SPEC.local.width) / 2;
+    const halfWidth = roadHalfWidth(road);
     const curve = curveOf(a, b, road);
     if (curve) {
       rects.push(...curveRects(curve, halfWidth, road.id));

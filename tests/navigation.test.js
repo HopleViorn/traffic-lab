@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ALL_RED, GREEN, STOP_SIGN_WAIT } from '../src/simulation/constants.js';
+import { ALL_RED, GREEN } from '../src/simulation/constants.js';
 import { buildEditedNetwork } from '../src/simulation/network-editor.js';
 import { createNavigation } from '../src/simulation/navigation.js';
 import { createSimulation } from '../src/simulation/simulation.js';
@@ -63,18 +63,32 @@ function fork() {
 
 const edgeOf = (net, from, to) => net.edgeMap.get(net.key(from, to));
 
-test('驾车估时只为有停牌的路口和受信号控制的转向计入基础等待', () => {
+// 分叉测试只关心选路，不需要三臂路口的信号等待；实例创建前关闭运行时信号。
+function unsignalizedNet(definition) {
+  const net = buildEditedNetwork(definition);
+  for (const node of net.nodes) {
+    if (!node.express) node.signalized = false;
+  }
+  return net;
+}
+
+test('驾车估时只为受信号控制的路口计入基础等待，右转不等待', () => {
   const nodes = [
     { id: 0, x: 0, y: -200 }, { id: 1, x: 0, y: 0, signalized: false },
     { id: 2, x: 0, y: 200 }, { id: 3, x: -200, y: 0 }
   ];
-  const makeNet = (degree, signalized = false) => buildEditedNetwork({
-    nodes: nodes.map(n => n.id === 1 ? { ...n, signalized } : n),
-    roads: [0, 2, 3].slice(0, degree).map((to, id) => ({
-      id, from: 1, to, roadClass: 'local', speed: SPEED, walkable: true
-    })),
-    stations: [], lines: [], homeColumns: [[0]], workColumns: [[2]]
-  });
+  const makeNet = (degree, signalized = false) => {
+    const net = buildEditedNetwork({
+      nodes: nodes.map(n => n.id === 1 ? { ...n, signalized } : n),
+      roads: [0, 2, 3].slice(0, degree).map((to, id) => ({
+        id, from: 1, to, roadClass: 'local', speed: SPEED, walkable: true
+      })),
+      stations: [], lines: [], homeColumns: [[0]], workColumns: [[2]]
+    });
+    // 运行期开关是唯一真源：旧地图即使带着停牌规则，也按实例创建前的节点状态计算。
+    net.nodes[1].signalized = signalized;
+    return net;
+  };
   function waitingTime(net, to) {
     const from = edgeOf(net, 0, 1);
     const out = edgeOf(net, 1, to);
@@ -83,10 +97,11 @@ test('驾车估时只为有停牌的路口和受信号控制的转向计入基�
       - out.length / out.speed - conn.len / Math.min(conn.vCap, out.speed);
   }
   close(waitingTime(makeNet(2), 2), 0);
-  close(waitingTime(makeNet(3), 2), STOP_SIGN_WAIT);
-  const signal = makeNet(3, true);
-  close(waitingTime(signal, 2), (GREEN + 2 * ALL_RED) ** 2 / (4 * (GREEN + ALL_RED)));
-  close(waitingTime(signal, 3), 0);
+  const threeArmSignal = makeNet(3, true);
+  assert.equal(threeArmSignal.nodes[1].degree, 3);
+  close(waitingTime(threeArmSignal, 2), (GREEN + 2 * ALL_RED) ** 2 / (4 * (GREEN + ALL_RED)));
+  close(waitingTime(threeArmSignal, 3), 0, 1e-9);
+  close(waitingTime(makeNet(3, false), 2), 0, 1e-9);
 });
 
 test('拥堵图层按相对自由流的延迟分级', () => {
@@ -108,17 +123,32 @@ test('没有实时采样时路况分级返回空值，不能误判成绿色畅�
 test('路况条贴着本方向车行道右缘，不会压在道路中心', () => {
   const net = buildEditedNetwork(twoRoutes());
   const edge = edgeOf(net, 0, 1);
-  const width = 3;
+  // 请求 3px 屏幕宽；物理车行道只有 2×3m 支路，条带必须收进外侧车道到路缘的带内。
+  const requested = 3;
+  const strip = trafficStrip(edge, requested);
   const lane = edge.laneCenters[0];
-  const strip = trafficStrip(edge, width);
+  assert.ok(strip.width <= edge.laneWidth / 2 + 1e-9, '条带不能宽于外侧车道的半宽');
   // 内车道中心回退车道偏移得到道路中线，再量条带中线的横向偏移。
   const center = { x: lane.ax + edge.uy * lane.offset, y: lane.ay - edge.ux * lane.offset };
   const lateral = (strip.x0 - center.x) * -edge.uy + (strip.y0 - center.y) * edge.ux;
-  close(lateral, edge.halfWidth - width / 2);
+  close(lateral, edge.halfWidth - strip.width / 2);
   assert.ok(lateral > lane.offset, '条带必须在外侧车道之外');
+  assert.ok(lateral + strip.width / 2 <= edge.halfWidth + 1e-9, '条带不能越出路缘');
   const stripLength = Math.hypot(strip.x1 - strip.x0, strip.y1 - strip.y0);
   const laneLength = Math.hypot(lane.ex - lane.ax, lane.ey - lane.ay);
   close(stripLength, laneLength);
+
+  // 双向：反向路段也贴自己的右缘，且在各自行驶方向的外侧。
+  const reverse = edgeOf(net, 1, 0);
+  const back = trafficStrip(reverse, requested);
+  const backLane = reverse.laneCenters[0];
+  const backCenter = {
+    x: backLane.ax + reverse.uy * backLane.offset,
+    y: backLane.ay - reverse.ux * backLane.offset
+  };
+  const backLateral = (back.x0 - backCenter.x) * -reverse.uy + (back.y0 - backCenter.y) * reverse.ux;
+  close(backLateral, reverse.halfWidth - back.width / 2);
+  assert.ok(backLateral > backLane.offset, '反向条带也必须在外侧车道之外');
 });
 
 test('手动导航路线按路段和同一实时路况快照分段染色，无数据保持中性', () => {
@@ -233,7 +263,7 @@ test('不可达、缺少路段或编号无效时导航返回空而不是伪路�
 });
 
 test('最优路线收益不足阈值时不建议换路，拥堵拉大收益后才换路', () => {
-  const net = buildEditedNetwork(fork());
+  const net = unsignalizedNet(fork());
   const nav = createNavigation(net);
   const om = edgeOf(net, 0, 1);
   const mp = edgeOf(net, 1, 3);
@@ -258,7 +288,7 @@ test('最优路线收益不足阈值时不建议换路，拥堵拉大收益后�
 });
 
 test('车辆临近分叉时实际采用拥堵绕行，途中估时包含当前路线和过口进度', () => {
-  const net = buildEditedNetwork(fork());
+  const net = unsignalizedNet(fork());
   const sim = createSimulation({ network: net, random: mulberry32(1) });
   sim.reset();
   for (const p of sim.people) {

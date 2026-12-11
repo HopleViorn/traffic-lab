@@ -1,13 +1,18 @@
 import {
   ROAD_SPEC, CROSSWALK_W, STOP_GAP, CURB_PAD, METRO_CAPACITY,
-  CAR_BODY_W_PX, M_PER_PX
+  CAR_BODY_W_PX, M_PER_PX, WALK_SPEED
 } from '../simulation/constants.js';
 import { clamp, lerp } from '../simulation/utils.js';
 import {
   timeOfDay as timeOfDayAt,
   daylightAmount as daylightAt,
   isNight as isNightAt,
-  fmtDistance
+  fmtDistance,
+  outingKind,
+  outingStage,
+  personTag,
+  eachLeisure,
+  leisureValues
 } from '../ui/format.js';
 import { createPathLayer } from './paths.js';
 import { controlKey, curvePointAt, reverseControl, reverseCurve, trackKey } from '../simulation/geometry.js';
@@ -113,6 +118,8 @@ export function createScene(canvas, sim) {
   }
 
   let people = sim.people;
+  let leisurePeople = [];
+  let leisureWalkers = sim.leisureWalkers ?? [];
   let cars = sim.cars;
   let trains = sim.trains;
   let stationQueues = sim.stationQueues;
@@ -135,6 +142,11 @@ export function createScene(canvas, sim) {
 
   function sync() {
     people = sim.people;
+    // activeLeisurePeople 是单次可迭代的 Set.values()，每帧只取一次，
+    // 避免绘制和拾取各消费一次后拿到空集合。
+    const active = sim.activeLeisurePeople;
+    leisurePeople = active ? Array.from(active) : (sim.leisurePeople ?? []);
+    leisureWalkers = sim.leisureWalkers ?? [];
     cars = sim.cars;
     trains = sim.trains;
     stationQueues = sim.stationQueues;
@@ -272,14 +284,15 @@ function zoneBounds(network) {
 
 function drawZones() {
   const [homes, workplaces] = zones;
-  const pad = 29;
+  const pad = 18;
+  const k = uiScale();
   const drawZone = ({ minX, minY, maxX, maxY }, fill, label, color) => {
     ctx.fillStyle = fill;
-    roundRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2, 12);
+    roundRect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2, 8);
     ctx.fill();
-    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.font = `600 ${10 * k}px system-ui, sans-serif`;
     ctx.fillStyle = color;
-    ctx.fillText(label, minX - pad + 8, minY - pad - 4);
+    ctx.fillText(label, minX - pad + 6, minY - pad - 4);
   };
   for (const home of homes) drawZone(home, 'rgba(52,211,153,.075)', '居住区', 'rgba(110,231,183,.85)');
   for (const work of workplaces) drawZone(work, 'rgba(251,191,36,.075)', '就业区', 'rgba(252,211,77,.85)');
@@ -363,10 +376,10 @@ function laneDividerOffsets(edge) {
 // 支路一条白实线，次干路一条黄实线，主干路与快速路双黄实线——级别越高，中央分隔越强。
 // 双黄线沿道路中线对称排开，单线直接压在中线上。
 const CENTER_MARKING = {
-  expressway: { style: 'double', color: 'rgba(250,204,21,.62)', width: 1.3, gap: 3.0 },
-  arterial: { style: 'double', color: 'rgba(250,204,21,.58)', width: 1.15, gap: 2.2 },
-  collector: { style: 'single', color: 'rgba(250,204,21,.52)', width: 1.2 },
-  local: { style: 'single', color: 'rgba(226,232,240,.42)', width: 1.1 }
+  expressway: { style: 'double', color: 'rgba(250,204,21,.62)', width: 0.55, gap: 1.1 },
+  arterial: { style: 'double', color: 'rgba(250,204,21,.58)', width: 0.5, gap: 0.85 },
+  collector: { style: 'single', color: 'rgba(250,204,21,.52)', width: 0.5 },
+  local: { style: 'single', color: 'rgba(226,232,240,.42)', width: 0.45 }
 };
 
 function centerMarkingOffsets(spec) {
@@ -409,17 +422,20 @@ function drawRoads() {
     const a = nodes[e.from];
     const b = nodes[e.to];
     const spec = e.spec;
-    const width = spec.width;
+    // 读这条路的实际横断面：少车道道路的车行道与全路幅已按实际车道数收窄。
+    const width = e.width ?? spec.width;
+    const corridor = e.corridor ?? spec.corridor;
     const curve = edgeCurve(e);
+    const paint = (w, color) => {
+      if (curve) strokePolyline(curve.points, w, color);
+      else strokeSeg(a.x, a.y, b.x, b.y, w, color);
+    };
 
-    // 路缘 + 路面：画到路口中心，交叉口铺装由 drawIntersections 统一盖住
-    if (curve) {
-      strokePolyline(curve.points, width + 4, spec.casing);
-      strokePolyline(curve.points, width, spec.fill);
-    } else {
-      strokeSeg(a.x, a.y, b.x, b.y, width + 4, spec.casing);
-      strokeSeg(a.x, a.y, b.x, b.y, width, spec.fill);
-    }
+    // 三层横断面：全路幅（含两侧人行铺装）→ 路缘描边 → 车行道。
+    // 人行铺装宽度来自常量里的 3m，与 walk.js 的人行道中线同源，不再额外夸大路面。
+    paint(corridor, 'rgba(148,163,184,.16)');
+    paint(width + 2 * CURB_PAD, spec.casing);
+    paint(width, spec.fill);
 
     // 中央标线只画在两个停止线之间，不穿过路口
     const d0 = e.inDist;
@@ -429,10 +445,10 @@ function drawRoads() {
     // 多车道路段：每个方向在相邻车道中心的中点画一条车道分隔线
     const dividers = laneDividerOffsets(e);
     if (dividers.length) {
-      ctx.setLineDash([5, 9]);
+      ctx.setLineDash([2.5, 4]);
       for (const off of dividers) {
         for (const sgn of [-1, 1]) {
-          strokeLaneRange(curve, a, e.ux, e.uy, off * sgn, d0, d1, 1, 'rgba(226,232,240,.16)');
+          strokeLaneRange(curve, a, e.ux, e.uy, off * sgn, d0, d1, 0.5, 'rgba(226,232,240,.16)');
         }
       }
       ctx.setLineDash([]);
@@ -450,6 +466,7 @@ function corridorLabels(edges) {
 }
 
 function drawCorridorLabels() {
+  const k = uiScale();
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -463,10 +480,10 @@ function drawCorridorLabels() {
     // 曲线标签沿切向排，翻到与屏幕同向的阅读方向。
     const readable = angle > Math.PI / 2 ? angle - Math.PI : angle < -Math.PI / 2 ? angle + Math.PI : angle;
     ctx.rotate(readable);
-    ctx.font = `600 ${edge.roadClass === 'expressway' ? 15 : 12}px system-ui, sans-serif`;
+    ctx.font = `600 ${(edge.roadClass === 'expressway' ? 12 : 9) * k}px system-ui, sans-serif`;
     ctx.fillStyle = edge.roadClass === 'expressway' ? '#dbeafe' : '#b6cbdc';
     ctx.strokeStyle = '#162338';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 1.6 * k;
     ctx.strokeText(edge.name, 0, 0);
     ctx.fillText(edge.name, 0, 0);
     ctx.restore();
@@ -496,7 +513,7 @@ function drawExpressway() {
       startUx = start.ux; startUy = start.uy;
       endUx = end.ux; endUy = end.uy;
     }
-    return { e, a, b, len, width: e.spec.width, ux, uy, startUx, startUy, endUx, endUy, curve };
+    return { e, a, b, len, width: e.width ?? e.spec.width, ux, uy, startUx, startUy, endUx, endUy, curve };
   });
 
   // 每个节点的路臂：方向从节点指向路段内部；节点处半宽统一成最宽那条，向外渐变回各自宽度
@@ -521,7 +538,7 @@ function drawExpressway() {
     arms.sort((p, q) => p.angle - q.angle);
     for (const arm of arms) {
       arm.H = H;
-      arm.d = clamp(2.4 * H, 10, 0.45 * arm.s.len);   // 接线区长度：宽度渐变 + 圆角
+      arm.d = clamp(2.4 * H, 3, 0.45 * arm.s.len);   // 接线区长度：宽度渐变 + 圆角
       if (arm.node === arm.s.a) {
         arm.s.d0 = arm.d;
         arm.s.H0 = H;
@@ -530,7 +547,7 @@ function drawExpressway() {
         arm.s.H1 = H;
       }
     }
-    return { arms, H, lead, fillet: clamp(1.5 * H, 12, 30) };
+    return { arms, H, lead, fillet: clamp(1.5 * H, 3.5, 9) };
   });
 
   const crossPoint = (p1, p2, p3, p4) => {
@@ -665,8 +682,8 @@ function drawExpressway() {
   const deckFill = ROAD_SPEC.expressway.fill;
   const deckCasing = ROAD_SPEC.expressway.casing;
   const edgeColor = 'rgba(186,230,253,.55)';
-  // 边线与路口圆角分两笔绘制，端头各多画半像素，斜接处才不会露出白缝。
-  const EDGE_JOIN = 0.75;
+  // 桥面边线与路口圆角分两笔绘制，端头各多画一点，斜接处才不会露出白缝。
+  const EDGE_JOIN = 0.35;
 
   const addCurveDeck = (path, s, g, dx, dy) => {
     const h = s.width / 2 + g;
@@ -712,8 +729,8 @@ function drawExpressway() {
     ctx.fill(path);
   };
 
-  paintLayer('rgba(0,0,0,.32)', 8, 4, 4);
-  paintLayer(deckCasing, 4, 0, 0);
+  paintLayer('rgba(0,0,0,.32)', 2.6, 1.6, 1.6);
+  paintLayer(deckCasing, 1.4, 0, 0);
   paintLayer(deckFill, 0, 0, 0);
 
   // 护栏线沿边偏移 off 后，被其他路段桥面占用的 t 区间（平行相接不算，护栏自然连续）
@@ -753,7 +770,7 @@ function drawExpressway() {
   const inDeck = (x, y) => segments.some(s => {
     if (s.curve) {
       const points = s.curve.points;
-      const reach = s.width / 2 - 3;
+      const reach = s.width / 2 - 0.9;
       for (let i = 1; i < points.length; i++) {
         const u = points[i - 1];
         const v = points[i];
@@ -768,10 +785,10 @@ function drawExpressway() {
     const px = x - s.a.x;
     const py = y - s.a.y;
     const along = px * s.ux + py * s.uy;
-    return Math.abs(px * s.uy - py * s.ux) < s.width / 2 - 3 && along > 0.5 && along < s.len - 0.5;
+    return Math.abs(px * s.uy - py * s.ux) < s.width / 2 - 0.9 && along > 0.5 && along < s.len - 0.5;
   });
   ctx.lineCap = 'butt';
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 0.6;
   for (const j of junctions) {
     const rims = [];
     traceJunction(j, -4, 0, 0, new Path2D(), rims);
@@ -857,7 +874,7 @@ function drawExpressway() {
   })();
 
   // 中央标线的折角半径与桥面接线区圆角一致：内侧缩小、外侧放大，双黄线始终平行。
-  const ROAD_FILLET = 25.5;
+  const ROAD_FILLET = 7.5;
 
   const segmentOffsetPoints = (entry, off, d0 = 0, d1 = entry.s.len) => {
     const s = entry.s;
@@ -904,7 +921,7 @@ function drawExpressway() {
     // 短路段上要缩小圆角，切线不能超过路段本身的一半，否则标线会折返。
     const tanHalf = Math.tan(bend / 2);
     const radius = Math.min(ROAD_FILLET, 0.45 * Math.min(prev.s.len, next.s.len) / tanHalf);
-    if (radius < 2) return { t: 0, cross, center: null, radius: 0 };
+    if (radius < 0.8) return { t: 0, cross, center: null, radius: 0 };
     const dirX = cross > 0 ? -by / bl : by / bl;
     const dirY = cross > 0 ? bx / bl : -bx / bl;
     const dist = radius / Math.cos(bend / 2);
@@ -918,9 +935,9 @@ function drawExpressway() {
 
   // 折角圆弧：与两侧偏移线相切。双黄线用同一圆心、不同半径，线距保持不变。
   const joinArcPoints = (join, off, p0, p1) => {
-    if (!join.center || join.t < 0.5) return [p1];
+    if (!join.center || join.t < 0.3) return [p1];
     const r = join.radius - off * Math.sign(join.cross || 1);
-    if (r < 1) return [p1];
+    if (r < 0.4) return [p1];
     const a0 = Math.atan2(p0.y - join.center.y, p0.x - join.center.x);
     let sweep = Math.atan2(p1.y - join.center.y, p1.x - join.center.x) - a0;
     while (sweep > Math.PI) sweep -= Math.PI * 2;
@@ -985,11 +1002,11 @@ function drawExpressway() {
       const limit = Math.min(len, len - s.d1 + EDGE_JOIN);
       const from = Math.max(0, s.d0 - EDGE_JOIN);
       for (const sgn of [-1, 1]) {
-        strokeCurveRange(s.curve, sgn * (width / 2 - 2), from, limit, 1.4, edgeColor);
+        strokeCurveRange(s.curve, sgn * (width / 2 - 0.6), from, limit, 0.55, edgeColor);
       }
     } else {
       for (const sgn of [-1, 1]) {
-        const off = sgn * (width / 2 - 2);
+        const off = sgn * (width / 2 - 0.6);
         const limit = Math.min(len, len - s.d1 + EDGE_JOIN);
         let from = Math.max(0, Math.min(s.d0, limit) - EDGE_JOIN);
         const flush = (to) => {
@@ -1025,12 +1042,12 @@ function drawExpressway() {
       for (const sgn of [-1, 1]) {
         strokeChain(
           chainOffsetPoints(chain, off * sgn, closed), closed,
-          'rgba(226,232,240,.5)', 1, [10, 10]
+          'rgba(226,232,240,.5)', 0.5, [3, 3]
         );
       }
     }
   }
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 0.6;
 
   // 桥墩：从桥面背光一侧（与投影同向）伸出来，随道路方向旋转，避开两端接线区
   const quad = (cx, cy, ux, uy, nx, ny, u0, u1, n0, n1) => {
@@ -1045,9 +1062,9 @@ function drawExpressway() {
   for (const s of segments) {
     if (s.e.roadClass !== 'expressway') continue;
     const { a, ux, uy, width, len } = s;
-    const near = width / 2 + 2;
-    const far = near + 11;
-    const clear = width / 2 + 8;
+    const near = width / 2 + 0.6;
+    const far = near + 3.4;
+    const clear = width / 2 + 2.4;
     for (const t of [0.33, 0.66]) {
       const d = len * t;
       if (d < s.d0 + clear || d > len - s.d1 - clear) continue;
@@ -1062,9 +1079,9 @@ function drawExpressway() {
       const side = px - py >= 0 ? 1 : -1;        // 取朝向投影方向 (+1,+1) 的那一侧法线
       const nx = -py * side, ny = px * side;
       ctx.fillStyle = '#0e1624';
-      quad(cx, cy, px, py, nx, ny, -2, 2, near, far);
+      quad(cx, cy, px, py, nx, ny, -0.6, 0.6, near, far);
       ctx.fillStyle = 'rgba(148,163,184,.18)';
-      quad(cx, cy, px, py, nx, ny, -2, -1, near, far);
+      quad(cx, cy, px, py, nx, ny, -0.6, -0.3, near, far);
     }
   }
 
@@ -1077,7 +1094,7 @@ function drawExpressway() {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(226,232,240,.72)';
-    ctx.font = '9px system-ui, sans-serif';
+    ctx.font = `${9 * uiScale()}px system-ui, sans-serif`;
     ctx.fillText('快速路', mid.x, mid.y);
     ctx.restore();
   }
@@ -1256,12 +1273,12 @@ function drawCrosswalks() {
     ctx.stroke();
 
     const hw = cw.halfWidth;
-    const stripes = Math.max(3, Math.floor((hw * 2) / 3.1));
-    const step = (hw * 2 - 1.2) / stripes;
+    const stripes = Math.max(3, Math.floor((hw * 2) / 0.9));
+    const step = (hw * 2 - 0.4) / stripes;
     ctx.strokeStyle = cw.signalized ? 'rgba(226,232,240,.34)' : 'rgba(226,232,240,.18)';
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 0.4;
     for (let i = 0; i <= stripes; i++) {
-      const o = -hw + 0.6 + i * step;
+      const o = -hw + 0.2 + i * step;
       ctx.beginPath();
       ctx.moveTo(mx + cw.nx * o - ux * CROSSWALK_W / 2, my + cw.ny * o - uy * CROSSWALK_W / 2);
       ctx.lineTo(mx + cw.nx * o + ux * CROSSWALK_W / 2, my + cw.ny * o + uy * CROSSWALK_W / 2);
@@ -1270,10 +1287,10 @@ function drawCrosswalks() {
   }
 }
 
-// 停止线：只画在进口方向那一半路幅上
+// 停止线：只画在受信号控制路口的进口方向那一半路幅上
 function drawStopLines() {
   for (const n of nodes) {
-    if (!n.signalized && !n.stopSign) continue;
+    if (!n.signalized) continue;
     for (const e of roadArms(n)) {
       const hw = e.halfWidth;
       const frame = edgeFrame(e, e.inDist);
@@ -1281,8 +1298,8 @@ function drawStopLines() {
       const rx = uy, ry = -ux;          // 驶向路口的车辆（-d）的右侧
       const x = frame.x;
       const y = frame.y;
-      ctx.strokeStyle = n.signalized ? 'rgba(226,232,240,.46)' : 'rgba(226,232,240,.26)';
-      ctx.lineWidth = n.signalized ? 1.5 : 1.1;
+      ctx.strokeStyle = 'rgba(226,232,240,.46)';
+      ctx.lineWidth = 0.65;
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.lineTo(x + rx * hw, y + ry * hw);
@@ -1292,7 +1309,7 @@ function drawStopLines() {
 }
 
 function approachSignPoint(n, e) {
-  const width = e.halfWidth + 4;
+  const width = e.halfWidth + 1.2;
   const frame = edgeFrame(e, e.inDist);
   return {
     x: frame.x + frame.uy * width,
@@ -1302,28 +1319,7 @@ function approachSignPoint(n, e) {
 
 function drawSignals() {
   for (const n of nodes) {
-    if (!n.signalized && !n.stopSign) continue;
-
-    if (n.stopSign) {
-      const stopSign = (x, y) => {
-        ctx.fillStyle = 'rgba(15,23,42,.9)';
-        ctx.strokeStyle = 'rgba(248,113,113,.85)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.rect(x - 2.5, y - 2.5, 5, 5);
-        ctx.fill();
-        ctx.stroke();
-      };
-      if (n.oblique) {
-        for (const e of roadArms(n)) {
-          const { x, y } = approachSignPoint(n, e);
-          stopSign(x, y);
-        }
-      } else if (Object.keys(n.arms).length) {
-        stopSign(n.x + n.bx + 2.6, n.y - n.by - 2.6);
-      }
-      continue;
-    }
+    if (!n.signalized) continue;
 
     const phase = sim.signalPhase(n.id);
     const ns = phase === 0;
@@ -1405,6 +1401,28 @@ function uiScale() {
   return Math.max(1, 0.85 / view.scale);
 }
 
+function leisureSpot(p) {
+  const nodeId = p.state === 'at_work'
+    ? (p.outing?.destination ?? p.destination ?? p.work)
+    : (p.outing?.origin ?? p.home ?? p.destination);
+  const n = nodes[nodeId];
+  if (!n) return null;
+  const anchor = p.state === 'at_work' ? workAnchor(n) : homeAnchor(n);
+  const id = Math.abs(p.id) || 1;
+  const angle = (id * 2.399) % (Math.PI * 2);
+  const radius = 8 + (id % 3) * 2.5;
+  return { x: anchor.x + Math.cos(angle) * radius, y: anchor.y + Math.sin(angle) * radius };
+}
+
+// 非通勤人可能没有 work/home 字段；停留状态用自己的目的地锚点，
+// 其余（驾车/候车/车上/步行）仍沿用 agents.js 的统一点位。
+function personPos(p) {
+  if (p?.outing && ['home', 'at_work', 'done', 'failed'].includes(p.state)) {
+    return leisureSpot(p) || personPoint(sim, p);
+  }
+  return personPoint(sim, p);
+}
+
 function drawPeople() {
   for (const p of people) {
     if (p.state === 'driving' || p.state === 'on_train' || p.state === 'waiting') {
@@ -1426,12 +1444,82 @@ function drawPeople() {
     ctx.arc(x, y, moving ? 2.8 : 2.2, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.fillStyle = '#a7f3d0';
-  for (const p of sim.leisureWalkers) {
+
+  // 非通勤：步行者由 sim.leisureWalkers 提供现成坐标，沿用原来的点画法；
+  // 停留在目的地/家里的人再补一个按目的地类型着色的空心点。
+  const walkerIds = new Set();
+  for (const p of leisureWalkers) {
+    if (p.id != null) walkerIds.add(p.id);
+    ctx.fillStyle = p.outing ? outingKind(p.outing.kind).color : '#a7f3d0';
     ctx.beginPath();
     ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
     ctx.fill();
   }
+  eachLeisure(leisurePeople, (p) => {
+    if (walkerIds.has(p.id)) return;
+    const walking = p.state === 'walking_to_station' || p.state === 'walking_to_dest';
+    // 只补画真正出现在地图上的非通勤人：步行者（若不在 leisureWalkers）和目的地停留者。
+    if (p.state !== 'at_work' && !walking) return;
+    const spot = p.state === 'at_work' ? leisureSpot(p) : { x: p.x, y: p.y };
+    if (!spot) return;
+    const color = p.outing ? outingKind(p.outing.kind).color : '#a7f3d0';
+    ctx.globalAlpha = p.state === 'at_work' ? 0.95 : 0.55;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(spot.x, spot.y, p.state === 'at_work' ? 2.8 : 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    if (p.state === 'at_work') {
+      ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.arc(spot.x, spot.y, 4.6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+// 非通勤目的地：低缩放下只画一个低饱和的小菱形，放大后才补地名，
+// 画在路径和比例尺之前，保证导航线与界面标尺始终压在上面。
+function drawDestinations() {
+  const list = net.destinations;
+  if (!Array.isArray(list) || !list.length) return;
+  const k = uiScale();
+  const showLabel = view.scale >= Math.max(fitScale * 1.4, 0.9);
+
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const place of list) {
+    const n = nodes[place?.nodeId];
+    if (!n) continue;
+    const spec = outingKind(place.kind);
+
+    ctx.save();
+    ctx.translate(n.x, n.y);
+    ctx.rotate(Math.PI / 4);
+    ctx.globalAlpha = 0.62;
+    ctx.fillStyle = spec.color;
+    ctx.fillRect(-1.7 * k, -1.7 * k, 3.4 * k, 3.4 * k);
+    ctx.globalAlpha = 0.85;
+    ctx.strokeStyle = 'rgba(8,17,31,.75)';
+    ctx.lineWidth = 0.7 * k;
+    ctx.strokeRect(-1.7 * k, -1.7 * k, 3.4 * k, 3.4 * k);
+    ctx.restore();
+
+    if (showLabel) {
+      const name = place.name || spec.label;
+      ctx.font = `600 ${7.5 * k}px system-ui, "Noto Sans SC", sans-serif`;
+      ctx.lineWidth = 2 * k;
+      ctx.strokeStyle = 'rgba(8,17,31,.72)';
+      ctx.fillStyle = spec.color;
+      const label = name.length > 12 ? name.slice(0, 12) + '…' : name;
+      ctx.strokeText(label, n.x, n.y - 8 * k);
+      ctx.fillText(label, n.x, n.y - 8 * k);
+    }
+  }
+  ctx.restore();
 }
 
 function drawStationQueues() {
@@ -1505,6 +1593,7 @@ function isElevatedCar(car) {
 function paintCar(car, elevated) {
   const p = carPoint(net, car);
   const lenPx = car.length / M_PER_PX;
+  const radius = Math.min(0.28, CAR_BODY_W_PX * 0.3);
   ctx.save();
   ctx.translate(p.x, p.y);
   ctx.rotate(p.angle);
@@ -1513,8 +1602,8 @@ function paintCar(car, elevated) {
     ctx.fillStyle = 'rgba(255,236,180,.10)';
     ctx.beginPath();
     ctx.moveTo(lenPx / 2, 0);
-    ctx.lineTo(lenPx / 2 + 24, -9);
-    ctx.lineTo(lenPx / 2 + 24, 9);
+    ctx.lineTo(lenPx / 2 + 7, -2.6);
+    ctx.lineTo(lenPx / 2 + 7, 2.6);
     ctx.closePath();
     ctx.fill();
   }
@@ -1522,7 +1611,7 @@ function paintCar(car, elevated) {
   if (elevated) {
     // 和桥面同方向的投影，把车“抬”到地面上方
     ctx.fillStyle = 'rgba(0,0,0,.34)';
-    roundRect(-lenPx / 2 + 2.5, -CAR_BODY_W_PX / 2 + 2.5, lenPx, CAR_BODY_W_PX, 2);
+    roundRect(-lenPx / 2 + 0.6, -CAR_BODY_W_PX / 2 + 0.6, lenPx, CAR_BODY_W_PX, radius);
     ctx.fill();
   }
 
@@ -1533,15 +1622,15 @@ function paintCar(car, elevated) {
   }
 
   ctx.fillStyle = car.color;
-  roundRect(-lenPx / 2, -CAR_BODY_W_PX / 2, lenPx, CAR_BODY_W_PX, 2);
+  roundRect(-lenPx / 2, -CAR_BODY_W_PX / 2, lenPx, CAR_BODY_W_PX, radius);
   ctx.fill();
 
   ctx.strokeStyle = elevated ? 'rgba(186,230,253,.75)' : 'rgba(0,0,0,.35)';
-  ctx.lineWidth = elevated ? 1 : 0.8;
+  ctx.lineWidth = elevated ? 0.22 : 0.16;
   ctx.stroke();
 
   ctx.fillStyle = 'rgba(255,255,255,.8)';
-  ctx.fillRect(lenPx / 2 - 1.5, -1.2, 1.5, 1.2);
+  ctx.fillRect(lenPx / 2 - 0.45, -0.32, 0.45, 0.32);
 
   ctx.restore();
 }
@@ -1562,6 +1651,37 @@ function traceLeg(pts) {
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
   for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+}
+
+// 纯步行的非通勤人没有 metroPlan，pathLayer 不会给折线；
+// 这里按 p.walk 的已走距离截出剩余人行道，选中时仍能画出导航路径。
+function leisureWalkLeg(p) {
+  const walk = p?.walk;
+  if (!walk?.pts?.length || !(walk.total > 0)) return null;
+  const pts = [];
+  const push = (q) => {
+    const last = pts[pts.length - 1];
+    if (last && Math.abs(last.x - q.x) < 0.01 && Math.abs(last.y - q.y) < 0.01) return;
+    pts.push(q);
+  };
+  push({ x: p.x, y: p.y });
+  let d = (walk.dist ?? 0) / M_PER_PX;
+  for (let i = 0; i < walk.segs.length; i++) {
+    const seg = walk.segs[i] / M_PER_PX;
+    if (d >= seg) { d -= seg; continue; }
+    for (let j = i + 1; j < walk.pts.length; j++) push(walk.pts[j]);
+    break;
+  }
+  if (pts.length < 2) return null;
+  const meters = Math.max(0, walk.total - (walk.dist ?? 0));
+  return { kind: 'walk', color: LEG_COLOR.walk, pts, meters, seconds: meters / WALK_SPEED };
+}
+
+function buildPath(p) {
+  const legs = pathLayer.build(p);
+  if (legs.length || !p?.outing) return legs;
+  const walk = leisureWalkLeg(p);
+  return walk ? [walk] : legs;
 }
 
 // 所有在途 agent 的剩余行程：淡色细线，颜色按方式区分
@@ -1635,7 +1755,7 @@ function drawSelectedPath(legs) {
 function drawSelectedRing() {
   if (!selectedPerson) return;
   const inv = 1 / view.scale;
-  const pos = personPoint(sim, selectedPerson);
+  const pos = personPos(selectedPerson);
   const pulse = 1 + 0.12 * Math.sin(simTime * 4);
 
   ctx.save();
@@ -1652,6 +1772,15 @@ function drawSelectedRing() {
 }
 
 function tripDestination(p) {
+  if (p.outing) {
+    if (p.state === 'home') return p.outing.destination ?? p.destination;
+    if (p.state === 'at_work' || p.state === 'done' || p.state === 'failed') {
+      return p.outing.origin ?? p.home;
+    }
+    return p.leg === 'evening'
+      ? (p.outing.origin ?? p.home)
+      : (p.outing.destination ?? p.destination);
+  }
   if (p.state === 'home') return p.work;
   if (p.state === 'at_work') return p.home;
   return p.destination;
@@ -1665,42 +1794,50 @@ function drawSelectedOverlay() {
   const dest = tripDestination(p);
   if (dest != null && pathMode !== 'off') {
     const n = nodes[dest];
-    const a = dest === p.work ? workAnchor(n) : homeAnchor(n);
-    const sx = view.ox + a.x * view.scale;
-    const sy = view.oy + a.y * view.scale;
-    const color = dest === p.work ? '#fbbf24' : '#34d399';
+    if (n) {
+      const homeNode = p.outing ? (p.outing.origin ?? p.home) : p.home;
+      const isHome = dest === homeNode;
+      const a = isHome ? homeAnchor(n) : (p.outing ? { x: n.x, y: n.y } : workAnchor(n));
+      const sx = view.ox + a.x * view.scale;
+      const sy = view.oy + a.y * view.scale;
+      const color = isHome ? '#34d399' : (p.outing ? outingKind(p.outing.kind).color : '#fbbf24');
 
-    ctx.save();
-    ctx.translate(sx, sy);
-    ctx.beginPath();
-    ctx.arc(0, -20, 10, 0, Math.PI * 2);
-    ctx.moveTo(-7, -15);
-    ctx.lineTo(0, 0);
-    ctx.lineTo(7, -15);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.strokeStyle = 'rgba(8,17,31,.9)';
-    ctx.lineWidth = 2;
-    ctx.fill();
-    ctx.stroke();
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.beginPath();
+      ctx.arc(0, -20, 10, 0, Math.PI * 2);
+      ctx.moveTo(-7, -15);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(7, -15);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.strokeStyle = 'rgba(8,17,31,.9)';
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
 
-    ctx.fillStyle = '#08111f';
-    ctx.font = '700 10px system-ui, "Noto Sans SC", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(dest === p.work ? '司' : '家', 0, -16.5);
-    ctx.restore();
+      ctx.fillStyle = '#08111f';
+      ctx.font = '700 10px system-ui, "Noto Sans SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(isHome ? '家' : (p.outing ? '目' : '司'), 0, -16.5);
+      ctx.restore();
+    }
   }
 
-  const pos = personPoint(sim, p);
+  const pos = personPos(p);
   const sx = view.ox + pos.x * view.scale;
   const sy = view.oy + pos.y * view.scale;
 
   // 窄屏上省掉通勤方式，气泡才不会被地图挤爆
   const compact = W < 480;
-  const parts = ['P' + p.id];
+  const parts = [personTag(p)];
   if (!compact) {
-    const mode = p.state === 'home' || p.state === 'at_work' ? null : p.mode;
-    parts.push(mode === 'car' ? '驾车' : mode === 'metro' ? '地铁' : mode === 'walk' ? '步行' : '出发时选择');
+    if (p.outing) {
+      parts.push(`${outingStage(p)} · ${outingKind(p.outing.kind).label}`);
+    } else {
+      const mode = p.state === 'home' || p.state === 'at_work' ? null : p.mode;
+      parts.push(mode === 'car' ? '驾车' : mode === 'metro' ? '地铁' : mode === 'walk' ? '步行' : '出发时选择');
+    }
   }
   if (selectedRoute && selectedRoute.meters > 1) {
     parts.push(`剩 ${fmtDistance(selectedRoute.meters)} · 约 ${Math.round(selectedRoute.seconds)}s`);
@@ -1735,6 +1872,43 @@ function drawSelectedOverlay() {
   ctx.textBaseline = 'alphabetic';
 }
 
+// 米制比例尺：随缩放实时换算成屏幕像素，放在可用区左下角，只画在画布上、不拦截交互。
+function drawScaleBar() {
+  if (!W || !H) return;
+  const metersPerScreenPx = M_PER_PX / view.scale;
+  const targetPx = clamp(W * 0.14, 56, 120);
+  const nice = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
+  let meters = nice[0];
+  for (const value of nice) if (value <= metersPerScreenPx * targetPx * 1.4) meters = value;
+  const px = meters / metersPerScreenPx;
+  const ins = insets();
+  const x0 = ins.left + 14;
+  const yb = Math.max(ins.top + 40, H - ins.bottom - 16);
+  const label = meters >= 1000 ? `${meters / 1000} km` : `${meters} m`;
+
+  ctx.save();
+  ctx.font = '600 11px system-ui, "Noto Sans SC", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  const tw = ctx.measureText(label).width;
+  ctx.fillStyle = 'rgba(8,17,31,.58)';
+  roundRect(x0 - 7, yb - 26, Math.max(px, tw) + 14, 32, 7);
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(226,232,240,.85)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(x0, yb - 5);
+  ctx.lineTo(x0, yb);
+  ctx.lineTo(x0 + px, yb);
+  ctx.lineTo(x0 + px, yb - 5);
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillText(label, x0, yb - 9);
+  ctx.restore();
+}
+
 function draw() {
   sync();
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -1767,13 +1941,14 @@ function draw() {
   drawSignals();
   drawStreetlights();
   drawHomeWorkMarkers();
+  drawDestinations();
   drawAllPaths();
   drawPeople();
   drawStationQueues();
   drawTrains();
 
   if (selectedPerson && pathMode !== 'off') {
-    const legs = pathLayer.build(selectedPerson);
+    const legs = buildPath(selectedPerson);
     selectedRoute = pathLayer.summarize(legs);
     drawSelectedPath(legs);
   } else {
@@ -1793,6 +1968,7 @@ function draw() {
   }
 
   drawSelectedOverlay();
+  drawScaleBar();
 }
 
 // ---------- 视图 ----------
@@ -1979,7 +2155,7 @@ function updateView(dt) {
   flow = (flow + dt * 46) % 4096;
 
   if (follow) {
-    const pos = personPoint(sim, follow);
+    const pos = personPos(follow);
     target.ox = W / 2 - pos.x * target.scale;
     target.oy = H / 2 - pos.y * target.scale;
     clampView(target);
@@ -2073,11 +2249,23 @@ function resize() {
     return { scale: view.scale, ox: view.ox, oy: view.oy };
   }
 
+  // 两类 agent 的统一查找：优先核心的 findPerson，必要时从负 id 的 leisure 表补。
+  function findAny(id) {
+    const p = sim.findPerson?.(id);
+    if (p) return p;
+    if (people[id - 1]) return people[id - 1];
+    let found = null;
+    eachLeisure(leisurePeople, q => {
+      if (!found && q.id === id) found = q;
+    });
+    return found;
+  }
+
   function screenOfPerson(id) {
     sync();
-    const p = sim.findPerson(id);
+    const p = findAny(id);
     if (!p) return null;
-    const pos = personPoint(sim, p);
+    const pos = personPos(p);
     return { x: view.ox + pos.x * view.scale, y: view.oy + pos.y * view.scale };
   }
 
@@ -2099,7 +2287,8 @@ function resize() {
       const d = Math.hypot(pos.x - wx, pos.y - wy);
       if (d < bestD) {
         bestD = d;
-        best = sim.people[car.personId - 1] || null;
+        // 非通勤司机也有车，personId 是唯一负整数，交给统一查找。
+        best = findAny(car.personId);
       }
     }
 
@@ -2115,6 +2304,28 @@ function resize() {
       }
     }
 
+    // 非通勤：目的地停留者和步行者；司机已随车辆处理，车上/候车由列车与站台拾取。
+    eachLeisure(leisurePeople, (p) => {
+      const walking = p.state === 'walking_to_station' || p.state === 'walking_to_dest';
+      if (p.state !== 'at_work' && !walking) return;
+      const pos = p.state === 'at_work' ? (leisureSpot(p) || p) : p;
+      const d = Math.hypot(pos.x - wx, pos.y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    });
+    // 兼容只从 leisureWalkers 拿到的行人对象。
+    const known = new Set(leisureValues(leisurePeople));
+    for (const p of leisureWalkers) {
+      if (!p?.outing || known.has(p)) continue;
+      const d = Math.hypot(p.x - wx, p.y - wy);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+
     // 点到站台或载客列车也能查看一个乘客，空车/空站不拦截点选。
     for (const train of trains) {
       if (!train.load.length) continue;
@@ -2122,7 +2333,7 @@ function resize() {
       const d = Math.hypot(x - wx, y - wy);
       if (d < bestD) {
         bestD = d;
-        best = sim.findPerson(train.load[0]);
+        best = findAny(train.load[0]);
       }
     }
     for (const [i, queue] of stationQueues.entries()) {
@@ -2149,7 +2360,7 @@ function resize() {
     draw,
     updateView,
     carPos: (car) => carPoint(net, car),
-    personPosition: (p) => personPoint(sim, p),
+    personPosition: (p) => personPos(p),
     personAnchor: (p) => personAnchor(p, nodes),
     getView: () => view,
     getSize: () => ({ W, H, DPR }),
@@ -2175,6 +2386,6 @@ function resize() {
     setTrafficVisible: (on) => { trafficVisible = !!on; },
     getTrafficVisible: () => trafficVisible,
     getSelectedRoute: () => selectedRoute,
-    buildPath: (p) => pathLayer.build(p)
+    buildPath: (p) => buildPath(p)
   };
 }

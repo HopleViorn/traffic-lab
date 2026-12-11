@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { DAY_LENGTH, METRO_CAPACITY, METRO_DWELL, METRO_SPEED, M_PER_PX, WALK_SPEED } from '../src/simulation/constants.js';
-import { METRO_TRANSFER_TIME, STATION_OFFSET } from '../src/simulation/metro.js';
+import { DAY_LENGTH, METRO_CAPACITY, METRO_DWELL, M_PER_PX, WALK_SPEED } from '../src/simulation/constants.js';
+import { clockAt, clockText } from '../src/ui/format.js';
+import { metroProgress, metroRunningSeconds, METRO_TRANSFER_TIME, STATION_OFFSET } from '../src/simulation/metro.js';
 import { buildEditedNetwork, createNetworkEditor } from '../src/simulation/network-editor.js';
 import { createSimulation } from '../src/simulation/simulation.js';
-import { mulberry32 } from '../src/simulation/utils.js';
+import { createPlaybackClock, mulberry32 } from '../src/simulation/utils.js';
 import { createPathLayer } from '../src/render/paths.js';
 import { metroTrackGeometry } from '../src/render/editor-overlay.js';
 
@@ -21,7 +22,7 @@ function corridor() {
       { id: 8, stationIds: [10, 99], trainCount: 4, name: '西线', color: '#38bdf8' },
       { id: 3, stationIds: [99, 7], trainCount: 4, name: '东线', color: '#c084fc' }
     ],
-    homeColumns: [[20]], workColumns: [[30]]
+    homeColumns: [[20]], workColumns: [[30]], parkingSeconds: 400
   };
 }
 
@@ -30,6 +31,68 @@ function simulate(definition) {
   sim.reset();
   return sim;
 }
+
+function scheduleTestRoundTrip(rider) {
+  rider.morningDepart = 0.1;
+  rider.eveningBase = 400;
+}
+
+test('播放倍率、墙钟帧率和界面时钟共用仿真秒', () => {
+  const elapsed = (frames, dt, speed) => {
+    const playback = createPlaybackClock();
+    let steps = 0;
+    for (let i = 0; i < frames; i++) playback.advance(dt, speed, step => {
+      assert.equal(step, 0.1);
+      steps++;
+    });
+    return steps * 0.1;
+  };
+  assert.equal(elapsed(30 * 120, 1 / 30, 1), 120);
+  assert.equal(elapsed(60 * 120, 1 / 60, 1), 120);
+  assert.equal(clockText(elapsed(30 * 45, 1 / 30, 120), 0), '07:30');
+  assert.equal(clockAt(DAY_LENGTH, 0), '06:00');
+  assert.equal(clockAt(DAY_LENGTH - 60, DAY_LENGTH), '05:59');
+});
+
+test('加速、巡航、制动与列车到站时刻共用米制模型', () => {
+  assert.equal(metroRunningSeconds(100), 20);
+  assert.equal(metroProgress(100, 10), 50);
+  assert.equal(metroRunningSeconds(600), 50);
+  assert.equal(metroProgress(600, 5), 12.5);
+  assert.equal(metroProgress(600, 45), 587.5);
+  const sim = simulate(corridor());
+  const [train] = sim.trains;
+  const line = sim.net.metro.lineById.get(train.lineId);
+  const run = metroRunningSeconds(line.length);
+  assert.equal(line.headway, 2 * (run + METRO_DWELL) / line.trainCount);
+  const close = (a, b) => assert.ok(Math.abs(a - b) < 1e-7, `${a} != ${b}`);
+  sim.step(5);
+  close(train.pos, 12.5);
+  sim.step(run - 5);
+  assert.equal(train.state, 'dwelling');
+  close(train.pos, line.length);
+  assert.equal(train.dwell, METRO_DWELL);
+  sim.step(METRO_DWELL + 5);
+  assert.equal(train.dir, -1);
+  close(train.pos, line.length - 12.5);
+});
+
+test('步行比驾车加停车及乘地铁更快时，通勤者选择步行', () => {
+  const doc = corridor();
+  doc.workColumns = [[25]];
+  doc.nodes[1].x = 145;
+  doc.lines[0].trainCount = 1;
+  const sim = simulate(doc);
+  const [rider] = sim.people;
+  scheduleTestRoundTrip(rider);
+  const walk = sim.net.walk.pathBetweenNodes(rider.home, rider.work);
+  const rail = sim.metroPlanner.plan(rider.home, rider.work, { requireRide: true });
+  assert.ok(walk.seconds < rail.seconds);
+  assert.ok(walk.seconds < sim.planDrive(rider.home, rider.work).seconds + doc.parkingSeconds);
+  sim.step(0.1);
+  assert.equal(rider.mode, 'walk');
+  assert.equal(rider.state, 'walking_to_dest');
+});
 
 test('换色同步到草稿轨道和应用后的路网，并支持撤销与重做', () => {
   const doc = corridor();
@@ -89,8 +152,8 @@ test('地铁总估时包含接驳、乘车、换乘及每条线路的候车时�
   const stationWalk = plan.accessSeconds + plan.egressSeconds;
   assert.deepEqual(plan.accessPath.at(-1), { x: plan.accessExit.x, y: plan.accessExit.y });
   assert.deepEqual(plan.egressPath[0], { x: plan.egressExit.x, y: plan.egressExit.y });
-  const riding = plan.rides.map(ride => ride.distance / METRO_SPEED + METRO_DWELL);
-  const waiting = riding.map((seconds, index) => seconds / doc.lines[index].trainCount);
+  const riding = plan.rides.map(ride => metroRunningSeconds(ride.distance));
+  const waiting = riding.map((seconds, index) => (seconds + METRO_DWELL) / doc.lines[index].trainCount);
   const expected = stationWalk + riding[0] + riding[1] + waiting[0] + waiting[1] + METRO_TRANSFER_TIME;
   assert.ok(Math.abs(plan.seconds - expected) < 1e-8);
 
@@ -119,10 +182,11 @@ test('同一列车的中途停站计入乘车估时', () => {
 test('换乘者在共享车站等待正确线路并完成往返，列车不超载', () => {
   const sim = simulate(corridor());
   const [rider] = sim.people;
+  scheduleTestRoundTrip(rider);
   const boardings = [];
   let firstTransferAt;
   let secondBoardingAt;
-  for (let i = 0; i < (DAY_LENGTH - 1) / 0.1 && rider.state !== 'done'; i++) {
+  for (let i = 0; i < 1200 / 0.1 && rider.state !== 'done'; i++) {
     sim.step(0.1);
     if (rider.state === 'waiting' && rider.originStation === 99 && rider.leg === 'morning') {
       firstTransferAt ??= rider.waitStart;
@@ -191,6 +255,7 @@ test('调整有序车站、列车与锚点可撤销，导航保留两次乘车�
   const layer = createPathLayer(sim);
   const [rider] = sim.people;
   assert.deepEqual(layer.build(rider), []);
+  scheduleTestRoundTrip(rider);
   while (rider.state === 'home' && sim.time < 20) sim.step(0.1);
   assert.equal(rider.mode, 'metro');
   const paths = layer.build(rider).filter(leg => leg.kind === 'metro');
@@ -281,7 +346,7 @@ function triangleLoop({ controls } = {}) {
     stations: [{ id: 10, nodeId: 0, name: 'A 站' }, { id: 11, nodeId: 1, name: 'B 站' }, { id: 12, nodeId: 2, name: 'C 站' }],
     lines: [{ id: 0, stationIds: [10, 11, 12, 10], trainCount: 3, name: '环线', color: '#38bdf8', controls }],
     // 从 B 上班、回 A：沿运行方向要绕经 C 和闭合段，反方向没有链路可走。
-    homeColumns: [[1]], workColumns: [[0]]
+    homeColumns: [[1]], workColumns: [[0]], parkingSeconds: 300
   };
 }
 
@@ -339,6 +404,8 @@ test('环线乘客沿单向更远的环形路径上车，并在目的站下车',
   const [rider] = sim.people;
   assert.equal(rider.home, 1);
   assert.equal(rider.work, 0);
+  scheduleTestRoundTrip(rider);
+  rider.morningDepart = 10; // 第一班车刚开走，确保覆盖真实候车过程。
   let sawWait = false;
   let sawOnTrain = false;
   let checkedPath = false;
@@ -401,6 +468,14 @@ test('环线导航折线跨越闭合段仍逐站前进，且与站坐标重合',
   assert.ok(Math.abs(rest.meters - 100) < 1e-6);
   assert.ok(!samePoint(rest.pts[0], stationB));
   assert.ok(samePoint(rest.pts.at(-1), stationA));
+
+  Object.assign(train, { pos: 0, nextStation: 0, state: 'dwelling', dwell: 10 });
+  const around = { ...riding, metroPlan: { rides: [{ lineId: 0, from: 12, to: 11 }] } };
+  const [afterWrap] = layer.build(around);
+  assert.ok(Math.abs(afterWrap.meters - line.stationPositions[1]) < 1e-6);
+  assert.ok(Math.abs(afterWrap.seconds - 10 - metroRunningSeconds(line.stationPositions[1])) < 1e-6);
+  assert.ok(samePoint(afterWrap.pts[0], stationA));
+  assert.ok(samePoint(afterWrap.pts.at(-1), stationB));
 });
 
 test('环线快照读档后可精确恢复并继续运行', () => {

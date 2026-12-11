@@ -76,7 +76,10 @@ function metroDefinition() {
     nodes, roads,
     stations: [{ id: 0, nodeId: 0, name: '中心' }, { id: 1, nodeId: 5, name: '东' }],
     lines: [{ id: 0, name: 'M1', color: '#38bdf8', stationIds: [0, 1], trainCount: 2 }],
-    homeColumns: [[1]], workColumns: [[5]]
+    homeColumns: [[1]], workColumns: [[5]],
+    // 这个 fixture 专门验证地铁接驳；真实步速下必须把停车接驳代价调高，
+    // 才能稳定选中地铁，产品默认值不因此改变。
+    parkingSeconds: 1800
   };
 }
 
@@ -293,7 +296,9 @@ test('地铁计划、导航与实际推进共用同一路段和选中的出口',
 
   let queued = false;
   let egressStart = null;
-  for (let i = 0; i < 4000; i++) {
+  // 真实步速 1.4m/s 下 300m 接驳就要 200s+，再等车、乘车和出站步行：
+  // 有界窗口取 1200s（单人物料，不按整天时钟跑）。
+  for (let i = 0; i < 12000; i++) {
     sim.step(0.1);
     if (!queued && rider.state === 'waiting') {
       assert.ok(Math.hypot(rider.x - plan.accessExit.x, rider.y - plan.accessExit.y) < 1e-6);
@@ -438,7 +443,10 @@ test('斜向路口出口在圆形铺装外，草稿出口与运行图一致', ()
   assert.equal(exits.length, 3, '普通斜向路口不应丢出口');
   for (const exit of exits) {
     assert.ok(Number.isFinite(exit.x) && Number.isFinite(exit.y));
-    assert.ok(Math.hypot(exit.x, exit.y) >= 15 - 0.5, '出口必须在圆形铺装外');
+    // 出口必须落在斜向路口的圆形铺装（按最宽路臂实际半宽 + 路缘）之外，
+    // 不再使用旧固定 15px 容差。
+    const pavingRadius = ROAD_SPEC.arterial.width / 2 + CURB_PAD;
+    assert.ok(Math.hypot(exit.x, exit.y) >= pavingRadius - 0.5, '出口必须在圆形铺装外');
   }
   assertClearOfPavement(net);
   assertNoLaneCutting(net);

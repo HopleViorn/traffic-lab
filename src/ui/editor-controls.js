@@ -255,6 +255,16 @@ function polylineDistance(x, y, points) {
   return best;
 }
 
+// 草稿里的连接道路数；三臂及以上地面路口按规则强制设信号灯，编辑面板不能关闭。
+function draftNodeDegree(draft, id) {
+  let degree = 0;
+  for (const road of draft.roads) {
+    if (road.from === id) degree++;
+    if (road.to === id) degree++;
+  }
+  return degree;
+}
+
 export function installEditorControls({ canvas, scene, getDefinition, onEnter, onApply, onClose }) {
   const $ = id => document.getElementById(id);
   const entry = $('editNetwork');
@@ -272,6 +282,7 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
   const lineStyleBar = $('lineStyle');
   const nodeForm = $('nodeProperties');
   const signalField = $('nodeSignalized');
+  const signalNote = $('nodeSignalNote');
   const expressField = $('nodeExpress');
   const homeField = $('nodeHome');
   const workField = $('nodeWork');
@@ -671,7 +682,16 @@ export function installEditorControls({ canvas, scene, getDefinition, onEnter, o
     roadForm.hidden = !(showProperties && selected.kind === 'road');
     lineForm.hidden = !(showProperties && selected.kind === 'line');
     if (!nodeForm.hidden) {
-      signalField.checked = !!item.signalized;
+      const forcedSignal = !item.express && draftNodeDegree(d, item.id) >= 3;
+      const signalNoteText = item.express ? '高架路口不设信号灯'
+        : forcedSignal ? '三臂及以上路口自动设信号，不能关闭' : '';
+      signalField.checked = item.express ? false : forcedSignal || !!item.signalized;
+      signalField.disabled = item.express || forcedSignal;
+      signalField.title = signalNoteText;
+      if (signalNote) {
+        signalNote.textContent = signalNoteText;
+        signalNote.hidden = !signalNoteText;
+      }
       expressField.checked = !!item.express;
       homeField.checked = homeColumns.flat().includes(item.id);
       workField.checked = workColumns.flat().includes(item.id);

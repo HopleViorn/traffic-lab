@@ -1,4 +1,4 @@
-import { TIME_SCALE } from './simulation/constants.js';
+import { createPlaybackClock } from './simulation/utils.js';
 import { createDefaultNetworkDefinition, createNetwork } from './simulation/network.js';
 import { buildEditedNetwork } from './simulation/network-editor.js';
 import { createSimulation } from './simulation/simulation.js';
@@ -11,8 +11,12 @@ import { installEditorControls } from './ui/editor-controls.js';
 import { installNavigationControls } from './ui/navigation-controls.js';
 import { installDebugApi } from './debug.js';
 
-const SAVE_KEY = 'traffic-lab:save';
-const SAVE_VERSION = 2;
+// 信号化会改变路口几何；旧版在途车辆坐标不能直接用于新版路口。
+const SAVE_DB = 'traffic-lab:signal-city';
+const SAVE_STORE = 'saves';
+const LEGACY_SAVE_KEYS = ['traffic-lab:save:city', 'traffic-lab:save:real-scale', 'traffic-lab:save'];
+const SAVE_VERSION = 5;
+const playback = createPlaybackClock();
 // 默认启动即续读上次存档；网址带 ?fresh 时从默认场景开始（例：/?fresh）。
 const SKIP_AUTO_LOAD = new URLSearchParams(window.location.search).has('fresh');
 
@@ -34,7 +38,7 @@ let bootError = '';
 let restored = false;
 if (!SKIP_AUTO_LOAD) {
   try {
-    const data = readSave();
+    const data = await readSave();
     if (data) {
       const next = createSimulationFromSave(data);
       definition = data.definition;
@@ -83,6 +87,7 @@ function bindSimulation() {
   };
   sim.onDayChange = () => hud.update(true);
   sim.onReset = () => {
+    playback.reset();
     navigation.resetSelection();
     scene.resize();
     hud.update(true);
@@ -93,6 +98,7 @@ function bindSimulation() {
 }
 
 function replaceSimulation(nextDefinition, next) {
+  playback.reset();
   sim.onSelectionChange = null;
   sim.onDayChange = null;
   sim.onReset = null;
@@ -103,21 +109,43 @@ function replaceSimulation(nextDefinition, next) {
   bindSimulation();
 }
 
-// 取出存档并做基本校验；没有存档返回 null，其余情况抛出简短原因（由调用方加前缀）。
-function readSave() {
-  let raw;
+// 人口上限的快照超过 localStorage 配额，用 IndexedDB 保存结构化数据。
+async function saveTransaction(mode, operation) {
+  const db = await new Promise((resolve, reject) => {
+    const request = window.indexedDB.open(SAVE_DB, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(SAVE_STORE);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('存档数据库被其他标签页占用'));
+    request.onsuccess = () => resolve(request.result);
+  });
   try {
-    raw = window.localStorage.getItem(SAVE_KEY);
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(SAVE_STORE, mode);
+      const request = operation(tx.objectStore(SAVE_STORE));
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = tx.onerror = () => reject(tx.error ?? request.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function readSave() {
+  let data;
+  try {
+    data = await saveTransaction('readonly', store => store.get('current'));
   } catch {
     throw new Error('浏览器存储不可用');
   }
-  if (raw === null) return null;
-
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new Error('存档已损坏');
+  if (data === undefined) {
+    let hasLegacy = false;
+    try {
+      hasLegacy = LEGACY_SAVE_KEYS.some(key => window.localStorage.getItem(key) !== null);
+    } catch {
+      // 禁用旧存储不影响使用 IndexedDB。
+    }
+    if (hasLegacy) throw new Error('旧版路口与新版信号控制不兼容，旧存档未读取且已保留');
+    return null;
   }
   if (data?.version !== SAVE_VERSION) throw new Error('存档版本不兼容');
   if (!data.snapshot || !data.definition) throw new Error('缺少存档数据');
@@ -128,26 +156,28 @@ function createSimulationFromSave(data) {
   return createSimulation({ network: buildEditedNetwork(data.definition), snapshot: data.snapshot });
 }
 
-function saveGame() {
+async function saveGame() {
   if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
-  const data = JSON.stringify({ version: SAVE_VERSION, definition, snapshot: sim.createSnapshot() });
+  const snapshot = sim.createSnapshot();
+  const data = { version: SAVE_VERSION, definition, snapshot };
   try {
-    window.localStorage.setItem(SAVE_KEY, data);
+    await saveTransaction('readwrite', store => store.put(data, 'current'));
   } catch {
     throw new Error('存档失败：浏览器存储不可用或空间不足。');
   }
-  return `已存档 · 第 ${sim.dayIndex} 天 ${clockText(sim.time, sim.dayStart)}`;
+  return `已存档 · 第 ${snapshot.dayIndex} 天 ${clockText(snapshot.simTime, snapshot.dayStart)}`;
 }
 
-function loadGame() {
+async function loadGame() {
   if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
   let data;
   try {
-    data = readSave();
+    data = await readSave();
   } catch (err) {
     throw new Error(`读档失败：${err?.message || '存档不可用'}。`);
   }
   if (data === null) throw new Error('暂无存档，请先存档。');
+  if (editor.isActive()) throw new Error('请先关闭路网编辑器。');
 
   let next;
   try {
@@ -201,7 +231,8 @@ const editor = installEditorControls({
   }
 });
 const controls = installControls({
-  getSimulation: () => sim, scene, editor, navigation, sheets, saveGame, loadGame, bootStatus, bootError
+  getSimulation: () => sim, scene, editor, navigation, sheets, saveGame, loadGame, playback,
+  bootStatus, bootError
 });
 // 调试 API 安装一次，按调用时的实例取状态；编辑中禁止手动推进和选人。
 const debugSim = new Proxy({}, {
@@ -224,19 +255,24 @@ scene.resize();
 
 let lastFrame = performance.now();
 
+// 切后台 / 切回前台都清空回放积压并重设帧基准，不补跑离线时间。
+document.addEventListener('visibilitychange', () => {
+  playback.reset();
+  lastFrame = performance.now();
+});
+
 function frame(now) {
   scene.resizeIfNeeded();
 
   // rAF 的时间戳可能早于初始化时取的 performance.now()，dt 不能为负
-  const raw = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
+  const elapsed = Math.max(0, (now - lastFrame) / 1000);
   lastFrame = now;
 
-  if (!sim.paused) {
-    const simDt = raw * TIME_SCALE * sim.speed;
-    const steps = Math.max(1, Math.ceil(simDt / 0.1));
-    for (let i = 0; i < steps; i++) sim.step(simDt / steps);
-  }
-  scene.updateView(raw);
+  // 暂停或后台时清掉积压：恢复后从当前时刻继续，不会把暂停期间“欠”的仿真时间一次补跑。
+  // 前台低帧率仍限制单帧墙钟输入，回放时钟再按 8ms 算力预算限制单帧步数。
+  if (sim.paused || document.hidden) playback.reset();
+  else playback.advance(Math.min(0.1, elapsed), sim.speed, sim.step, elapsed);
+  scene.updateView(Math.min(0.05, elapsed));
   navigation.update();
   scene.draw();
   hud.update();

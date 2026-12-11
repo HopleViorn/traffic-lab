@@ -1,4 +1,4 @@
-import { M_PER_PX, MAX_SPEED, GREEN, ALL_RED, STOP_SIGN_WAIT } from './constants.js';
+import { M_PER_PX, MAX_SPEED, GREEN, ALL_RED } from './constants.js';
 import { turnAngle, turnDirection } from './utils.js';
 
 const SIGNAL_RED = GREEN + 2 * ALL_RED;
@@ -44,7 +44,6 @@ function edgeCost(edge, mode, incoming) {
     if (mode === 'congestion') {
       const node = nodes[edge.from];
       if (node.signalized && turnDirection(incoming, edge) !== 'right') cost += EXPECTED_SIGNAL_WAIT;
-      else if (node.stopSign) cost += STOP_SIGN_WAIT;
       const conn = net.getConnector(incoming.id, edge.id);
       cost += conn.len / Math.max(1, conn.vCap);
     }

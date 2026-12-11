@@ -1,9 +1,34 @@
 import { M_PER_PX } from './simulation/constants.js';
-import { clockText, daylightAmount } from './ui/format.js';
+import { clockText, daylightAmount, eachLeisure, leisureValues } from './ui/format.js';
 
 // 保留原有调试接口的字段和方法名，方便 README 和脚本继续用。
 export function installDebugApi({ sim, scene, hud }) {
   const $ = (id) => document.getElementById(id);
+
+  const findAny = (id) => sim.findPerson?.(id)
+    || sim.people?.[id - 1]
+    || leisureValues(sim.leisurePeople).find(p => p.id === id)
+    || null;
+
+  // 核心的 leisureStats 可能只累计到达腿；调试接口把当前在途/停留补全。
+  function leisureStats() {
+    const base = sim.leisureStats || {};
+    if (Number.isFinite(base.active) && Number.isFinite(base.visiting)) return base;
+    let active = 0, visiting = 0, completed = 0, failed = 0;
+    eachLeisure(sim.leisurePeople, (p) => {
+      if (p.state === 'failed') failed++;
+      else if (p.state === 'done') completed++;
+      else if (p.state === 'at_work') visiting++;
+      else if (p.state !== 'home') active++;
+    });
+    return {
+      ...base,
+      active: base.active ?? active,
+      visiting: base.visiting ?? visiting,
+      completed: base.completed ?? completed,
+      failed: base.failed ?? failed
+    };
+  }
 
   // 驾驶统计：旧仿真没有 drivingStats 时用 carLegs 兜底，字段始终齐全。
   function drivingStats() {
@@ -51,7 +76,28 @@ export function installDebugApi({ sim, scene, hud }) {
         carLegs: counts.carLegs ?? stats.arrived + stats.timedOut + stats.stuckOnRoad + stats.stuckInJunction,
         metroLegs: counts.metroLegs,
         walkLegs: counts.walkLegs,
-        leisureWalkers: sim.leisureWalkers.map(walker => ({ ...walker })),
+        leisureWalkers: (sim.leisureWalkers || []).map(walker => ({
+          id: walker.id,
+          x: walker.x,
+          y: walker.y,
+          origin: walker.origin,
+          destination: walker.destination,
+          returning: walker.returning ?? walker.leg === 'evening',
+          state: walker.state,
+          leg: walker.leg,
+          outing: walker.outing ? { ...walker.outing } : null
+        })),
+        leisureStats: leisureStats(),
+        leisurePeople: leisureValues(sim.leisurePeople).map(p => ({
+          id: p.id,
+          state: p.state,
+          leg: p.leg,
+          mode: p.mode,
+          origin: p.origin,
+          destination: p.destination,
+          outing: p.outing ? { ...p.outing } : null
+        })),
+        destinations: (sim.net.destinations || []).map(d => ({ ...d })),
         drivingStats: stats,
         cars: sim.cars.length,
         trains: sim.trains.map(t => ({
@@ -86,7 +132,7 @@ export function installDebugApi({ sim, scene, hud }) {
       return plan && { nodes: plan.nodes, edgeIds: plan.edges.map(e => e.id), seconds: plan.seconds };
     },
     selectPerson: (id) => {
-      const p = sim.findPerson(id);
+      const p = findAny(id);
       sim.selectPerson(p);
       return p ? p.id : null;
     },
@@ -119,16 +165,18 @@ export function installDebugApi({ sim, scene, hud }) {
       };
     }),
     getPerson: (id) => {
-      const p = sim.findPerson(id);
+      const p = findAny(id);
       if (!p) return null;
       return {
         id: p.id,
         state: p.state,
         leg: p.leg,
+        mode: p.mode,
         x: p.x,
         y: p.y,
         origin: p.origin,
         destination: p.destination,
+        outing: p.outing ? { ...p.outing } : null,
         originStation: p.originStation,
         destStation: p.destStation,
         trainId: p.trainId,
@@ -144,7 +192,7 @@ export function installDebugApi({ sim, scene, hud }) {
     },
     // 某个 agent 的剩余行程折线（驾车车道 / 步行人行道 / 地铁线）
     getPath: (id) => {
-      const p = sim.findPerson(id);
+      const p = findAny(id);
       if (!p) return null;
       const legs = scene.buildPath(p);
       return {

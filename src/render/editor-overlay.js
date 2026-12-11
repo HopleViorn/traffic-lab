@@ -214,6 +214,13 @@ function strokePathDraft(ctx, pathDraft, px) {
   }
 }
 
+// 草稿道路的横断面宽：按实际车道数和等级车道宽计算，少车道道路不再沿用默认全宽。
+function draftRoadWidth(roadClass, lanes) {
+  const spec = ROAD_SPEC[roadClass] ?? ROAD_SPEC.local;
+  const count = Math.max(1, Math.min(spec.lanes, Math.round(lanes ?? spec.lanes) || 1));
+  return 2 * count * spec.laneWidth;
+}
+
 export function drawEditorOverlay(ctx, preview, scale) {
   const {
     nodes, roads, stations = [], lines = [], river, homes = new Set(), works = new Set(),
@@ -265,7 +272,7 @@ export function drawEditorOverlay(ctx, preview, scale) {
     const b = nodes.get(r.to);
     if (!a || !b) return;
     const highlighted = r.id === roadId || r.id === errorRoadId;
-    const width = Math.max((ROAD_SPEC[r.roadClass]?.width || 18) * 0.58, 3 * px);
+    const width = Math.max(0.58 * draftRoadWidth(r.roadClass, r.lanes), 3 * px);
     const points = roadCurvePoints(a, b, r.control);
     strokePoints(ctx, points, width + (highlighted ? 4 : 2) * px,
       r.id === errorRoadId ? '#f87171' : highlighted ? '#fbbf24' : '#132337');

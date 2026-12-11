@@ -1,4 +1,4 @@
-import { GREEN, ALL_RED, STOP_SIGN_WAIT } from './constants.js';
+import { GREEN, ALL_RED } from './constants.js';
 import { createRouter } from './routing.js';
 import { turnDirection } from './utils.js';
 
@@ -46,7 +46,6 @@ export function createNavigation(net) {
 
   function stopWait(edge, next) {
     const node = nodes[edge.to];
-    if (node.stopSign) return STOP_SIGN_WAIT;
     return node.signalized && (!next || turnDirection(edge, next) !== 'right') ? SIGNAL_WAIT : 0;
   }
 

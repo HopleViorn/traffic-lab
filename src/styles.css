@@ -266,6 +266,21 @@ kbd{
   background:linear-gradient(180deg,rgba(30,41,59,.92),rgba(20,30,48,.92));
 }
 #populationStatus{color:#bae6fd}
+.population-presets{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(48px,1fr));gap:6px;margin:0 0 6px;
+}
+.population-presets .preset-btn{
+  width:auto;min-width:0;padding:6px 4px;font-size:11px;
+}
+.population-presets .preset-btn.is-current{
+  border-color:rgba(56,189,248,.55);color:#bae6fd;
+  background:rgba(56,189,248,.14);
+}
+
+/* ---------- 回放实测倍率 ---------- */
+.speed-status{color:#bae6fd}
+.speed-status.is-limited{color:#fbbf24}
+.speed-status.is-paused{color:var(--muted)}
 
 /* ---------- 键值行 ---------- */
 .kv-list{margin-top:12px;padding-top:4px;border-top:1px solid var(--line)}
